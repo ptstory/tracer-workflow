@@ -23,25 +23,30 @@ describe("from-pr-review return contract", () => {
     expect(skill).toMatch(/Do not refuse a current `needs-fix`\s+pass because the next corrective review is expected to trip the circuit breaker;\s+execute its authorized `fix-now` rows and state that the subsequent review is\s+expected to return `needs-human`/);
   });
 
-  test("routes no-push dispositions away from the fixer and preserves the no-change guard", () => {
-    expect(skill).toMatch(/head is\s+unchanged and no `fix-now` rows remain[\s\S]*?use `@review-gate <PR_URL>` as the\s+next action/);
+  test("routes no-push dispositions to an outstanding action and preserves the no-change guard", () => {
+    expect(skill).toMatch(/no push occurred because all findings received\s+non-`fix-now` dispositions[\s\S]*?keep readiness blocked by the current same-head\s+`needs-fix` verdict/);
+    expect(skill).toMatch(/Do not manually launch\s+`@review-gate` or bypass the autosend same-head guard/);
+    expect(skill).toMatch(/`gh issue view <M> --web`[\s\S]*?`gh pr view <N> --web`/);
     expect(skill).toMatch(/Never name `from-pr-review`[\s\S]*?as the next action for the same PR/);
-    expect(skill).toMatch(/no finding, disposition, thread, or PR\s+body changed during this pass[\s\S]*?duplicate review at the\s+unchanged head/);
+    expect(skill).toContain("no finding,");
+    expect(skill).toContain("duplicate review at the unchanged head");
     expect(handoff).toMatch(/Next action: <one fresh-session invocation or `nothing — done`>/);
-    expect(handoff).toMatch(/If no push occurred, no new\s+disposition or PR-body change was made[\s\S]*?do not trigger\s+a duplicate review/);
-    expect(handoff).toMatch(/### No push after disposition[\s\S]*?Next action: @review-gate <PR_URL>/);
+    expect(handoff).toMatch(/If no push occurred because findings received non-`fix-now` dispositions[\s\S]*?same-head `needs-fix` verdict remains current[\s\S]*?Do not\s+manually launch `@review-gate` or bypass the autosend same-head guard[\s\S]*?actual outstanding follow-up issue[\s\S]*?human hand-back/);
+    expect(handoff).toMatch(/### No push after disposition[\s\S]*?Next action: gh issue view 123 --web/);
     expect(handoff).toMatch(/### No push and no new PR state[\s\S]*?Next action: nothing — done/);
   });
 
-  test("waits for settled current-head CI and handles pending and red outcomes", () => {
+  test("waits for settled current-head CI and gives check actions precedence over review", () => {
     expect(skill).toMatch(/every\s+30 seconds, for no more than 20 completed polls/);
     expect(skill).toMatch(/If checks remain pending\s+at the poll limit, report `blocked-on: checks pending`/);
     expect(skill).toMatch(/repair an in-scope\s+failure in this same run[\s\S]*?restart this step/);
     expect(skill).toMatch(/Once per poll, read the PR\s+head again[\s\S]*?restart verification for the new SHA/);
+    expect(skill).toMatch(/pending current-head checks → `gh pr checks <N>`[\s\S]*?external or\s+unremediable red check → its concrete repair or inspection action[\s\S]*?only after\s+a pushed fix has settled green checks for the current head/);
     expect(handoff).toMatch(/checks never settle \(still pending after the poll budget\)[\s\S]*?`blocked-on: checks pending`/);
+    expect(handoff).toMatch(/Choose `Next action` in this order: pending current-head checks[\s\S]*?`gh pr checks <N>`[\s\S]*?Never launch Review\s+Gate while current-head checks are pending or red/);
     expect(handoff).toMatch(/### Checks still pending after poll budget[\s\S]*?Next action: gh pr checks 123/);
-    expect(handoff).toMatch(/A failure caused\s+by this pass is repaired in the same pass/);
-    expect(handoff).toMatch(/### Red check caused by this pass[\s\S]*?restarted current-head verification/);
+    expect(handoff).toMatch(/### External red check[\s\S]*?Next action: gh run view 123 --log-failed/);
+    expect(handoff).toMatch(/### Pushed fix with settled green checks[\s\S]*?Next action: review-gate-autosend <PR_URL>/);
   });
 
   test("uses canonical readiness semantics and tracks metadata findings in body history", () => {

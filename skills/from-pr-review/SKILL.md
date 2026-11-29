@@ -158,15 +158,21 @@ against actual check-run state, and hand back.
     result. Every report, including blocked and unresolved-PR reports, ends
     with `Next action:` followed by one copy-pasteable command or invocation,
     or `nothing — done` when no action remains. Never name `from-pr-review`
-    itself as the next action for the same PR. After any push, the next action is
-    a fresh-session Review Gate handoff through the helper below. If the head is
-    unchanged and no `fix-now` rows remain, use `@review-gate <PR_URL>` as the
-    next action after recording dispositions and their replies; do not echo the
-    verdict's `from-pr-review` action. If no finding, disposition, thread, or PR
-    body changed during this pass, do not trigger a duplicate review at the
-    unchanged head; report the concrete outstanding action or `nothing — done`.
-    For an actual PR-body-only correction, use the narrow exception below, not a
-    code-fix pass.
+    itself as the next action for the same PR. Select the next action in this
+    order: pending current-head checks → `gh pr checks <N>`; an external or
+    unremediable red check → its concrete repair or inspection action; only after
+    a pushed fix has settled green checks for the current head → fresh-session
+    Review Gate through the helper below. Never launch review while current-head
+    checks are pending or red. If no push occurred because all findings received
+    non-`fix-now` dispositions, keep readiness blocked by the current same-head
+    `needs-fix` verdict and name the actual outstanding follow-up or human action:
+    use `gh issue view <M> --web` for a created follow-up issue or
+    `gh pr view <N> --web` for a human hand-back. Do not manually launch
+    `@review-gate` or bypass the autosend same-head guard. If no finding,
+    disposition, thread, or PR body changed during this pass, do not trigger a
+    duplicate review at the unchanged head; report the concrete outstanding
+    action or `nothing — done`. For an actual PR-body-only correction, use the
+    narrow exception below, not a code-fix pass.
     For a pushed fix, resolve the
     helper from this installed Tracer skill location, not the target repository:
 

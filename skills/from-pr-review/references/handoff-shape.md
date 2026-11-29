@@ -51,11 +51,18 @@ Next action: <one fresh-session invocation or `nothing — done`>
 - Poll actual checks for the after SHA every 30 seconds, up to 20 polls, re-reading
   the PR head each time. Restart verification if the head changes. A failure caused
   by this pass is repaired in the same pass before polling the resulting head again.
-- After a push, use a fresh-session Review Gate action. If no push occurred, no new
-  disposition or PR-body change was made, and no other action remains, do not trigger
-  a duplicate review at the unchanged head. Never emit `from-pr-review` as its own
-  next action. If the unchanged head has newly dispositioned findings and no
-  `fix-now` rows remain, hand back to `@review-gate <PR_URL>`.
+- Choose `Next action` in this order: pending current-head checks →
+  `gh pr checks <N>`; an external or unremediable red check → its concrete repair
+  or inspection command; only after a pushed fix has settled green checks at the
+  current head → the normal review-gate-autosend invocation. Never launch Review
+  Gate while current-head checks are pending or red.
+- If no push occurred because findings received non-`fix-now` dispositions, the
+  same-head `needs-fix` verdict remains current and readiness stays blocked. Do not
+  manually launch `@review-gate` or bypass the autosend same-head guard; name the
+  actual outstanding follow-up issue (`gh issue view <M> --web`) or human hand-back
+  (`gh pr view <N> --web`). If no finding, disposition, thread, or PR body changed
+  and no action remains, do not trigger a duplicate review at the unchanged head;
+  use `nothing — done`. Never emit `from-pr-review` as its own next action.
 
 ## Regression fixtures
 
@@ -63,8 +70,9 @@ Next action: <one fresh-session invocation or `nothing — done`>
 
 ```handoff
 head SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-Readiness: blocked-on: current-head needs-fix verdict awaits independent review
-Next action: @review-gate <PR_URL>
+Disposition: follow-up-issue #123; same-head needs-fix verdict remains current
+Readiness: blocked-on: current-head needs-fix verdict; follow-up issue #123
+Next action: gh issue view 123 --web
 ```
 
 ### No push and no new PR state
@@ -85,13 +93,24 @@ Readiness: blocked-on: checks pending
 Next action: gh pr checks 123
 ```
 
-### Red check caused by this pass
+### External red check
 
 ```handoff
 Check-run gate (head SHA cccccccccccccccccccccccccccccccccccccccc):
   CI : failure
-Action: repaired the in-scope failure in this pass, pushed a correction, and restarted current-head verification
-Next action: @review-gate <PR_URL>
+  required-all-green: false
+Readiness: blocked-on: CI failure
+Next action: gh run view 123 --log-failed
+```
+
+### Pushed fix with settled green checks
+
+```handoff
+Check-run gate (head SHA eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee):
+  CI : success
+  required-all-green: true
+Readiness: ready
+Next action: review-gate-autosend <PR_URL>
 ```
 
 ### Plan unavailable, canonical no-required-check path
