@@ -508,7 +508,9 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       report(issue, "skipped", `unable to inspect mapped checkout: ${errorMessage(error)}`);
       continue;
     }
-    const duplicate = duplicateReason(branch, name, worktrees, agents);
+    const issueWorkspace = new RegExp(`^(?:${issue.number}(?:-|$)|issue-${issue.number}$)`);
+    const hasIssueWorktree = worktrees.some((worktree) => issueWorkspace.test(worktree.branch) || issueWorkspace.test(basename(worktree.path)));
+    const duplicate = hasIssueWorktree ? `worktree already exists for issue #${issue.number}` : duplicateReason(branch, name, worktrees, agents);
     if (duplicate) {
       report(issue, "skipped", duplicate);
       continue;
@@ -537,6 +539,9 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       prepareWorktree(worktree.path);
       const paneId = worktree.paneId;
       adapter.startCrush(worktree);
+      started += 1;
+      startedRepos.add(issue.repo);
+      const agentIndex = agents.push({ name, state: "starting", cwd: worktree.path, paneId, kind: "crush" }) - 1;
       const startedAgent = adapter.waitForCrush(paneId, 120000);
       adapter.renameAgent(paneId, name);
       const prompt = renderPrompt(dependencies.promptTemplate, issue);
@@ -554,9 +559,7 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
         report(issue, "skipped", `agent ${name} reached ${promptResult.state}, not working (pane ${paneId})`);
         continue;
       }
-      started += 1;
-      startedRepos.add(issue.repo);
-      agents.push({ ...startedAgent, name, state: "working", cwd: worktree.path, paneId, kind: "crush" });
+      agents[agentIndex] = { ...startedAgent, name, state: "working", cwd: worktree.path, paneId, kind: "crush" };
       report(issue, "started", `agent ${name}, workspace ${worktree.workspaceId}`);
     } catch (error) {
       if (error instanceof AgentNotReadyError || error instanceof HerdrCommandError) throw error;

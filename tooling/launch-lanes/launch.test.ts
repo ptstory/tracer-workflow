@@ -232,6 +232,68 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(2);
   });
 
+  test("reserves same-repository concurrency after Crush starts but wait times out", () => {
+    const root = sandbox();
+    const repositories = setupRepos(root, ["sample/repo"]);
+    const refs = [issue("sample/repo", 1), issue("sample/repo", 2)];
+    const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
+    const harness = makeAdapter(repositories, { issues });
+    harness.adapter.waitForCrush = (paneId) => {
+      harness.calls.push(`waitForCrush:${paneId}`);
+      throw new Error("timeout waiting for Crush");
+    };
+
+    const results = launchIssues(options(refs, { max: 3 }), repositories, dependencies(harness));
+
+    expect(results.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+    expect(results[0].detail).toContain("timeout waiting for Crush");
+    expect(results[1].detail).toContain("another lane for this repository");
+    expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
+    expect(harness.calls.filter((call) => call.startsWith("startCrush"))).toHaveLength(1);
+  });
+
+  test("reserves --max after prompt delivery is blocked or stalled", () => {
+    for (const failure of ["agent_prompt_stalled: timeout", "agent_blocked: question dialog"]) {
+      const root = sandbox();
+      const repositories = setupRepos(root, ["sample/repo-a", "sample/repo-b"]);
+      const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
+      const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
+      const harness = makeAdapter(repositories, { issues });
+      harness.adapter.promptAgent = (name, prompt) => {
+        harness.calls.push(`promptAgent:${name}:${prompt}`);
+        throw new Error(failure);
+      };
+
+      const results = launchIssues(options(refs, { allowSameRepo: true, max: 1 }), repositories, dependencies(harness));
+
+      expect(results.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+      expect(results[0].detail).toContain(failure);
+      expect(results[1].detail).toContain("--max 1");
+      expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
+      expect(harness.calls.filter((call) => call.startsWith("startCrush"))).toHaveLength(1);
+    }
+  });
+
+  test("reserves --max after prompt returns a non-working state", () => {
+    const root = sandbox();
+    const repositories = setupRepos(root, ["sample/repo-a", "sample/repo-b"]);
+    const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
+    const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
+    const harness = makeAdapter(repositories, { issues });
+    harness.adapter.promptAgent = (name, prompt) => {
+      harness.calls.push(`promptAgent:${name}:${prompt}`);
+      return { state: "idle" };
+    };
+
+    const results = launchIssues(options(refs, { allowSameRepo: true, max: 1 }), repositories, dependencies(harness));
+
+    expect(results.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+    expect(results[0].detail).toContain("not working");
+    expect(results[1].detail).toContain("--max 1");
+    expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
+    expect(harness.calls.filter((call) => call.startsWith("startCrush"))).toHaveLength(1);
+  });
+
   test("skips missing, closed, HITL, and unmapped issues while launching eligible work", () => {
     const root = sandbox();
     const repositories = setupRepos(root, ["sample/repo"]);
@@ -275,6 +337,24 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(second[0].detail).toContain("worktree already exists");
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
     expect(harness.calls.filter((call) => call.startsWith("promptAgent"))).toHaveLength(1);
+  });
+
+  test("skips inactive worktrees for a retitled issue by stable issue number", () => {
+    for (const branch of ["11-old-title", "issue-11"]) {
+      const root = sandbox();
+      const repositories = setupRepos(root, ["sample/repo"]);
+      const repositoryPath = repositories.get("sample/repo")!;
+      const reference = issue("sample/repo", 11);
+      const issues = new Map([["sample/repo#11", { title: "New title", state: "open", labels: ["ready-for-agent"] }]]);
+      const worktrees = new Map([[repositoryPath, [{ path: join(root, "worktrees", branch), branch, workspaceId: "w0" }]]]);
+      const harness = makeAdapter(repositories, { issues, worktrees });
+
+      const results = launchIssues(options([reference]), repositories, dependencies(harness));
+
+      expect(results[0].status).toBe("skipped");
+      expect(results[0].detail).toContain("worktree already exists");
+      expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(0);
+    }
   });
 
   test("skips active same-repository lanes and duplicate issue inputs", () => {
