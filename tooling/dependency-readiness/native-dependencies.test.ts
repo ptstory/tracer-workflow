@@ -134,6 +134,17 @@ describe("native dependency migration", () => {
     expect(api.calls.some((call) => call.startsWith("create:"))).toBe(false);
   });
 
+  test("ignores declarations inside multiline HTML comments without planning or writing edges", async () => {
+    const body = "<!--\n## Blocked by\n- #2\n## Notes\n-->";
+    expect(parseBlockedByDeclaration(body, "acme/repo"))
+      .toEqual({ status: "missing", blockers: [], diagnostics: [] });
+    const api = fixture(issue(1, body), issue(2, null));
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(plan.rows).toEqual([]);
+    expect(applyMigration(plan, api, { removeBlockedLabels: false })).toBe(true);
+    expect(api.calls.some((call) => call.startsWith("create:"))).toBe(false);
+  });
+
   test("detects proposed cycles before applying either edge", async () => {
     const api = fixture(
       issue(1, "## Blocked by\n- #2"),

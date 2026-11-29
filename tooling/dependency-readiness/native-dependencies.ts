@@ -64,6 +64,7 @@ export function parseBlockedByDeclaration(
   const lines = body.split(/\r?\n/);
   const outsideFenceLineIndices: number[] = [];
   let fence: { character: string; length: number } | null = null;
+  let insideHtmlComment = false;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (fence) {
@@ -71,7 +72,33 @@ export function parseBlockedByDeclaration(
       if (closing && closing[1][0] === fence.character && closing[1].length >= fence.length) fence = null;
       continue;
     }
-    const opening = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+
+    let visibleLine = "";
+    for (let position = 0; position < line.length;) {
+      if (insideHtmlComment) {
+        const closingIndex = line.indexOf("-->", position);
+        if (closingIndex === -1) {
+          visibleLine += " ".repeat(line.length - position);
+          break;
+        }
+        visibleLine += " ".repeat(closingIndex + 3 - position);
+        position = closingIndex + 3;
+        insideHtmlComment = false;
+        continue;
+      }
+
+      const openingIndex = line.indexOf("<!--", position);
+      if (openingIndex === -1) {
+        visibleLine += line.slice(position);
+        break;
+      }
+      visibleLine += `${line.slice(position, openingIndex)}${" ".repeat(4)}`;
+      position = openingIndex + 4;
+      insideHtmlComment = true;
+    }
+
+    lines[index] = visibleLine;
+    const opening = visibleLine.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (opening && !(opening[1][0] === "`" && opening[2].includes("`"))) {
       fence = { character: opening[1][0], length: opening[1].length };
       continue;
