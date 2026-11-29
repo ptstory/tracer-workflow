@@ -162,6 +162,19 @@ describe("native dependency migration", () => {
     expect(api.calls).toContain("create:1:200");
   });
 
+  test("preserves declarations when a comment terminator is bracketed by backticks", async () => {
+    const body = "<!-- Example: ` --> `\n\n## Blocked by\n- #2";
+    expect(parseBlockedByDeclaration(body, "acme/repo"))
+      .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
+
+    const api = fixture(issue(1, body), issue(2, null));
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(plan.rows[0]?.missingBlockers).toEqual([2]);
+    expect(applyMigration(plan, api, { removeBlockedLabels: false })).toBe(true);
+    expect(plan.rows[0]?.verified).toBe(true);
+    expect(api.calls).toContain("create:1:200");
+  });
+
   test("detects proposed cycles before applying either edge", async () => {
     const api = fixture(
       issue(1, "## Blocked by\n- #2"),

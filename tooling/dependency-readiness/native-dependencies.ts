@@ -92,21 +92,48 @@ function findInlineCodeEnd(
   return null;
 }
 
+function findUnescapedHtmlCommentStart(line: string, position: number): number | null {
+  let openingIndex = line.indexOf("<!--", position);
+  while (openingIndex !== -1 && isEscapedMarkdownDelimiter(line, openingIndex)) {
+    openingIndex = line.indexOf("<!--", openingIndex + 4);
+  }
+  return openingIndex === -1 ? null : openingIndex;
+}
+
 function maskInlineCodeSpans(
   line: string,
   lines: string[],
   lineIndex: number,
   activeDelimiterLength: number | null,
-): { line: string; activeDelimiterLength: number | null } {
-  if (/^ {0,3}(`{3,}|~{3,})(.*)$/.test(line)) return { line, activeDelimiterLength: null };
+  insideHtmlComment: boolean,
+): { line: string; activeDelimiterLength: number | null; insideHtmlComment: boolean } {
+  if (!insideHtmlComment && activeDelimiterLength === null && /^ {0,3}(`{3,}|~{3,})(.*)$/.test(line)) {
+    return { line, activeDelimiterLength: null, insideHtmlComment: false };
+  }
 
   let masked = "";
   let position = 0;
   while (position < line.length) {
+    if (insideHtmlComment) {
+      const closingIndex = line.indexOf("-->", position);
+      if (closingIndex === -1) {
+        return { line: masked + " ".repeat(line.length - position), activeDelimiterLength: null, insideHtmlComment: true };
+      }
+      masked += " ".repeat(closingIndex + 3 - position);
+      position = closingIndex + 3;
+      insideHtmlComment = false;
+      activeDelimiterLength = null;
+      continue;
+    }
+
     if (activeDelimiterLength !== null) {
       const closingEnd = matchingBacktickRunEnd(line, position, activeDelimiterLength);
       if (closingEnd === null) {
-        return { line: masked + " ".repeat(line.length - position), activeDelimiterLength };
+        return {
+          line: masked + " ".repeat(line.length - position),
+          activeDelimiterLength,
+          insideHtmlComment: false,
+        };
       }
       masked += " ".repeat(closingEnd - position);
       position = closingEnd;
@@ -114,12 +141,19 @@ function maskInlineCodeSpans(
       continue;
     }
 
-    const openingIndex = line.indexOf("`", position);
-    if (openingIndex === -1) return { line: masked + line.slice(position), activeDelimiterLength: null };
-    if (isEscapedMarkdownDelimiter(line, openingIndex)) {
-      masked += line.slice(position, openingIndex + 1);
-      position = openingIndex + 1;
+    let openingIndex = line.indexOf("`", position);
+    while (openingIndex !== -1 && isEscapedMarkdownDelimiter(line, openingIndex)) {
+      openingIndex = line.indexOf("`", openingIndex + 1);
+    }
+    const commentStart = findUnescapedHtmlCommentStart(line, position);
+    if (commentStart !== null && (openingIndex === -1 || commentStart < openingIndex)) {
+      masked += " ".repeat(commentStart + 4 - position);
+      position = commentStart + 4;
+      insideHtmlComment = true;
       continue;
+    }
+    if (openingIndex === -1) {
+      return { line: masked + line.slice(position), activeDelimiterLength: null, insideHtmlComment: false };
     }
 
     let openingEnd = openingIndex + 1;
@@ -137,9 +171,9 @@ function maskInlineCodeSpans(
       continue;
     }
     masked += `${line.slice(position, openingIndex)}${" ".repeat(line.length - openingIndex)}`;
-    return { line: masked, activeDelimiterLength: delimiterLength };
+    return { line: masked, activeDelimiterLength: delimiterLength, insideHtmlComment: false };
   }
-  return { line: masked, activeDelimiterLength };
+  return { line: masked, activeDelimiterLength, insideHtmlComment };
 }
 
 export function parseBlockedByDeclaration(
@@ -154,14 +188,22 @@ export function parseBlockedByDeclaration(
   let insideHtmlComment = false;
   let activeInlineCodeDelimiterLength: number | null = null;
   for (let index = 0; index < lines.length; index += 1) {
-    const maskedLine = maskInlineCodeSpans(lines[index], lines, index, activeInlineCodeDelimiterLength);
-    const line = maskedLine.line;
-    activeInlineCodeDelimiterLength = maskedLine.activeDelimiterLength;
     if (fence) {
-      const closing = line.match(/^ {0,3}(`+|~+)\s*$/);
+      const closing = lines[index].match(/^ {0,3}(`+|~+)\s*$/);
       if (closing && closing[1][0] === fence.character && closing[1].length >= fence.length) fence = null;
       continue;
     }
+
+    const maskedLine = maskInlineCodeSpans(
+      lines[index],
+      lines,
+      index,
+      activeInlineCodeDelimiterLength,
+      insideHtmlComment,
+    );
+    const line = maskedLine.line;
+    activeInlineCodeDelimiterLength = maskedLine.activeDelimiterLength;
+    insideHtmlComment = maskedLine.insideHtmlComment;
 
     let visibleLine = "";
     for (let position = 0; position < line.length;) {
