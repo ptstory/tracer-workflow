@@ -151,6 +151,8 @@ describe("native dependency migration", () => {
       .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
     expect(parseBlockedByDeclaration("Escaped marker: \\<!--\n\n## Blocked by\n- #2", "acme/repo"))
       .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
+    expect(parseBlockedByDeclaration("`literal\n<!-- marker`\n\n## Blocked by\n- #2", "acme/repo"))
+      .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
 
     const api = fixture(issue(1, body), issue(2, null));
     const plan = await buildMigrationPlan("acme/repo", api);

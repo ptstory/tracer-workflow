@@ -61,12 +61,61 @@ function isEscapedMarkdownDelimiter(line: string, position: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function maskInlineCodeSpans(line: string): string {
+function matchingBacktickRunEnd(line: string, position: number, length: number): number | null {
+  while (position < line.length) {
+    const runStart = line.indexOf("`", position);
+    if (runStart === -1) return null;
+    if (isEscapedMarkdownDelimiter(line, runStart)) {
+      position = runStart + 1;
+      continue;
+    }
+    let runEnd = runStart + 1;
+    while (line[runEnd] === "`") runEnd += 1;
+    if (runEnd - runStart === length) return runEnd;
+    position = runEnd;
+  }
+  return null;
+}
+
+function findInlineCodeEnd(
+  lines: string[],
+  lineIndex: number,
+  position: number,
+  delimiterLength: number,
+): { lineIndex: number; end: number } | null {
+  for (let searchLineIndex = lineIndex; searchLineIndex < lines.length; searchLineIndex += 1) {
+    const line = lines[searchLineIndex];
+    if (searchLineIndex > lineIndex && (!line.trim() || /^ {0,3}(?:`{3,}|~{3,})/.test(line))) return null;
+    const end = matchingBacktickRunEnd(line, searchLineIndex === lineIndex ? position : 0, delimiterLength);
+    if (end !== null) return { lineIndex: searchLineIndex, end };
+  }
+  return null;
+}
+
+function maskInlineCodeSpans(
+  line: string,
+  lines: string[],
+  lineIndex: number,
+  activeDelimiterLength: number | null,
+): { line: string; activeDelimiterLength: number | null } {
+  if (/^ {0,3}(`{3,}|~{3,})(.*)$/.test(line)) return { line, activeDelimiterLength: null };
+
   let masked = "";
   let position = 0;
   while (position < line.length) {
+    if (activeDelimiterLength !== null) {
+      const closingEnd = matchingBacktickRunEnd(line, position, activeDelimiterLength);
+      if (closingEnd === null) {
+        return { line: masked + " ".repeat(line.length - position), activeDelimiterLength };
+      }
+      masked += " ".repeat(closingEnd - position);
+      position = closingEnd;
+      activeDelimiterLength = null;
+      continue;
+    }
+
     const openingIndex = line.indexOf("`", position);
-    if (openingIndex === -1) return masked + line.slice(position);
+    if (openingIndex === -1) return { line: masked + line.slice(position), activeDelimiterLength: null };
     if (isEscapedMarkdownDelimiter(line, openingIndex)) {
       masked += line.slice(position, openingIndex + 1);
       position = openingIndex + 1;
@@ -76,29 +125,21 @@ function maskInlineCodeSpans(line: string): string {
     let openingEnd = openingIndex + 1;
     while (line[openingEnd] === "`") openingEnd += 1;
     const delimiterLength = openingEnd - openingIndex;
-    let closingIndex = openingEnd;
-    let closingEnd = -1;
-    while (closingIndex < line.length) {
-      closingIndex = line.indexOf("`", closingIndex);
-      if (closingIndex === -1) break;
-      let runEnd = closingIndex + 1;
-      while (line[runEnd] === "`") runEnd += 1;
-      if (runEnd - closingIndex === delimiterLength) {
-        closingEnd = runEnd;
-        break;
-      }
-      closingIndex = runEnd;
-    }
-
-    if (closingEnd === -1) {
+    const closing = findInlineCodeEnd(lines, lineIndex, openingEnd, delimiterLength);
+    if (closing === null) {
       masked += line.slice(position, openingEnd);
       position = openingEnd;
       continue;
     }
-    masked += `${line.slice(position, openingIndex)}${" ".repeat(closingEnd - openingIndex)}`;
-    position = closingEnd;
+    if (closing.lineIndex === lineIndex) {
+      masked += `${line.slice(position, openingIndex)}${" ".repeat(closing.end - openingIndex)}`;
+      position = closing.end;
+      continue;
+    }
+    masked += `${line.slice(position, openingIndex)}${" ".repeat(line.length - openingIndex)}`;
+    return { line: masked, activeDelimiterLength: delimiterLength };
   }
-  return masked;
+  return { line: masked, activeDelimiterLength };
 }
 
 export function parseBlockedByDeclaration(
@@ -111,8 +152,11 @@ export function parseBlockedByDeclaration(
   const outsideFenceLineIndices: number[] = [];
   let fence: { character: string; length: number } | null = null;
   let insideHtmlComment = false;
+  let activeInlineCodeDelimiterLength: number | null = null;
   for (let index = 0; index < lines.length; index += 1) {
-    const line = maskInlineCodeSpans(lines[index]);
+    const maskedLine = maskInlineCodeSpans(lines[index], lines, index, activeInlineCodeDelimiterLength);
+    const line = maskedLine.line;
+    activeInlineCodeDelimiterLength = maskedLine.activeDelimiterLength;
     if (fence) {
       const closing = line.match(/^ {0,3}(`+|~+)\s*$/);
       if (closing && closing[1][0] === fence.character && closing[1].length >= fence.length) fence = null;
@@ -135,8 +179,7 @@ export function parseBlockedByDeclaration(
 
       let openingIndex = line.indexOf("<!--", position);
       while (openingIndex !== -1 && isEscapedMarkdownDelimiter(line, openingIndex)) {
-        position = openingIndex + 4;
-        openingIndex = line.indexOf("<!--", position);
+        openingIndex = line.indexOf("<!--", openingIndex + 4);
       }
       if (openingIndex === -1) {
         visibleLine += line.slice(position);
