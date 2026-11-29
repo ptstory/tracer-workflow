@@ -62,14 +62,33 @@ export function parseBlockedByDeclaration(
   if (!body) return { status: "missing", blockers: [], diagnostics: [] };
 
   const lines = body.split(/\r?\n/);
-  const headings = lines.flatMap((line, index) => line === "## Blocked by" ? [index] : []);
+  const outsideFenceLineIndices: number[] = [];
+  let fence: { character: string; length: number } | null = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (fence) {
+      const closing = line.match(/^ {0,3}(`+|~+)\s*$/);
+      if (closing && closing[1][0] === fence.character && closing[1].length >= fence.length) fence = null;
+      continue;
+    }
+    const opening = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (opening && !(opening[1][0] === "`" && opening[2].includes("`"))) {
+      fence = { character: opening[1][0], length: opening[1].length };
+      continue;
+    }
+    outsideFenceLineIndices.push(index);
+  }
+
+  const headings = outsideFenceLineIndices.filter((index) => lines[index] === "## Blocked by");
   if (headings.length === 0) return { status: "missing", blockers: [], diagnostics: [] };
   if (headings.length > 1) {
     return { status: "invalid", blockers: [], diagnostics: ["multiple exact ## Blocked by sections"] };
   }
 
   const sectionLines: string[] = [];
-  for (const line of lines.slice(headings[0] + 1)) {
+  for (const index of outsideFenceLineIndices) {
+    if (index <= headings[0]) continue;
+    const line = lines[index];
     if (/^#{1,6}\s/.test(line)) break;
     sectionLines.push(line);
   }
@@ -221,7 +240,8 @@ export function applyMigration(
   plan: MigrationPlan,
   api: NativeDependencyApi,
   options: { removeBlockedLabels: boolean },
-): void {
+): boolean {
+  let succeeded = true;
   const issueByNumber = new Map(api.listIssues("all").map((issue) => [issue.number, issue]));
   for (const row of plan.rows) {
     if (row.diagnostics.length > 0 || !row.cleanupEligibleAfterReadback && row.legacyBlockedLabel) continue;
@@ -232,6 +252,7 @@ export function applyMigration(
       const blocker = issueByNumber.get(blockerNumber);
       if (!blocker) {
         createFailed = true;
+        succeeded = false;
         row.diagnostics.push(`missing target #${blockerNumber} before write`);
         continue;
       }
@@ -240,26 +261,40 @@ export function applyMigration(
         row.writes.push(blockerNumber);
       } catch (error) {
         createFailed = true;
+        succeeded = false;
         row.diagnostics.push(`could not create native edge to #${blockerNumber}: ${errorMessage(error)}`);
       }
     }
 
+    let intended: boolean;
     try {
       const afterWrite = api.listBlockedBy(row.issue.number);
-      const intended = row.declaration.blockers.every((blockerNumber) =>
+      intended = row.declaration.blockers.every((blockerNumber) =>
         afterWrite.some(({ repository, number }) => repository === plan.repository && number === blockerNumber)
       );
-      row.verified = intended;
-      if (!intended) row.diagnostics.push("native dependency readback did not contain every declared blocker");
-      if (options.removeBlockedLabels && !createFailed && intended && row.cleanupEligibleAfterReadback && row.legacyBlockedLabel) {
-        api.removeIssueLabel(row.issue.number, BLOCKED_LABEL);
-        row.labelRemoved = true;
-      }
     } catch (error) {
       row.verified = false;
+      succeeded = false;
       row.diagnostics.push(`could not verify native dependencies: ${errorMessage(error)}`);
+      continue;
+    }
+
+    row.verified = intended;
+    if (!intended) {
+      succeeded = false;
+      row.diagnostics.push("native dependency readback did not contain every declared blocker");
+    }
+    if (options.removeBlockedLabels && !createFailed && intended && row.cleanupEligibleAfterReadback && row.legacyBlockedLabel) {
+      try {
+        api.removeIssueLabel(row.issue.number, BLOCKED_LABEL);
+        row.labelRemoved = true;
+      } catch (error) {
+        succeeded = false;
+        row.diagnostics.push(`could not remove blocked label: ${errorMessage(error)}`);
+      }
     }
   }
+  return succeeded;
 }
 
 export class GitHubNativeDependencyApi implements NativeDependencyApi {
@@ -457,7 +492,7 @@ async function main(): Promise<void> {
 
   const api = new GitHubNativeDependencyApi(repository);
   const plan = await buildMigrationPlan(repository, api);
-  if (apply) applyMigration(plan, api, { removeBlockedLabels });
+  const succeeded = !apply || applyMigration(plan, api, { removeBlockedLabels });
   process.stdout.write(`${JSON.stringify({
     repository,
     mode: apply ? "apply" : "dry-run",
@@ -465,6 +500,7 @@ async function main(): Promise<void> {
     issueCount: plan.rows.length,
     rows: plan.rows.map(outputRow),
   }, null, 2)}\n`);
+  if (!succeeded) process.exitCode = 1;
 }
 
 if (import.meta.main) {

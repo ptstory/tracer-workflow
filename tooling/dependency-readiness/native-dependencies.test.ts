@@ -14,6 +14,8 @@ class FixtureApi implements NativeDependencyApi {
   blockedBy = new Map<number, NativeDependency[]>();
   calls: string[] = [];
   failVerification = new Set<number>();
+  failWrites = new Set<number>();
+  failLabelWrites = new Set<number>();
 
   listIssues(): NativeIssue[] {
     return [...this.issues.values()];
@@ -34,6 +36,7 @@ class FixtureApi implements NativeDependencyApi {
 
   createBlockedBy(issueNumber: number, blockerId: number): void {
     this.calls.push(`create:${issueNumber}:${blockerId}`);
+    if (this.failWrites.has(issueNumber)) throw new Error("edge write unavailable");
     const blocker = [...this.issues.values()].find(({ id }) => id === blockerId);
     if (!blocker) throw new Error(`missing fixture issue id ${blockerId}`);
     const edges = this.blockedBy.get(issueNumber) ?? [];
@@ -45,6 +48,7 @@ class FixtureApi implements NativeDependencyApi {
 
   removeIssueLabel(issueNumber: number, label: string): void {
     this.calls.push(`remove-label:${issueNumber}:${label}`);
+    if (this.failLabelWrites.has(issueNumber)) throw new Error("label write unavailable");
     const issue = this.issues.get(issueNumber)!;
     issue.labels = issue.labels.filter((item) => item !== label);
   }
@@ -83,6 +87,11 @@ describe("Blocked by declaration parser", () => {
       .toEqual({ status: "declared", blockers: [12, 13], diagnostics: [] });
   });
 
+  test("ignores Blocked by declarations inside fenced examples", () => {
+    expect(parseBlockedByDeclaration("```md\n## Blocked by\n- #2\n## Notes\n```", "acme/repo"))
+      .toEqual({ status: "missing", blockers: [], diagnostics: [] });
+  });
+
   test("treats explicit None as no dependency", () => {
     expect(parseBlockedByDeclaration("## Blocked by\nNone - can start immediately", "acme/repo"))
       .toEqual({ status: "none", blockers: [], diagnostics: [] });
@@ -114,6 +123,14 @@ describe("native dependency migration", () => {
     const plan = await buildMigrationPlan("acme/repo", api);
     expect(plan.rows[0]?.diagnostics).toContain("missing target #99");
     applyMigration(plan, api, { removeBlockedLabels: false });
+    expect(api.calls.some((call) => call.startsWith("create:"))).toBe(false);
+  });
+
+  test("ignores fenced examples without planning or writing native edges", async () => {
+    const api = fixture(issue(1, "```md\n## Blocked by\n- #2\n## Notes\n```"), issue(2, null));
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(plan.rows).toEqual([]);
+    expect(applyMigration(plan, api, { removeBlockedLabels: false })).toBe(true);
     expect(api.calls.some((call) => call.startsWith("create:"))).toBe(false);
   });
 
@@ -160,12 +177,30 @@ describe("native dependency migration", () => {
     expect(api.calls.filter((call) => call.startsWith("create:"))).toHaveLength(2);
   });
 
-  test("retains the blocked label when native readback fails", async () => {
+  test("fails application when an edge write fails", async () => {
+    const api = fixture(issue(1, "## Blocked by\n- #2"), issue(2, null));
+    api.failWrites.add(1);
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(applyMigration(plan, api, { removeBlockedLabels: false })).toBe(false);
+    expect(plan.rows[0]?.diagnostics).toContain("could not create native edge to #2: edge write unavailable");
+  });
+
+  test("retains the blocked label and fails application when native readback fails", async () => {
     const api = fixture(issue(1, "## Blocked by\n- #2", { labels: ["blocked"] }), issue(2, null));
     api.failVerification.add(1);
     const plan = await buildMigrationPlan("acme/repo", api);
-    applyMigration(plan, api, { removeBlockedLabels: true });
+    expect(applyMigration(plan, api, { removeBlockedLabels: true })).toBe(false);
     expect(plan.rows[0]?.verified).toBe(false);
+    expect(api.issues.get(1)?.labels).toEqual(["blocked"]);
+  });
+
+  test("fails application when blocked-label cleanup fails", async () => {
+    const api = fixture(issue(1, "## Blocked by\n- #2", { labels: ["blocked"] }), issue(2, null));
+    api.failLabelWrites.add(1);
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(applyMigration(plan, api, { removeBlockedLabels: true })).toBe(false);
+    expect(plan.rows[0]?.verified).toBe(true);
+    expect(plan.rows[0]?.diagnostics).toContain("could not remove blocked label: label write unavailable");
     expect(api.issues.get(1)?.labels).toEqual(["blocked"]);
   });
 });
