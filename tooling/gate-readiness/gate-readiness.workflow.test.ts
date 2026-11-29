@@ -77,19 +77,18 @@ describe(".github/workflows/gate-readiness.yml", () => {
     expect(script).toContain('"HTTP 422"');
   });
 
-  test("re-reads the live PR head before every comment and label write", () => {
+  test("re-reads the live PR head immediately before every comment and label write", () => {
     const script = runScript("Evaluate readiness");
-    const recheck = script.indexOf('(live head re-check)');
-    const synchronizeCleanup = script.indexOf('(live head re-check for synchronize cleanup)');
-    const cleanupIterationRecheck = script.indexOf('(recheck before synchronize label deletion)');
-    expect(recheck).toBeGreaterThan(-1);
-    expect(synchronizeCleanup).toBeGreaterThan(-1);
-    expect(cleanupIterationRecheck).toBeGreaterThan(synchronizeCleanup);
-    for (const write of ['-X PATCH "repos/$repo/issues/comments/', '-X POST "repos/$repo/issues/$pr_number/comments"', '-X POST "repos/$repo/issues/$pr_number/labels"', '-X DELETE "repos/$repo/issues/$pr_number/labels/', '-X POST "repos/$repo/labels"']) {
-      const first = script.indexOf(write);
-      const requiredRecheck = write.startsWith('-X DELETE') ? cleanupIterationRecheck : recheck;
-      expect(first, write).toBeGreaterThan(requiredRecheck);
-    }
+    expect(script).toContain('check_live_pr_head() {');
+    expect(script).toContain('gh_api_guarded() {');
+    expect(script).toContain('gh_api "$diagnostic" "$@"');
+    expect(script).toContain('gh_api_guarded "PATCH repos/$repo/issues/comments/$existing_comment_id"');
+    expect(script).toContain('gh_api_guarded "POST repos/$repo/issues/$pr_number/comments"');
+    expect(script).toContain('gh_api_guarded "POST repos/$repo/issues/$pr_number/labels"');
+    expect(script).toContain('gh_api_guarded "DELETE repos/$repo/issues/$pr_number/labels/$encoded_label"');
+    expect(script).toContain('gh_api_guarded "DELETE repos/$repo/issues/$pr_number/labels/$label"');
+    expect(script).toContain('gh_api_guarded "DELETE repos/$repo/issues/$pr_number/labels/gate:ready"');
+    expect(script).toContain('if ! check_live_pr_head "POST repos/$repo/labels"; then');
   });
 
   test("parses trusted verdicts in the workflow without executing PR-controlled code", () => {
@@ -114,7 +113,10 @@ describe(".github/workflows/gate-readiness.yml", () => {
 
     expect(script).toContain("gh_api() {");
     expect(script).toContain("gate-readiness: gh api");
-    expect(script).toContain(`signal_check_runs_json="$(printf '%s' "$check_runs_json" | jq -c '[.[] | select(.app.slug != "github-actions" or .name != "gate-readiness")]')"`);
+    expect(script).toContain(`gh_api_capture check_runs_json_raw "GET repos/$repo/commits/$head_sha/check-runs --paginate" "repos/$repo/commits/$head_sha/check-runs" --paginate`);
+    expect(script).toContain(`current_head_check_runs_json="$(printf '%s' "$check_runs_json" | jq -c --arg head_sha "$head_sha" '[.[] | select(.head_sha == $head_sha)]')"`);
+    expect(script).toContain(`signal_check_runs_json="$(printf '%s' "$current_head_check_runs_json" | jq -c '[.[] | select(.app.slug != "github-actions" or .name != "gate-readiness")]')"`);
+    expect(script).toContain("- current-head check evidence: $check_run_evidence_state");
     expect(script).toContain("sort_by((.app.slug // \"\"), (.name // \"\"), (.run_number // 0), (.run_attempt // 0), (.run_started_at // .started_at // .created_at // \"\"), (.id // 0))");
     expect(script).toContain("group_by([(.app.slug // \"\"), (.name // \"\")])");
     expect(script).not.toContain("group_by(.name)");
