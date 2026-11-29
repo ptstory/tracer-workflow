@@ -145,6 +145,21 @@ describe("native dependency migration", () => {
     expect(api.calls.some((call) => call.startsWith("create:"))).toBe(false);
   });
 
+  test("preserves declarations after literal inline and escaped comment markers", async () => {
+    const body = "Example marker: `<!--`\n\n## Blocked by\n- #2";
+    expect(parseBlockedByDeclaration(body, "acme/repo"))
+      .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
+    expect(parseBlockedByDeclaration("Escaped marker: \\<!--\n\n## Blocked by\n- #2", "acme/repo"))
+      .toEqual({ status: "declared", blockers: [2], diagnostics: [] });
+
+    const api = fixture(issue(1, body), issue(2, null));
+    const plan = await buildMigrationPlan("acme/repo", api);
+    expect(plan.rows[0]?.missingBlockers).toEqual([2]);
+    expect(applyMigration(plan, api, { removeBlockedLabels: false })).toBe(true);
+    expect(plan.rows[0]?.verified).toBe(true);
+    expect(api.calls).toContain("create:1:200");
+  });
+
   test("detects proposed cycles before applying either edge", async () => {
     const api = fixture(
       issue(1, "## Blocked by\n- #2"),
