@@ -55,7 +55,7 @@ export type LaunchAdapter = {
   createWorktree(repositoryPath: string, branch: string, base: string, label: string): CreatedWorktree;
   startCrush(worktree: CreatedWorktree): void;
   renameAgent(paneId: string, name: string): void;
-  promptAgent(name: string, prompt: string): PromptResult;
+  deliverInitialPrompt(paneId: string, prompt: string): PromptResult;
 };
 
 export type LaunchOptions = {
@@ -84,13 +84,6 @@ export class HerdrCommandError extends Error {
   constructor(args: string[], detail: string) {
     super(`herdr ${args.join(" ")} failed: ${detail}`);
     this.name = "HerdrCommandError";
-  }
-}
-
-export class AgentNotReadyError extends Error {
-  constructor(paneId: string, detail: string) {
-    super(`agent_not_ready after rename for pane ${paneId}: ${detail}`);
-    this.name = "AgentNotReadyError";
   }
 }
 
@@ -319,6 +312,15 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
       throw new HerdrCommandError(args, errorMessage(error));
     }
   };
+  const startedCrushPanes = new Set<string>();
+  const waitForState = (paneId: string, expectedState: "idle" | "working"): PromptResult => {
+    const output = runHerdr(["agent", "wait", paneId, "--until", expectedState, "--timeout", "120000"]);
+    const value = parseJson(output, `herdr agent wait for pane ${paneId}`);
+    const state = firstString(nestedRecords(value), ["agent_status", "state", "status"])?.toLowerCase();
+    if (state === "blocked") throw new Error(`Crush agent is blocked on pane ${paneId} while waiting for ${expectedState}`);
+    if (state !== expectedState) throw new Error(`herdr agent wait for pane ${paneId} reached ${state ?? "no state"}, not ${expectedState}`);
+    return { state };
+  };
   return {
     checkHerdr() {
       runHerdr(["status"]);
@@ -379,6 +381,7 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
       const args = ["pane", "run", worktree.paneId, "crush"];
       try {
         runHerdr(args);
+        startedCrushPanes.add(worktree.paneId);
       } catch (error) {
         throw new HerdrCommandError(args, errorMessage(error));
       }
@@ -386,12 +389,12 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
     renameAgent(paneId, name) {
       runHerdr(["agent", "rename", paneId, name]);
     },
-    promptAgent(name, prompt) {
-      const output = runHerdr(["agent", "prompt", name, prompt, "--wait", "--until", "working", "--timeout", "120000"]);
-      const value = parseJson(output, "herdr agent prompt");
-      const state = firstString(nestedRecords(value), ["agent_status", "state", "status"]);
-      if (!state) throw new Error("herdr agent prompt did not confirm a lifecycle state");
-      return { state: state.toLowerCase() };
+    deliverInitialPrompt(paneId, prompt) {
+      if (!startedCrushPanes.has(paneId)) throw new Error(`refusing pane input for ${paneId}: Crush was not started by this launch invocation`);
+      waitForState(paneId, "idle");
+      runHerdr(["pane", "send-text", paneId, prompt]);
+      runHerdr(["pane", "send-keys", paneId, "enter"]);
+      return waitForState(paneId, "working");
     },
   };
 }
@@ -547,12 +550,9 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       const prompt = renderPrompt(dependencies.promptTemplate, issue);
       let promptResult: PromptResult;
       try {
-        promptResult = adapter.promptAgent(name, prompt);
+        promptResult = adapter.deliverInitialPrompt(paneId, prompt);
       } catch (error) {
-        const message = errorMessage(error);
-        if (/agent_not_ready/i.test(message)) throw new AgentNotReadyError(paneId, message);
-        if (error instanceof HerdrCommandError && !/agent_blocked|agent_prompt_stalled/i.test(message)) throw error;
-        report(issue, "skipped", `prompt was not accepted for pane ${paneId}: ${message}`);
+        report(issue, "skipped", `initial prompt delivery failed for pane ${paneId}: ${errorMessage(error)}`);
         continue;
       }
       if (promptResult.state !== "working") {
@@ -562,7 +562,7 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       agents[agentIndex] = { ...startedAgent, name, state: "working", cwd: worktree.path, paneId, kind: "crush" };
       report(issue, "started", `agent ${name}, workspace ${worktree.workspaceId}`);
     } catch (error) {
-      if (error instanceof AgentNotReadyError || error instanceof HerdrCommandError) throw error;
+      if (error instanceof HerdrCommandError) throw error;
       report(issue, "skipped", `launch failed: ${errorMessage(error)}`);
     }
   }

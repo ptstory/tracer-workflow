@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
-  AgentNotReadyError,
   agentNameForIssue,
   branchForIssue,
   createLaunchAdapter,
@@ -96,8 +95,8 @@ function makeAdapter(repositoryPaths: Map<string, string>, initial: Partial<Adap
     },
     startCrush: (worktree) => { calls.push(`startCrush:${worktree.paneId}`); },
     renameAgent: (paneId, name) => { calls.push(`renameAgent:${paneId}:${name}`); },
-    promptAgent: (name, prompt) => {
-      calls.push(`promptAgent:${name}:${prompt}`);
+    deliverInitialPrompt: (name, prompt) => {
+      calls.push(`deliverInitialPrompt:${name}:${prompt}`);
       return { state: "working" };
     },
   };
@@ -168,7 +167,7 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(harness.calls.some((call) => call.startsWith("createWorktree"))).toBe(false);
     expect(harness.calls.some((call) => call.startsWith("startCrush"))).toBe(false);
     expect(harness.calls.some((call) => call.startsWith("renameAgent"))).toBe(false);
-    expect(harness.calls.some((call) => call.startsWith("promptAgent"))).toBe(false);
+    expect(harness.calls.some((call) => call.startsWith("deliverInitialPrompt"))).toBe(false);
   });
 
   test("launches three lanes across two repositories when same-repo concurrency is allowed", () => {
@@ -187,8 +186,8 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(3);
     expect(harness.calls.filter((call) => call.startsWith("renameAgent"))).toHaveLength(3);
     expect(harness.calls.filter((call) => call.startsWith("waitForCrush"))).toHaveLength(3);
-    expect(harness.calls.filter((call) => call.startsWith("promptAgent"))).toHaveLength(3);
-    expect(harness.calls).toContain("promptAgent:lane-sample-repo-a-1:Implement sample/repo-a#1");
+    expect(harness.calls.filter((call) => call.startsWith("deliverInitialPrompt"))).toHaveLength(3);
+    expect(harness.calls).toContain("deliverInitialPrompt:w1:p1:Implement sample/repo-a#1");
     for (const result of results) {
       const path = join(harness.worktreeRoot, basename(repositories.get(result.issue.repo)!), branchForIssue(result.issue, `Issue ${result.issue.number}`));
       expect(readFileSync(join(path, ".crush", ".gitignore"), "utf8")).toBe("*\n");
@@ -259,8 +258,8 @@ describe("tooling/launch-lanes/launch.ts", () => {
       const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
       const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
       const harness = makeAdapter(repositories, { issues });
-      harness.adapter.promptAgent = (name, prompt) => {
-        harness.calls.push(`promptAgent:${name}:${prompt}`);
+      harness.adapter.deliverInitialPrompt = (name, prompt) => {
+        harness.calls.push(`deliverInitialPrompt:${name}:${prompt}`);
         throw new Error(failure);
       };
 
@@ -274,14 +273,14 @@ describe("tooling/launch-lanes/launch.ts", () => {
     }
   });
 
-  test("reserves --max after prompt returns a non-working state", () => {
+  test("fails when the prompt never reaches working and keeps capacity reserved", () => {
     const root = sandbox();
     const repositories = setupRepos(root, ["sample/repo-a", "sample/repo-b"]);
     const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
     const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
     const harness = makeAdapter(repositories, { issues });
-    harness.adapter.promptAgent = (name, prompt) => {
-      harness.calls.push(`promptAgent:${name}:${prompt}`);
+    harness.adapter.deliverInitialPrompt = (name, prompt) => {
+      harness.calls.push(`deliverInitialPrompt:${name}:${prompt}`);
       return { state: "idle" };
     };
 
@@ -336,7 +335,7 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(second[0].status).toBe("skipped");
     expect(second[0].detail).toContain("worktree already exists");
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
-    expect(harness.calls.filter((call) => call.startsWith("promptAgent"))).toHaveLength(1);
+    expect(harness.calls.filter((call) => call.startsWith("deliverInitialPrompt"))).toHaveLength(1);
   });
 
   test("skips inactive worktrees for a retitled issue by stable issue number", () => {
@@ -375,87 +374,61 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(results[1].detail).toContain("duplicate issue argument");
   });
 
-  test("agent_not_ready after rename is fatal and never sends a prompt through pane input", () => {
-    const root = sandbox();
-    const repositories = setupRepos(root, ["sample/repo"]);
-    const reference = issue("sample/repo", 10);
+  test("refuses initial prompt delivery to panes whose Crush was not started here", () => {
     const calls: Array<{ command: string; args: string[] }> = [];
-    const outputs = new Map<string, string>([
-      ["herdr status", "{}"],
-      ["herdr agent list", JSON.stringify({ result: { agents: [{ name: "crush", state: "idle", agent: "crush", pane_id: "w1:p1", cwd: "worktree-root" }] } })],
-      ["gh issue view", JSON.stringify({ number: 10, title: "Agent not ready", state: "OPEN", labels: [{ name: "ready-for-agent" }] })],
-      ["gh repo view", JSON.stringify({ defaultBranchRef: { name: "main" } })],
-      ["git fetch", ""],
-      ["git rev-parse", "a".repeat(40)],
-      ["herdr worktree create", JSON.stringify({ result: { workspace: { workspace_id: "w1" }, tab: { tab_id: "w1:t1" }, root_pane: { pane_id: "w1:p1" }, worktree: { path: join(root, "created"), branch: "10-agent-not-ready" } } })],
-      ["herdr pane run", ""],
-      ["herdr agent rename", "{}"],
-    ]);
     const adapter = createLaunchAdapter((command, args) => {
       calls.push({ command, args });
-      const key = `${command} ${args[0]}`;
-      if (command === "git" && args[0] === "worktree") return "";
-      if (command === "herdr" && args[0] === "status") return outputs.get("herdr status")!;
-      if (command === "herdr" && args[0] === "worktree" && args[1] === "list") return JSON.stringify({ worktrees: [] });
-      if (command === "herdr" && args[0] === "worktree" && args[1] === "create") return outputs.get("herdr worktree create")!;
-      if (command === "herdr" && args[0] === "agent" && args[1] === "list") return outputs.get("herdr agent list")!;
-      if (command === "gh" && args[0] === "issue") return outputs.get("gh issue view")!;
-      if (command === "gh" && args[0] === "repo") return outputs.get("gh repo view")!;
-      if (command === "herdr" && args[0] === "pane" && args[1] === "run") return outputs.get("herdr pane run")!;
-      if (command === "git" && args[0] === "fetch") return outputs.get("git fetch")!;
-      if (command === "git" && args[0] === "rev-parse") return outputs.get("git rev-parse")!;
-      if (command === "herdr" && args[0] === "agent" && args[1] === "rename") return outputs.get("herdr agent rename")!;
-      if (command === "herdr" && args[0] === "agent" && args[1] === "prompt") throw new Error(`agent_not_ready: agent ${args[2]} is not an active named agent`);
-      throw new Error(`unexpected command ${key}`);
+      return "{}";
     });
-    const dependencies: LaunchDependencies = {
-      adapter,
-      home: root,
-      herdrWorktreesRoot: join(root, "worktrees"),
-      promptTemplate: "Implement {repo}#{issue}",
-      emit: () => {},
-    };
-    const issueMap = new Map([["sample/repo#10", { title: "Agent not ready", state: "open", labels: ["ready-for-agent"] }]]);
-    const fakeAdapter = adapter as LaunchAdapter;
-    fakeAdapter.listAgents = () => [{ name: "crush", state: "idle", cwd: "worktree-root", paneId: "w1:p1", kind: "crush" }];
-    fakeAdapter.waitForCrush = (paneId) => ({ name: "crush", state: "idle", cwd: "worktree-root", paneId, kind: "crush" });
-    fakeAdapter.getIssue = () => issueMap.get("sample/repo#10")!;
 
-    expect(() => launchIssues(options([reference]), repositories, dependencies)).toThrow(/agent_not_ready after rename for pane w1:p1:.*agent_not_ready: agent lane-sample-repo-10 is not an active named agent/);
-    const renameIndex = calls.findIndex(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "rename");
-    const promptIndex = calls.findIndex(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "prompt");
-    expect(renameIndex).toBeGreaterThan(-1);
-    expect(promptIndex).toBeGreaterThan(renameIndex);
-    expect(calls[promptIndex].args).toEqual(["agent", "prompt", "lane-sample-repo-10", "Implement sample/repo#10", "--wait", "--until", "working", "--timeout", "120000"]);
-    expect(calls.filter(({ command, args }) => command === "herdr" && args[0] === "pane" && args[1] === "run")).toEqual([{ command: "herdr", args: ["pane", "run", "w1:p1", "crush"] }]);
-    expect(calls.some(({ command, args }) => command === "herdr" && args[0] === "pane" && args[1] === "send-keys")).toBe(false);
-    expect(calls.some(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "send-keys")).toBe(false);
+    expect(() => adapter.deliverInitialPrompt("w9:p1", "Implement issue")).toThrow(/Crush was not started by this launch invocation/);
+    expect(calls).toEqual([]);
   });
 
-  test("Herdr adapter starts Crush then renames and prompts without send-keys", () => {
+  test("Herdr adapter starts Crush and delivers the initial prompt through its idle pane", () => {
     const calls: Array<{ command: string; args: string[] }> = [];
     const runner = (command: string, args: string[]) => {
       calls.push({ command, args });
-      if (command === "herdr" && args[0] === "pane" && args[1] === "run") return "";
       if (command === "herdr" && args[0] === "agent" && args[1] === "list") return JSON.stringify({ result: { agents: [{ name: "crush", state: "idle", agent: "crush", pane_id: "w1:p1", cwd: "worktree-root" }] } });
-      if (command === "herdr" && args[0] === "agent" && args[1] === "prompt") return JSON.stringify({ agent: { agent_status: "working" } });
+      if (command === "herdr" && args[0] === "agent" && args[1] === "wait") return JSON.stringify({ agent: { state: args[4] } });
       return "{}";
     };
     const adapter = createLaunchAdapter(runner);
-
     const worktree: CreatedWorktree = { path: "worktree-root", workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" };
+
     adapter.startCrush(worktree);
     expect(adapter.waitForCrush("w1:p1", 500).kind).toBe("crush");
     adapter.renameAgent("w1:p1", "lane-sample-repo-10");
-    expect(adapter.promptAgent("lane-sample-repo-10", "Implement issue")).toEqual({ state: "working" });
+    expect(adapter.deliverInitialPrompt("w1:p1", "Implement issue")).toEqual({ state: "working" });
 
-    expect(calls).toContainEqual({ command: "herdr", args: ["pane", "run", "w1:p1", "crush"] });
-    expect(calls.some(({ command, args }) => command === "herdr" && args[0] === "pane" && args[1] === "send-keys")).toBe(false);
-    expect(calls.some(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "send-keys")).toBe(false);
-    const renameIndex = calls.findIndex(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "rename");
-    const promptIndex = calls.findIndex(({ command, args }) => command === "herdr" && args[0] === "agent" && args[1] === "prompt");
-    expect(renameIndex).toBeGreaterThan(-1);
-    expect(promptIndex).toBeGreaterThan(renameIndex);
+    expect(calls.map(({ args }) => args)).toEqual([
+      ["pane", "run", "w1:p1", "crush"],
+      ["agent", "list"],
+      ["agent", "rename", "w1:p1", "lane-sample-repo-10"],
+      ["agent", "wait", "w1:p1", "--until", "idle", "--timeout", "120000"],
+      ["pane", "send-text", "w1:p1", "Implement issue"],
+      ["pane", "send-keys", "w1:p1", "enter"],
+      ["agent", "wait", "w1:p1", "--until", "working", "--timeout", "120000"],
+    ]);
+    expect(calls.some(({ args }) => args[0] === "agent" && args[1] === "prompt")).toBe(false);
     expect(calls.some(({ args }) => args.includes("--env") || args.some((arg) => arg.startsWith("HERDR_")))).toBe(false);
+  });
+
+  test("does not send pane input when the fresh Crush pane is blocked at idle wait", () => {
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const runner = (command: string, args: string[]) => {
+      calls.push({ command, args });
+      if (command === "herdr" && args[0] === "agent" && args[1] === "list") return JSON.stringify({ result: { agents: [{ name: "crush", state: "idle", agent: "crush", pane_id: "w1:p1", cwd: "worktree-root" }] } });
+      if (command === "herdr" && args[0] === "agent" && args[1] === "wait") return JSON.stringify({ agent: { state: "blocked" } });
+      return "{}";
+    };
+    const adapter = createLaunchAdapter(runner);
+    const worktree: CreatedWorktree = { path: "worktree-root", workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" };
+
+    adapter.startCrush(worktree);
+    adapter.renameAgent("w1:p1", "lane-sample-repo-10");
+    expect(() => adapter.deliverInitialPrompt("w1:p1", "Implement issue")).toThrow(/blocked on pane w1:p1/);
+    expect(calls.some(({ args }) => args[0] === "pane" && args[1] === "send-text")).toBe(false);
+    expect(calls.some(({ args }) => args[0] === "pane" && args[1] === "send-keys")).toBe(false);
   });
 });
