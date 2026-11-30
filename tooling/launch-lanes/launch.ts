@@ -68,7 +68,7 @@ export type LaunchOptions = {
 
 export type LaunchResult = {
   issue: IssueRef;
-  status: "started" | "planned" | "skipped";
+  status: "started" | "planned" | "skipped" | "failed";
   detail: string;
 };
 
@@ -314,7 +314,8 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
   };
   const startedCrushPanes = new Set<string>();
   const waitForState = (paneId: string, expectedState: "idle" | "working"): PromptResult => {
-    const output = runHerdr(["agent", "wait", paneId, "--until", expectedState, "--timeout", "120000"]);
+    const states = expectedState === "idle" ? ["--until", "idle", "--until", "blocked"] : ["--until", "working"];
+    const output = runHerdr(["agent", "wait", paneId, ...states, "--timeout", "120000"]);
     const value = parseJson(output, `herdr agent wait for pane ${paneId}`);
     const state = firstString(nestedRecords(value), ["agent_status", "state", "status"])?.toLowerCase();
     if (state === "blocked") throw new Error(`Crush agent is blocked on pane ${paneId} while waiting for ${expectedState}`);
@@ -553,11 +554,11 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       try {
         promptResult = adapter.deliverInitialPrompt(paneId, prompt);
       } catch (error) {
-        report(issue, "skipped", `initial prompt delivery failed for pane ${paneId}: ${errorMessage(error)}`);
+        report(issue, "failed", `initial prompt delivery failed for pane ${paneId}: ${errorMessage(error)}`);
         continue;
       }
       if (promptResult.state !== "working") {
-        report(issue, "skipped", `agent ${name} reached ${promptResult.state}, not working (pane ${paneId})`);
+        report(issue, "failed", `agent ${name} reached ${promptResult.state}, not working (pane ${paneId})`);
         continue;
       }
       agents[agentIndex] = { ...startedAgent, name, state: "working", cwd: worktree.path, paneId, kind: "crush" };
@@ -599,14 +600,14 @@ export function main(argv = process.argv.slice(2)): number {
     const home = process.env.HOME ?? "";
     const repositories = loadRepositoryMap(options.repositoriesFile, home);
     const adapter = createLaunchAdapter();
-    launchIssues(options, repositories, {
+    const results = launchIssues(options, repositories, {
       adapter,
       home,
       herdrWorktreesRoot: join(home, ".herdr", "worktrees"),
       promptTemplate: loadPromptTemplate(),
       emit: (line) => process.stdout.write(`${line}\n`),
     });
-    return 0;
+    return results.some(({ status }) => status === "failed") ? 1 : 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);
     return 1;

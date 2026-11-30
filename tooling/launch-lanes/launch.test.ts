@@ -265,7 +265,7 @@ describe("tooling/launch-lanes/launch.ts", () => {
 
       const results = launchIssues(options(refs, { allowSameRepo: true, max: 1 }), repositories, dependencies(harness));
 
-      expect(results.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+      expect(results.map(({ status }) => status)).toEqual(["failed", "skipped"]);
       expect(results[0].detail).toContain(failure);
       expect(results[1].detail).toContain("--max 1");
       expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
@@ -286,7 +286,7 @@ describe("tooling/launch-lanes/launch.ts", () => {
 
     const results = launchIssues(options(refs, { allowSameRepo: true, max: 1 }), repositories, dependencies(harness));
 
-    expect(results.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+    expect(results.map(({ status }) => status)).toEqual(["failed", "skipped"]);
     expect(results[0].detail).toContain("not working");
     expect(results[1].detail).toContain("--max 1");
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
@@ -400,12 +400,13 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(adapter.waitForCrush("w1:p1", 500).kind).toBe("crush");
     adapter.renameAgent("w1:p1", "lane-sample-repo-10");
     expect(adapter.deliverInitialPrompt("w1:p1", "Implement issue")).toEqual({ state: "working" });
+    expect(() => adapter.deliverInitialPrompt("w1:p1", "Do more work")).toThrow(/Crush was not started by this launch invocation/);
 
     expect(calls.map(({ args }) => args)).toEqual([
       ["pane", "run", "w1:p1", "crush"],
       ["agent", "list"],
       ["agent", "rename", "w1:p1", "lane-sample-repo-10"],
-      ["agent", "wait", "w1:p1", "--until", "idle", "--timeout", "120000"],
+      ["agent", "wait", "w1:p1", "--until", "idle", "--until", "blocked", "--timeout", "120000"],
       ["pane", "send-text", "w1:p1", "Implement issue"],
       ["pane", "send-keys", "w1:p1", "enter"],
       ["agent", "wait", "w1:p1", "--until", "working", "--timeout", "120000"],
