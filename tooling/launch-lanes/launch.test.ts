@@ -82,8 +82,8 @@ function makeAdapter(repositoryPaths: Map<string, string>, initial: Partial<Adap
     listWorktrees: (repositoryPath) => worktrees.get(repositoryPath) ?? [],
     getDefaultBranch: (repo) => { calls.push(`defaultBranch:${repo}`); return "main"; },
     fetchBaseCommit: (repositoryPath, branch) => { calls.push(`fetch:${repositoryPath}:${branch}`); return "a".repeat(40); },
-    createWorktree: (repositoryPath, branch, _base, _label) => {
-      calls.push(`createWorktree:${repositoryPath}:${branch}`);
+    createWorktree: (repositoryPath, branch, _base, label) => {
+      calls.push(`createWorktree:${repositoryPath}:${branch}:${label}`);
       created += 1;
       const path = join(root, "worktrees", basename(repositoryPath), branch);
       mkdirSync(path, { recursive: true });
@@ -153,6 +153,9 @@ describe("tooling/launch-lanes/launch.ts", () => {
     const secondLongRepoName = agentNameForIssue(issue("sample/very-long-shared-repository-name-second", 23));
     expect(firstLongRepoName).not.toBe(secondLongRepoName);
     expect(firstLongRepoName).toHaveLength(32);
+    for (const name of [agentNameForIssue(issue("Sample/Uppercase-Repository", 23)), firstLongRepoName, secondLongRepoName]) {
+      expect(name).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
+    }
   });
 
   test("dry-run plans within max without creating worktrees or panes", () => {
@@ -218,7 +221,9 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(results[0].detail).toContain("closed");
     expect(results[1].detail).toContain("HITL or blocked");
     expect(results[2].detail).toContain("worktree already exists");
-    expect(harness.calls.some((call) => call.startsWith("createWorktree") && call.endsWith("5-continue"))).toBe(true);
+    expect(harness.calls.filter((call) => call.startsWith("createWorktree:"))).toEqual([
+      `createWorktree:${repositoryPath}:5-continue:${agentNameForIssue(issue("sample/repo", 5))}`,
+    ]);
   });
 
   test("caps starts at --max even when same-repository launches are allowed", () => {
@@ -386,6 +391,18 @@ describe("tooling/launch-lanes/launch.ts", () => {
     });
 
     expect(() => adapter.deliverInitialPrompt("w9:p1", "Implement issue")).toThrow(/Crush was not started by this launch invocation/);
+    expect(calls).toEqual([]);
+  });
+
+  test("rejects invalid Herdr agent names before rename", () => {
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const adapter = createLaunchAdapter((command, args) => {
+      calls.push({ command, args });
+      return "{}";
+    });
+
+    expect(() => adapter.renameAgent("w1:p1", "Invalid_Name")).toThrow(/invalid Herdr agent name/);
+    expect(() => adapter.createWorktree("/repo", "1-test", "a".repeat(40), "#1 Invalid title")).toThrow(/invalid Herdr workspace label/);
     expect(calls).toEqual([]);
   });
 

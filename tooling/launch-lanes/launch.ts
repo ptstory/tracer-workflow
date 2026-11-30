@@ -162,11 +162,17 @@ export function branchForIssue(issue: Pick<IssueRef, "number">, title: string): 
   return slug ? `${issue.number}-${slug}` : `issue-${issue.number}`;
 }
 
+function validateHerdrName(name: string, description: string): void {
+  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) throw new Error(`invalid Herdr ${description} '${name}'; expected ^[a-z][a-z0-9_-]{0,31}$`);
+}
+
 export function agentNameForIssue(issue: IssueRef): string {
   const repositoryKey = createHash("sha256").update(issue.repo.toLowerCase()).digest("hex").slice(0, 12);
   const suffix = `-${repositoryKey}-${issue.number}`;
   const prefix = `lane-${issue.owner}-${issue.repository}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+/, "");
-  return `${prefix.slice(0, 32 - suffix.length)}${suffix}`;
+  const name = `${prefix.slice(0, 32 - suffix.length)}${suffix}`;
+  validateHerdrName(name, "agent name");
+  return name;
 }
 
 export function expandHome(value: string, home: string): string {
@@ -369,6 +375,7 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
       return run("git", ["rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`], repositoryPath).trim();
     },
     createWorktree(repositoryPath, branch, base, label) {
+      validateHerdrName(label, "workspace label");
       const output = runHerdr(["worktree", "create", "--cwd", repositoryPath, "--branch", branch, "--base", base, "--label", label, "--no-focus"]);
       const created = parseWorktreeCreation(output);
       const worktreePath = created.path;
@@ -390,6 +397,7 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
       }
     },
     renameAgent(paneId, name) {
+      validateHerdrName(name, "agent name");
       runHerdr(["agent", "rename", paneId, name]);
     },
     deliverInitialPrompt(paneId, prompt) {
@@ -542,7 +550,7 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
     try {
       const defaultBranch = adapter.getDefaultBranch(issue.repo);
       const base = adapter.fetchBaseCommit(repositoryPath, defaultBranch);
-      const worktree = adapter.createWorktree(repositoryPath, branch, base, `#${issue.number} ${details.title}`);
+      const worktree = adapter.createWorktree(repositoryPath, branch, base, name);
       prepareWorktree(worktree.path);
       const paneId = worktree.paneId;
       adapter.startCrush(worktree);
