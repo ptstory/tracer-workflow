@@ -126,6 +126,17 @@ describe("from-issue contract", () => {
     expect(steps).toContain("do not write code or make the first commit until the plan comment is posted");
   });
 
+  test("diagnoses defects and unexplained verification failures before fixes without bypassing the budget", () => {
+    const steps = normalize(readSection(read("SKILL.md"), "Steps")).toLowerCase();
+
+    expect(steps).toContain("if the issue itself reports a defect, regression, or failing test, load `diagnosing-bugs`");
+    expect(steps).toContain("include the named phase 1 command and its observed red output for the reported symptom in the plan comment");
+    expect(steps).toContain("if a local check fails and its output does not itself state the cause, load `diagnosing-bugs` and complete phase 1 before the next edit");
+    expect(steps).toContain("do not rerun a failing check without a code change in between");
+    expect(steps).toContain("loop or stress- run reproductions only for non-deterministic failures; this advice never overrides the verify-budget hook");
+    expect(steps).toContain("when the budget denies, stop per step 12");
+  });
+
   test("regression case 1 asserts the execution transition into the documented Steps", () => {
     const regressionCase = regressionCases[0];
     const steps = regressionCase.skillMatches.find(({ heading }) => heading === "Steps");
