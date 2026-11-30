@@ -391,6 +391,7 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
     },
     deliverInitialPrompt(paneId, prompt) {
       if (!startedCrushPanes.has(paneId)) throw new Error(`refusing pane input for ${paneId}: Crush was not started by this launch invocation`);
+      startedCrushPanes.delete(paneId);
       waitForState(paneId, "idle");
       runHerdr(["pane", "send-text", paneId, prompt]);
       runHerdr(["pane", "send-keys", paneId, "enter"]);
