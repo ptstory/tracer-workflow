@@ -149,7 +149,10 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(branchForIssue(issue("sample/repo", 8), "!!!")).toBe("issue-8");
     expect(branchForIssue(issue("sample/repo", 14), "Protect share-stats endpoint when SHARE_STATS_KEY is unset")).toBe("14-protect-share-stats-endpoint-when-share");
     expect(agentNameForIssue(issue("sample/thread-atlas", 23))).toBe("lane-sample-thread-atl-ff7f4a-23");
-    expect(agentNameForIssue(issue("sample/repo-a", 1))).not.toBe(agentNameForIssue(issue("sample/repo-b", 1)));
+    const firstLongRepoName = agentNameForIssue(issue("sample/very-long-shared-repository-name-first", 23));
+    const secondLongRepoName = agentNameForIssue(issue("sample/very-long-shared-repository-name-second", 23));
+    expect(firstLongRepoName).not.toBe(secondLongRepoName);
+    expect(firstLongRepoName).toHaveLength(32);
   });
 
   test("dry-run plans within max without creating worktrees or panes", () => {
