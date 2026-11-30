@@ -148,7 +148,8 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(slugifyIssueTitle("CI: rename discipline.yml, unify commit rules, enforce PR body contract")).toBe("ci-rename-discipline-yml-unify-commit-ru");
     expect(branchForIssue(issue("sample/repo", 8), "!!!")).toBe("issue-8");
     expect(branchForIssue(issue("sample/repo", 14), "Protect share-stats endpoint when SHARE_STATS_KEY is unset")).toBe("14-protect-share-stats-endpoint-when-share");
-    expect(agentNameForIssue(issue("sample/thread-atlas", 23))).toBe("lane-sample-thread-atlas-23");
+    expect(agentNameForIssue(issue("sample/thread-atlas", 23))).toBe("lane-sample-thread-atl-ff7f4a-23");
+    expect(agentNameForIssue(issue("sample/repo-a", 1))).not.toBe(agentNameForIssue(issue("sample/repo-b", 1)));
   });
 
   test("dry-run plans within max without creating worktrees or panes", () => {
@@ -182,7 +183,7 @@ describe("tooling/launch-lanes/launch.ts", () => {
 
     expect(results.map(({ status }) => status)).toEqual(["started", "started", "started"]);
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toContain("agent lane-sample-repo-a-1, workspace w1");
+    expect(lines[0]).toContain("agent lane-sample-repo-a-cbe48f-1, workspace w1");
     expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(3);
     expect(harness.calls.filter((call) => call.startsWith("renameAgent"))).toHaveLength(3);
     expect(harness.calls.filter((call) => call.startsWith("waitForCrush"))).toHaveLength(3);

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -162,7 +163,8 @@ export function branchForIssue(issue: Pick<IssueRef, "number">, title: string): 
 }
 
 export function agentNameForIssue(issue: IssueRef): string {
-  const suffix = `-${issue.number}`;
+  const repositoryKey = createHash("sha256").update(issue.repo.toLowerCase()).digest("hex").slice(0, 6);
+  const suffix = `-${repositoryKey}-${issue.number}`;
   const prefix = `lane-${issue.owner}-${issue.repository}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+/, "");
   return `${prefix.slice(0, 32 - suffix.length)}${suffix}`;
 }
