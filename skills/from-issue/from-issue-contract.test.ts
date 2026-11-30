@@ -137,6 +137,17 @@ describe("from-issue contract", () => {
     expect(steps).toContain("when the budget denies, stop per step 12");
   });
 
+  test("records upstream diagnosis ownership, consumers, install path, and observed SHA-1", () => {
+    const inventory = read("../../docs/architecture/WORKFLOW-STAGE-INVENTORY.md");
+    const row = inventory.split("\n").filter((line) => line.includes("| Adopted upstream diagnosis: `diagnosing-bugs` |"));
+
+    expect(row).toHaveLength(1);
+    expect(row[0]).toContain("Upstream `mattpocock/skills` owns the skill semantics");
+    expect(row[0]).toContain("Tracer `from-issue` and the crush-config verify-budget hook");
+    expect(row[0]).toContain("`~/.agents/skills/diagnosing-bugs/SKILL.md`");
+    expect(row[0]).toContain("2662d9110da86d5325959fc6246781d0fa87fdca");
+  });
+
   test("regression case 1 asserts the execution transition into the documented Steps", () => {
     const regressionCase = regressionCases[0];
     const steps = regressionCase.skillMatches.find(({ heading }) => heading === "Steps");
