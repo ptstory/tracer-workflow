@@ -7,6 +7,7 @@ import {
   agentNameForIssue,
   branchForIssue,
   createLaunchAdapter,
+  HerdrCommandError,
   launchIssues,
   parseArgs,
   parseIssueRef,
@@ -260,22 +261,53 @@ describe("tooling/launch-lanes/launch.ts", () => {
     expect(harness.calls.filter((call) => call.startsWith("startCrush"))).toHaveLength(1);
   });
 
-  test("reserves --max after prompt delivery is blocked or stalled", () => {
-    for (const failure of ["agent_prompt_stalled: timeout", "agent_blocked: question dialog"]) {
+  test("aborts promptly on Herdr server loss during delivery without processing a second issue", () => {
+    const repositories = setupRepos(sandbox(), ["sample/repo-a", "sample/repo-b"]);
+    const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
+    const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
+    const harness = makeAdapter(repositories, { issues });
+    const delivery = createLaunchAdapter((_command, args) => {
+      if (args[0] === "agent" && args[1] === "wait") return JSON.stringify({ agent: { state: "idle" } });
+      if (args[0] === "pane" && args[1] === "send-text") {
+        throw Object.assign(new Error("Herdr command failed"), { stderr: "could not connect to Herdr server: connection refused" });
+      }
+      return "{}";
+    });
+    harness.adapter.startCrush = delivery.startCrush;
+    harness.adapter.deliverInitialPrompt = delivery.deliverInitialPrompt;
+
+    expect(() => launchIssues(options(refs), repositories, dependencies(harness))).toThrow(HerdrCommandError);
+    expect(harness.calls.filter((call) => call.startsWith("getIssue:"))).toEqual(["getIssue:sample/repo-a#1"]);
+    expect(harness.calls.filter((call) => call.startsWith("createWorktree:"))).toHaveLength(1);
+  });
+
+  test("reserves --max after blocked, stalled, or timed-out delivery", () => {
+    for (const [code, message] of [
+      ["agent_prompt_stalled", "prompt did not reach working"],
+      ["agent_blocked", "question dialog"],
+      ["timeout", "timed out waiting for agent status"],
+    ]) {
       const root = sandbox();
       const repositories = setupRepos(root, ["sample/repo-a", "sample/repo-b"]);
       const refs = [issue("sample/repo-a", 1), issue("sample/repo-b", 2)];
       const issues = new Map(refs.map((reference) => [`${reference.repo}#${reference.number}`, { title: `Issue ${reference.number}`, state: "open", labels: ["ready-for-agent"] }]));
       const harness = makeAdapter(repositories, { issues });
-      harness.adapter.deliverInitialPrompt = (name, prompt) => {
-        harness.calls.push(`deliverInitialPrompt:${name}:${prompt}`);
-        throw new Error(failure);
+      const delivery = createLaunchAdapter((_command, args) => {
+        if (args[0] === "agent" && args[1] === "wait") {
+          throw Object.assign(new Error("Herdr command failed"), { stderr: JSON.stringify({ id: "cli:agent:wait", error: { code, message } }) });
+        }
+        return "{}";
+      });
+      harness.adapter.startCrush = (worktree) => {
+        harness.calls.push(`startCrush:${worktree.paneId}`);
+        delivery.startCrush(worktree);
       };
+      harness.adapter.deliverInitialPrompt = delivery.deliverInitialPrompt;
 
       const results = launchIssues(options(refs, { allowSameRepo: true, max: 1 }), repositories, dependencies(harness));
 
       expect(results.map(({ status }) => status)).toEqual(["failed", "skipped"]);
-      expect(results[0].detail).toContain(failure);
+      expect(results[0].detail).toContain(message);
       expect(results[1].detail).toContain("--max 1");
       expect(harness.calls.filter((call) => call.startsWith("createWorktree"))).toHaveLength(1);
       expect(harness.calls.filter((call) => call.startsWith("startCrush"))).toHaveLength(1);

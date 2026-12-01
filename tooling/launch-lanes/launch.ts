@@ -182,17 +182,12 @@ export function expandHome(value: string, home: string): string {
 }
 
 function commandRunner(command: string, args: string[], cwd?: string): string {
-  try {
-    return execFileSync(command, args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 8 * 1024 * 1024,
-    });
-  } catch (error) {
-    if (command === "herdr") throw new HerdrCommandError(args, errorMessage(error));
-    throw error;
-  }
+  return execFileSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 8 * 1024 * 1024,
+  });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -312,18 +307,37 @@ function parseIssueLabels(value: unknown): string[] {
   });
 }
 
+function herdrServerError(error: unknown): Record<string, unknown> | null {
+  const stderr = asRecord(error)?.stderr;
+  if (typeof stderr !== "string") return null;
+  try {
+    return asRecord(asRecord(JSON.parse(stderr))?.error);
+  } catch {
+    return null;
+  }
+}
+
 export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchAdapter {
-  const runHerdr = (args: string[]): string => {
+  const runHerdr = (args: string[], delivery = false): string => {
     try {
       return run("herdr", args);
     } catch (error) {
-      throw new HerdrCommandError(args, errorMessage(error));
+      const failure = new HerdrCommandError(args, errorMessage(error));
+      if (delivery) {
+        const response = herdrServerError(error);
+        const code = response?.code;
+        if (code === "agent_blocked" || code === "agent_prompt_stalled" ||
+            (code === "timeout" && args[0] === "agent" && args[1] === "wait" && response?.message === "timed out waiting for agent status")) {
+          throw new Error(errorMessage(error));
+        }
+      }
+      throw failure;
     }
   };
   const startedCrushPanes = new Set<string>();
   const waitForState = (paneId: string, expectedState: "idle" | "working"): PromptResult => {
     const states = expectedState === "idle" ? ["--until", "idle", "--until", "blocked"] : ["--until", "working"];
-    const output = runHerdr(["agent", "wait", paneId, ...states, "--timeout", "120000"]);
+    const output = runHerdr(["agent", "wait", paneId, ...states, "--timeout", "120000"], true);
     const value = parseJson(output, `herdr agent wait for pane ${paneId}`);
     const state = firstString(nestedRecords(value), ["agent_status", "state", "status"])?.toLowerCase();
     if (state === "blocked") throw new Error(`Crush agent is blocked on pane ${paneId} while waiting for ${expectedState}`);
@@ -404,8 +418,8 @@ export function createLaunchAdapter(run: CommandRunner = commandRunner): LaunchA
       if (!startedCrushPanes.has(paneId)) throw new Error(`refusing pane input for ${paneId}: Crush was not started by this launch invocation`);
       startedCrushPanes.delete(paneId);
       waitForState(paneId, "idle");
-      runHerdr(["pane", "send-text", paneId, prompt]);
-      runHerdr(["pane", "send-keys", paneId, "enter"]);
+      runHerdr(["pane", "send-text", paneId, prompt], true);
+      runHerdr(["pane", "send-keys", paneId, "enter"], true);
       return waitForState(paneId, "working");
     },
   };
@@ -564,6 +578,7 @@ export function launchIssues(options: LaunchOptions, repositories: Map<string, s
       try {
         promptResult = adapter.deliverInitialPrompt(paneId, prompt);
       } catch (error) {
+        if (error instanceof HerdrCommandError) throw error;
         report(issue, "failed", `initial prompt delivery failed for pane ${paneId}: ${errorMessage(error)}`);
         continue;
       }
