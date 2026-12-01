@@ -52,7 +52,24 @@ Both keybindings use Herdr's default `ctrl+b` prefix. The plugin READMEs documen
 
 The optional Tracer Review Gate Watcher sends Herdr notifications for eligible current-head `gate:needs-fix` and `gate:needs-human` verdicts. It does not create panes or launch agents. Follow [`tooling/herdr-watcher/README.md`](../../tooling/herdr-watcher/README.md) to link the plugin, configure watched repositories and trusted reviewers, and verify plugin disable and Herdr shutdown behavior. The listener is owned by Herdr and is not a detached service.
 
-## Run an issue lane
+## Launch explicit issue lanes
+
+The `tooling/launch-lanes/launch.ts` CLI starts Crush lanes for an explicit list of GitHub issues. It runs from an ordinary shell with access to Herdr, `gh`, `git`, and Bun. It creates one issue worktree per eligible issue, starts Crush, waits for Herdr to recognize the Crush process, and renames the agent for its label. Herdr 0.9.5 can observe self-reported agents such as Crush, but `agent prompt` still rejects them with `agent_not_ready` after rename ([herdrdev/herdr#4732](https://github.com/herdrdev/herdr/issues/4732)). For the first prompt only, the launcher waits for that newly started pane to be idle, uses `herdr pane send-text` plus `herdr pane send-keys <pane> enter`, then waits for `working`. This pane-input exception is launch-time-only and guarded to panes where this invocation started Crush; it must never be used to send work into an existing lane. Idle-wait failures, blocked panes, and working-state timeouts send no further input or fail the launch. Herdr may report Crush question dialogs as `working`, so inspect the pane manually rather than answering or bypassing a dialog. Related: issue [#295](https://github.com/ptstory/tracer-workflow/issues/295).
+
+Copy `tooling/launch-lanes/repositories.example.json` to `~/.config/tracer/launch-lanes/repositories.json` and edit each checkout path. Then run a dry plan before launching:
+
+```sh
+bun tooling/launch-lanes/launch.ts --dry-run owner/repo#23 owner/other#17
+bun tooling/launch-lanes/launch.ts owner/repo#23 owner/other#17
+```
+
+The default is at most three lanes and at most one lane per repository, including already-running agents. `--max N` caps lanes started in this invocation and `--allow-same-repo` allows more than one lane for a repository in that invocation; neither disables duplicate issue/worktree/live-agent checks. Each issue prints one started, planned, or skipped result. Closed, missing, HITL/blocked, unmapped, and already-active issues are skipped. The launcher does not choose issues, merge, or synthesize `HERDR_*` values. Pane input is permitted only for the initial prompt in a pane where this invocation started Crush. Do not use it to resume, prompt, or otherwise input into an existing lane. If Herdr fails to recognize Crush within two minutes, idle wait reports blocked/times out, or rename/delivery/working confirmation fails, inspect the named pane manually.
+
+### Manual live verification
+
+Run this from an ordinary shell inside Herdr, not from a Crush tool call. Use a disposable authorized repository and test issue. In a throwaway worktree workspace, start Crush with `herdr pane run <pane-id> crush`, wait for `herdr agent list` to identify Crush on that pane, and rename it with `herdr agent rename <pane-id> <unique-name>` for the label. Confirm it is idle with `herdr agent wait <pane-id> --until idle --until blocked --timeout 120000`; if the result is blocked or the wait times out, send nothing. Submit the one initial prompt with `herdr pane send-text <pane-id> "Reply with the word ready."` followed by `herdr pane send-keys <pane-id> enter`, then confirm `herdr agent wait <pane-id> --until working --timeout 120000`. This pane-input sequence is only safe for the fresh pane started for this proof, never an existing lane. Do not answer any unexpected Crush question; record the pane and stop if any step fails. Remove the disposable workspace only after verifying its Git worktree is clean.
+
+## Run one issue lane manually
 
 1. In the repository's Herdr space, press `ctrl+b Shift+N` and choose **From a GitHub issue**. Select the open issue and confirm its branch. The plugin opens a worktree workspace under that repository. Do not start issue work in the home checkout.
 2. In that issue workspace's Crush pane, use the current prompt template verbatim:
