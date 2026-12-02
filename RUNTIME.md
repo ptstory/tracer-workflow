@@ -19,4 +19,4 @@ changing a tool here must not change the workflow protocol in `WORKFLOW.md`.
 - GitHub is part of the protocol, not merely a runtime choice: durable issue/PR/check/verdict state is the coordination contract.
 - Interactive sessions and local worktrees are workers, not workflow authority.
 - Until #184 lands, do not treat the review-gate poller as active automation.
-- Worktree layout is runtime-specific. Current Crush-created tracer-workflow worktrees are sibling directories such as `~/Code/tracer-workflow-<name>`; the workflow must not depend on that layout.
+- Worktree layout is runtime-specific. Current Crush-created tracer-workflow worktrees are under `~/.herdr/worktrees/tracer-workflow/<name>`; the workflow must not depend on that layout.
