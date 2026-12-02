@@ -1,5 +1,5 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { countCorrectiveRounds, evaluateReviewGateEligibility, type CorrectiveReview, type EligibilityDecision } from "../lib/review-gate-eligibility";
 import { parseGateComment, parseGateReviewMetadata, type Comment } from "../lib/verdict";
@@ -14,16 +14,29 @@ type PullRequest = {
   number: number;
   title: string;
   url: string;
+  headRefName: string;
   headRefOid: string;
   labels: { name: string }[];
   closingIssuesReferences: { number: number }[];
 };
 
 type GithubComment = { user: { login: string } | null; body: string; created_at: string };
-type IssueMetadata = { state: string; title: string; body: string; labels: { name: string }[] };
-type NotificationCandidate = { key: string; title: string; body: string };
-type NotificationState = { notified: string[] };
-type HerdrSnapshot = { protocol: number; workspaces: { worktree?: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } | null }[]; panes: unknown[]; agents: unknown[] };
+type IssueMetadata = {
+  state: string;
+  title: string;
+  body: string;
+  labels: { name: string }[];
+};
+type NotificationCandidate = { key: string; title: string; body: string; verdict: "needs-fix" | "needs-human" };
+type NotificationState = { notified: string[]; dispatched?: string[] };
+type HerdrWorktree = { repo_root: string; checkout_path: string; repo_key: string; repo_name: string };
+type HerdrWorkspace = { workspace_id?: string; worktree?: HerdrWorktree | null };
+type HerdrPane = { pane_id?: string; workspace_id?: string; cwd?: string | null; label?: string | null };
+type HerdrAgent = { pane_id?: string; workspace_id?: string; cwd?: string | null; agent?: string | null; agent_status?: string; launch_pending?: boolean };
+type HerdrWorktreeEntry = { path: string; branch: string; workspaceId: string };
+type HerdrSnapshot = { protocol: number; workspaces: HerdrWorkspace[]; panes: HerdrPane[]; agents: HerdrAgent[] };
+type DispatchTarget = { workspaceId: string; checkoutPath: string; paneId: string };
+type DispatchDependencies = { snapshot: HerdrSnapshot; state: NotificationState; paused: Set<string> };
 type ReviewMetadata = { blockingTargets: string[] | null; rebaseline: boolean };
 type HistoricalReview = { commentedAt: string; headSha: string; metadata: ReviewMetadata };
 type HerdrEvent = { event?: string; data?: { type?: string } };
@@ -143,7 +156,7 @@ function validatePullRequest(value: unknown, repository: string): PullRequest {
   const pr = value as Partial<PullRequest>;
   const urlRepository = typeof pr.url === "string" ? pr.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/)?.[1] : undefined;
   if (!Number.isInteger(pr.number) || typeof pr.title !== "string" || typeof pr.url !== "string" || urlRepository?.toLowerCase() !== repository.toLowerCase() ||
-    !/^[0-9a-f]{40}$/.test(pr.headRefOid ?? "") || !Array.isArray(pr.labels) || !pr.labels.every((label) => label && typeof label.name === "string") ||
+    typeof pr.headRefName !== "string" || pr.headRefName.length === 0 || !/^[0-9a-f]{40}$/.test(pr.headRefOid ?? "") || !Array.isArray(pr.labels) || !pr.labels.every((label) => label && typeof label.name === "string") ||
     !Array.isArray(pr.closingIssuesReferences) || !pr.closingIssuesReferences.every((issue) => issue && Number.isInteger(issue.number))) {
     throw new Error(`Open pull request response for ${repository} had incomplete identity or head data`);
   }
@@ -151,7 +164,7 @@ function validatePullRequest(value: unknown, repository: string): PullRequest {
 }
 
 function pullRequests(repository: string, commandRunner: CommandRunner): PullRequest[] {
-  const result = commandRunner("gh", ["pr", "list", "--repo", repository, "--state", "open", "--limit", "1000", "--json", "number,title,url,headRefOid,labels,closingIssuesReferences"]);
+  const result = commandRunner("gh", ["pr", "list", "--repo", repository, "--state", "open", "--limit", "1000", "--json", "number,title,url,headRefName,headRefOid,labels,closingIssuesReferences"]);
   if (result.status !== 0) throw new Error(result.stderr.trim() || `Unable to read open pull requests for ${repository}`);
   const records = parseJson<unknown>(result.stdout, `open pull requests for ${repository}`);
   if (!Array.isArray(records)) throw new Error(`Open pull request response for ${repository} was not a list`);
@@ -159,7 +172,7 @@ function pullRequests(repository: string, commandRunner: CommandRunner): PullReq
 }
 
 function pullRequest(repository: string, number: number, commandRunner: CommandRunner): PullRequest {
-  const value = successfulJson<unknown>(commandRunner, ["pr", "view", String(number), "--repo", repository, "--json", "number,title,url,headRefOid,labels,closingIssuesReferences"], `pull request #${number}`);
+  const value = successfulJson<unknown>(commandRunner, ["pr", "view", String(number), "--repo", repository, "--json", "number,title,url,headRefName,headRefOid,labels,closingIssuesReferences"], `pull request #${number}`);
   return validatePullRequest(value, repository);
 }
 
@@ -189,6 +202,10 @@ function reviewComments(repository: string, number: number, commandRunner: Comma
 function hasHitl(labels: readonly { name: string }[], issue = false): boolean {
   const markers = issue ? ISSUE_HITL_LABELS : PULL_REQUEST_HITL_LABELS;
   return labels.some(({ name }) => markers.has(name.toLowerCase()));
+}
+
+function hasNeedsFixVerdictLabel(pr: PullRequest): boolean {
+  return pr.labels.some(({ name }) => name === "gate:needs-fix");
 }
 
 function governingIssueIsHitl(issue: IssueMetadata): boolean {
@@ -262,7 +279,7 @@ function correctiveReviewHistory(repository: string, pullRequestNumber: number, 
   return history;
 }
 
-function pullRequestDecision(repository: string, pr: PullRequest, comments: Comment[], reviewerLogins: readonly string[], commandRunner: CommandRunner): EligibilityDecision {
+function pullRequestDecision(repository: string, pr: PullRequest, comments: Comment[], reviewerLogins: readonly string[], commandRunner: CommandRunner, priorAttempt: import("../lib/review-gate-eligibility").AttemptState | null = null): EligibilityDecision {
   let history: CorrectiveReview[];
   try {
     history = correctiveReviewHistory(repository, pr.number, comments, reviewerLogins, commandRunner);
@@ -277,32 +294,35 @@ function pullRequestDecision(repository: string, pr: PullRequest, comments: Comm
     comments,
     trustedReviewerLogins: reviewerLogins,
     correctiveReviewHistory: history,
-    priorAttempt: null,
-    now: 0,
+    priorAttempt,
+    now: Date.now(),
   });
 }
 
 function notificationCandidate(repository: string, pr: PullRequest, decision: EligibilityDecision): NotificationCandidate | null {
   if (decision.kind === "dispatch") {
-    return { key: `${repository}#${pr.number}:${pr.headRefOid}:needs-fix`, title: `Review Gate needs a fix: ${repository}#${pr.number}`, body: `${pr.url}\nManual action: from-pr-review ${pr.url}` };
+    return { key: dispatchIdentity(repository, pr), title: `Review Gate needs a fix: ${repository}#${pr.number}`, body: `${pr.url}\nDispatching from-pr-review in the owning Herdr workspace.`, verdict: "needs-fix" };
   }
   if (decision.kind === "notify-only") {
-    return { key: `${repository}#${pr.number}:${pr.headRefOid}:needs-human`, title: `Review Gate needs human input: ${repository}#${pr.number}`, body: `${pr.url}\nNext action: ${decision.nextAction}` };
+    return { key: `${repository}#${pr.number}:${pr.headRefOid}:needs-human`, title: `Review Gate needs human input: ${repository}#${pr.number}`, body: `${pr.url}\nNext action: ${decision.nextAction}`, verdict: "needs-human" };
   }
   return null;
 }
 
 function readNotificationState(path: string): NotificationState {
-  if (!existsSync(path)) return { notified: [] };
+  if (!existsSync(path)) return { notified: [], dispatched: [] };
   const value = parseJson<Partial<NotificationState>>(readFileSync(path, "utf8"), "notification state");
-  if (!Array.isArray(value.notified) || !value.notified.every((key) => typeof key === "string")) throw new Error("Notification state file is malformed");
-  return { notified: [...new Set(value.notified)] };
+  if (!Array.isArray(value.notified) || !value.notified.every((key) => typeof key === "string") ||
+    (value.dispatched !== undefined && (!Array.isArray(value.dispatched) || !value.dispatched.every((key) => typeof key === "string")))) {
+    throw new Error("Notification state file is malformed");
+  }
+  return { notified: [...new Set(value.notified)], dispatched: [...new Set(value.dispatched ?? [])] };
 }
 
 function writeNotificationState(path: string, state: NotificationState): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporaryPath = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporaryPath, `${JSON.stringify({ notified: [...new Set(state.notified)] }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(temporaryPath, `${JSON.stringify({ notified: [...new Set(state.notified)], dispatched: [...new Set(state.dispatched ?? [])] }, null, 2)}\n`, { mode: 0o600 });
   renameSync(temporaryPath, path);
 }
 
@@ -319,7 +339,7 @@ function processExists(pid: number): boolean {
   }
 }
 
-function withStateLock<T>(path: string, action: () => T): T | null {
+async function withStateLock<T>(path: string, action: () => T | Promise<T>): Promise<T | null> {
   mkdirSync(dirname(path), { recursive: true });
   const lockPath = `${path}.lock`;
   let lock: number;
@@ -338,7 +358,7 @@ function withStateLock<T>(path: string, action: () => T): T | null {
   }
   try {
     writeFileSync(lock, String(process.pid));
-    return action();
+    return await action();
   } finally {
     closeSync(lock);
     unlinkSync(lockPath);
@@ -360,19 +380,179 @@ function sendNotification(candidate: NotificationCandidate, environment: NodeJS.
   if (result.status !== 0) throw new Error(result.stderr.trim() || "Herdr could not show notification");
 }
 
+function nativeBlockersClosed(repository: string, issueNumber: number, commandRunner: CommandRunner): boolean {
+  const pages = successfulJson<unknown>(commandRunner, ["api", `repos/${repository}/issues/${issueNumber}/dependencies/blocked_by`, "--paginate", "--slurp"], `native blockers for issue #${issueNumber}`);
+  if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw new Error(`Native blocker response for issue #${issueNumber} was incomplete`);
+  const blockers = (pages as unknown[][]).flat();
+  return blockers.every((value) => value && typeof value === "object" && (value as { state?: unknown }).state === "closed");
+}
+
+function directoryMatches(checkoutPath: string, cwd: string | null | undefined): boolean {
+  if (!cwd) return false;
+  const checkout = resolve(checkoutPath);
+  const candidate = resolve(cwd);
+  return candidate === checkout || candidate.startsWith(`${checkout}${sep}`);
+}
+
+function dispatchIdentity(repository: string, pr: PullRequest, headSha = pr.headRefOid): string {
+  return `${repository}#${pr.number}:${headSha}:needs-fix`;
+}
+
+function parseHerdrWorktrees(output: string): HerdrWorktreeEntry[] {
+  const value = parseJson<unknown>(output, "Herdr worktree list");
+  const entries: unknown[] = [];
+  const visit = (current: unknown): void => {
+    if (Array.isArray(current)) {
+      current.forEach(visit);
+      return;
+    }
+    if (!current || typeof current !== "object") return;
+    const record = current as Record<string, unknown>;
+    if (typeof record.path === "string" && typeof record.branch === "string" &&
+      (typeof record.open_workspace_id === "string" || typeof record.workspace_id === "string")) entries.push(record);
+    Object.values(record).forEach(visit);
+  };
+  visit(value);
+  if (!entries.length) throw new Error("Herdr worktree provenance response was incomplete");
+  return entries.map((entry) => {
+    const record = entry as Record<string, unknown>;
+    const workspaceId = typeof record.open_workspace_id === "string" ? record.open_workspace_id : record.workspace_id as string;
+    return { path: record.path as string, branch: (record.branch as string).replace(/^refs\/heads\//, ""), workspaceId };
+  });
+}
+
+function containsFixerCommand(value: unknown, repository: string, pr: PullRequest): boolean {
+  if (typeof value === "string") return value.includes(`from-pr-review ${pr.url}`) || value.includes(`TRACER_DISPATCH:${repository}#${pr.number}:`);
+  if (Array.isArray(value)) return value.some((entry) => containsFixerCommand(entry, repository, pr));
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value).some((entry) => containsFixerCommand(entry, repository, pr));
+}
+
+function dispatchTarget(repository: string, pr: PullRequest, snapshot: HerdrSnapshot, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner): DispatchTarget {
+  const executable = environment.HERDR_BIN_PATH ?? "herdr";
+  const workspaceCandidates = snapshot.workspaces.filter((workspace) => {
+    const worktree = workspace.worktree;
+    return typeof workspace.workspace_id === "string" && workspace.workspace_id !== "" && !!worktree &&
+      worktree.repo_name.toLowerCase() === repository.split("/").at(-1)?.toLowerCase();
+  });
+  const ownershipCandidates = workspaceCandidates.flatMap((workspace) => {
+    const worktree = workspace.worktree!;
+    const remote = commandRunner("git", ["-C", worktree.checkout_path, "remote", "get-url", "origin"]);
+    if (remote.status !== 0) throw new Error(remote.stderr.trim() || `Could not verify repository identity for workspace ${workspace.workspace_id}`);
+    if (githubRepositoryFromRemote(remote.stdout.trim()) !== repository.toLowerCase()) return [];
+    const listed = commandRunner(executable, ["worktree", "list", "--cwd", worktree.repo_root]);
+    if (listed.status !== 0) throw new Error(listed.stderr.trim() || "Herdr worktree provenance is unavailable");
+    const provenance = parseHerdrWorktrees(listed.stdout).filter((entry) => entry.workspaceId === workspace.workspace_id &&
+      entry.branch === pr.headRefName && resolve(entry.path) === resolve(worktree.checkout_path));
+    if (provenance.length !== 1) return [];
+    return [{ workspace, worktree, provenance: provenance[0] }];
+  });
+  const matchingWorkspaces = ownershipCandidates.flatMap(({ workspace, worktree, provenance }) => {
+    const branch = commandRunner("git", ["-C", worktree.checkout_path, "branch", "--show-current"]);
+    if (branch.status !== 0 || branch.stdout.trim() !== pr.headRefName) return [];
+    const head = commandRunner("git", ["-C", worktree.checkout_path, "rev-parse", "--verify", "HEAD"]);
+    if (head.status !== 0 || head.stdout.trim() !== pr.headRefOid) return [];
+    const status = commandRunner("git", ["-C", worktree.checkout_path, "status", "--porcelain"]);
+    if (status.status !== 0 || status.stdout.trim() !== "") return [];
+    return [{ workspace, worktree, provenance }];
+  });
+  const provenanceMatches = matchingWorkspaces.flatMap(({ workspace, worktree }) => {
+    const listed = commandRunner(executable, ["worktree", "list", "--cwd", worktree.repo_root]);
+    if (listed.status !== 0) throw new Error(listed.stderr.trim() || "Herdr worktree provenance is unavailable");
+    return parseHerdrWorktrees(listed.stdout).filter((entry) => entry.workspaceId === workspace.workspace_id &&
+      entry.branch === pr.headRefName && resolve(entry.path) === resolve(worktree.checkout_path))
+      .map(() => workspace.workspace_id);
+  });
+  if (provenanceMatches.length !== 1) throw new Error(`Expected exactly one open Herdr workspace for ${repository} branch ${pr.headRefName}, found ${provenanceMatches.length}`);
+  const { workspace, worktree, provenance } = matchingWorkspaces[0];
+  const branch = commandRunner("git", ["-C", worktree.checkout_path, "branch", "--show-current"]);
+  if (branch.status !== 0 || branch.stdout.trim() !== pr.headRefName) throw new Error(`The owning checkout is not on PR branch ${pr.headRefName}`);
+  const head = commandRunner("git", ["-C", worktree.checkout_path, "rev-parse", "--verify", "HEAD"]);
+  if (head.status !== 0 || head.stdout.trim() !== pr.headRefOid) throw new Error(`The owning checkout does not match PR head ${pr.headRefOid}`);
+  const status = commandRunner("git", ["-C", worktree.checkout_path, "status", "--porcelain"]);
+  if (status.status !== 0 || status.stdout.trim() !== "") throw new Error(`The owning checkout is not clean for ${repository}#${pr.number}`);
+  const panes = snapshot.panes.filter((pane) => pane.workspace_id === workspace.workspace_id && directoryMatches(provenance.path, pane.cwd));
+  if (panes.length === 0) throw new Error(`The owning Herdr workspace has no pane for ${repository}#${pr.number}`);
+  const fixerLabel = `tracer-review-fix-${pr.number}`;
+  if (panes.some((pane) => pane.label === fixerLabel)) throw new Error(`A fixer pane is already active for ${repository}#${pr.number}`);
+  for (const pane of panes) {
+    const processInfo = commandRunner(executable, ["pane", "process-info", "--pane", pane.pane_id!]);
+    if (processInfo.status !== 0) throw new Error(processInfo.stderr.trim() || `Herdr could not inspect pane ${pane.pane_id}`);
+    if (containsFixerCommand(processInfo.stdout, repository, pr)) throw new Error(`A from-pr-review fixer is already active for ${repository}#${pr.number}`);
+  }
+  const activeAgents = snapshot.agents.filter((agent) => agent.workspace_id === workspace.workspace_id &&
+    directoryMatches(provenance.path, agent.cwd) && (agent.launch_pending === true ||
+      (agent.agent !== null && agent.agent !== undefined && ["working", "blocked", "unknown"].includes((agent.agent_status ?? "unknown").toLowerCase()))));
+  if (activeAgents.length > 0) throw new Error(`An active agent already owns the PR worktree for ${repository}#${pr.number}`);
+  const occupiedPaneIds = new Set(snapshot.agents.filter((agent) => agent.workspace_id === workspace.workspace_id &&
+    directoryMatches(provenance.path, agent.cwd) && agent.agent !== null && agent.agent !== undefined)
+    .map((agent) => agent.pane_id));
+  const availablePane = panes.find((pane) => typeof pane.pane_id === "string" && !occupiedPaneIds.has(pane.pane_id));
+  if (!availablePane?.pane_id) throw new Error(`No available pane exists in the owning workspace for ${repository}#${pr.number}`);
+  return { workspaceId: workspace.workspace_id!, checkoutPath: worktree.checkout_path, paneId: availablePane.pane_id };
+}
+
+function fixerPrompt(repository: string, pr: PullRequest, workspaceId: string, headSha: string): string {
+  return [
+    `I authorize you to commit and push approved fixes only to the existing PR branch ${pr.headRefName}. PR: ${pr.url}`,
+    `Dispatch identity: TRACER_DISPATCH:${repository}#${pr.number}:${headSha}`,
+    `Repository: ${repository}`,
+    `Herdr workspace ID: ${workspaceId}`,
+    `Verified head SHA: ${headSha}`,
+    `Current verdict: gate:needs-fix for ${headSha}`,
+    `Run from-pr-review ${pr.url} exactly, following its review-thread disposition, verification, commit/push, and thread-reply contract. Never merge, force-push, switch branches, or create another PR. If the PR head, branch, or workspace context does not match, stop without editing.`,
+    `@review-gate ${pr.url}`,
+  ].join("\n\n");
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function notifyDispatchStop(candidate: NotificationCandidate, repository: string, pullRequestNumber: number, pullRequestUrl: string, message: string, environment: NodeJS.ProcessEnv, state: NotificationState, commandRunner: CommandRunner, logger: Logger): void {
+  const stopKey = `${candidate.key}:dispatch-stopped`;
+  if (state.notified.includes(stopKey) || !pluginIsEnabled(environment, commandRunner)) return;
+  state.notified.push(stopKey);
+  writeNotificationState(statePath(environment), state);
+  try {
+    sendNotification({ ...candidate, key: stopKey, title: `Review Gate needs-fix dispatch stopped: ${repository}#${pullRequestNumber}`, body: `${pullRequestUrl}\nStopped without dispatching: ${message}` }, environment, commandRunner);
+  } catch (error) {
+    logFailure(logger, repository, pullRequestNumber, error);
+  }
+}
+
+function dispatchFixer(repository: string, pr: PullRequest, target: DispatchTarget, headSha: string, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner): void {
+  const executable = environment.HERDR_BIN_PATH ?? "herdr";
+  if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
+  const split = commandRunner(executable, ["pane", "split", target.paneId, "--direction", "right", "--cwd", target.checkoutPath, "--no-focus"]);
+  if (split.status !== 0) throw new Error(split.stderr.trim() || "Herdr could not split the fixer pane");
+  const envelope = parseJson<{ result?: { pane?: { pane_id?: string; workspace_id?: string } } }>(split.stdout, "Herdr fixer pane split");
+  const pane = envelope.result?.pane;
+  if (typeof pane?.pane_id !== "string" || pane.workspace_id !== target.workspaceId) {
+    throw new Error("Herdr created a fixer pane outside the owning workspace");
+  }
+  const label = commandRunner(executable, ["pane", "rename", pane.pane_id, `tracer-review-fix-${pr.number}`]);
+  if (label.status !== 0) throw new Error(label.stderr.trim() || "Herdr could not label the fixer pane");
+  const prompt = fixerPrompt(repository, pr, target.workspaceId, headSha);
+  const command = `crush run --cwd ${shellQuote(target.checkoutPath)} ${shellQuote(prompt)}`;
+  const run = commandRunner(executable, ["pane", "run", pane.pane_id, command]);
+  if (run.status !== 0) throw new Error(run.stderr.trim() || "Herdr could not start Crush in the fixer pane");
+}
+
 function samePullRequestIdentity(left: PullRequest, right: PullRequest): boolean {
   return left.number === right.number && left.url === right.url && left.headRefOid === right.headRefOid &&
     JSON.stringify(left.labels.map((label) => label.name).sort()) === JSON.stringify(right.labels.map((label) => label.name).sort()) &&
+    left.headRefName === right.headRefName &&
     JSON.stringify(left.closingIssuesReferences.map((issue) => issue.number).sort()) === JSON.stringify(right.closingIssuesReferences.map((issue) => issue.number).sort());
 }
 
-function actionableCandidate(repository: string, initial: PullRequest, config: WatcherConfig, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner): NotificationCandidate | null {
+function actionableCandidate(repository: string, initial: PullRequest, config: WatcherConfig, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner, priorAttempt: import("../lib/review-gate-eligibility").AttemptState | null = null): NotificationCandidate | null {
   if (hasHitl(initial.labels) || initial.closingIssuesReferences.length !== 1 || /^\[(?:HITL|needs-human|needs-fix)\]/i.test(initial.title)) return null;
   const issueNumber = initial.closingIssuesReferences[0].number;
   const issue = issueMetadata(repository, issueNumber, commandRunner);
   if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return null;
   const comments = reviewComments(repository, initial.number, commandRunner);
-  const decision = pullRequestDecision(repository, initial, comments, config.reviewer_logins, commandRunner);
+  const decision = pullRequestDecision(repository, initial, comments, config.reviewer_logins, commandRunner, priorAttempt);
   const candidate = notificationCandidate(repository, initial, decision);
   if (!candidate) return null;
 
@@ -381,7 +561,7 @@ function actionableCandidate(repository: string, initial: PullRequest, config: W
   const currentIssue = issueMetadata(repository, issueNumber, commandRunner);
   if (currentIssue.state !== "OPEN" || governingIssueIsHitl(currentIssue)) return null;
   const currentComments = reviewComments(repository, initial.number, commandRunner);
-  const currentDecision = pullRequestDecision(repository, current, currentComments, config.reviewer_logins, commandRunner);
+  const currentDecision = pullRequestDecision(repository, current, currentComments, config.reviewer_logins, commandRunner, priorAttempt);
   const currentCandidate = notificationCandidate(repository, current, currentDecision);
   if (!currentCandidate || currentCandidate.key !== candidate.key || currentCandidate.body !== candidate.body) return null;
   if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
@@ -396,7 +576,8 @@ function logFailure(logger: Logger, repository: string, number: number, error: u
   logger(`Stopped on ${repository} PR #${number}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-function reconcileRepository(repository: string, config: WatcherConfig, environment: NodeJS.ProcessEnv, state: NotificationState, commandRunner: CommandRunner, logger: Logger): void {
+function reconcileRepository(repository: string, config: WatcherConfig, environment: NodeJS.ProcessEnv, dependencies: DispatchDependencies, commandRunner: CommandRunner, logger: Logger): void {
+  const { state, paused } = dependencies;
   let prs: PullRequest[];
   try {
     prs = pullRequests(repository, commandRunner);
@@ -406,19 +587,100 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
   }
   const openPrefixes = prs.map((pr) => `${repository}#${pr.number}:`);
   state.notified = state.notified.filter((key) => !key.startsWith(`${repository}#`) || openPrefixes.some((prefix) => key.startsWith(prefix)));
+  state.dispatched = (state.dispatched ?? []).filter((key) => !key.startsWith(`${repository}#`) || openPrefixes.some((prefix) => key.startsWith(prefix)));
   for (const pr of prs) {
     try {
-      const candidate = actionableCandidate(repository, pr, config, environment, commandRunner);
-      if (!candidate || state.notified.includes(candidate.key)) continue;
-      state.notified.push(candidate.key);
-      writeNotificationState(statePath(environment), state);
+      const dispatchKey = dispatchIdentity(repository, pr);
+      if ((state.dispatched ?? []).includes(dispatchKey)) continue;
+      const stoppedCandidate = { key: dispatchKey, title: "", body: "", verdict: "needs-fix" as const };
+      let candidate: NotificationCandidate | null;
       try {
-        if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
-        sendNotification(candidate, environment, commandRunner);
+        candidate = actionableCandidate(repository, pr, config, environment, commandRunner);
       } catch (error) {
-        state.notified = state.notified.filter((key) => key !== candidate.key);
-        writeNotificationState(statePath(environment), state);
+        if (hasNeedsFixVerdictLabel(pr)) {
+          notifyDispatchStop(stoppedCandidate, repository, pr.number, pr.url, `Could not verify dispatch eligibility: ${error instanceof Error ? error.message : String(error)}`, environment, state, commandRunner, logger);
+        }
         throw error;
+      }
+      if (!candidate) {
+        if (hasNeedsFixVerdictLabel(pr) && !hasHitl(pr.labels) && pr.closingIssuesReferences.length === 1) {
+          try {
+            const issue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
+            if (issue.state === "OPEN" && !governingIssueIsHitl(issue)) {
+              notifyDispatchStop(stoppedCandidate, repository, pr.number, pr.url, "The current verdict or authorization state is stale, malformed, mismatched, or ineligible.", environment, state, commandRunner, logger);
+            }
+          } catch (error) {
+            logFailure(logger, repository, pr.number, error);
+          }
+        }
+        continue;
+      }
+      if (candidate.verdict === "needs-human") {
+        if (state.notified.includes(candidate.key)) continue;
+        state.notified.push(candidate.key);
+        writeNotificationState(statePath(environment), state);
+        try {
+          if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
+          sendNotification(candidate, environment, commandRunner);
+        } catch (error) {
+          state.notified = state.notified.filter((key) => key !== candidate.key);
+          writeNotificationState(statePath(environment), state);
+          throw error;
+        }
+        continue;
+      }
+      if ((state.dispatched ?? []).includes(candidate.key)) continue;
+      if (paused.has(candidate.key)) {
+        notifyDispatchStop(candidate, repository, pr.number, pr.url, "An active fixer already owns this PR/head.", environment, state, commandRunner, logger);
+        continue;
+      }
+      try {
+        if (!nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner)) {
+          throw new Error(`Governing issue #${pr.closingIssuesReferences[0].number} has an open native blocker`);
+        }
+        const target = dispatchTarget(repository, pr, dependencies.snapshot, environment, commandRunner);
+        const current = pullRequest(repository, pr.number, commandRunner);
+        const currentIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
+        if (!samePullRequestIdentity(pr, current) || currentIssue.state !== "OPEN" ||
+          !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
+          governingIssueIsHitl(currentIssue) || hasHitl(current.labels) || !pluginIsEnabled(environment, commandRunner)) {
+          throw new Error("PR, governing issue, blocker, or plugin state changed before dispatch");
+        }
+        const latestComments = reviewComments(repository, pr.number, commandRunner);
+        const latestDecision = pullRequestDecision(repository, current, latestComments, config.reviewer_logins, commandRunner);
+        if (latestDecision.kind !== "dispatch") throw new Error("The current trusted verdict is no longer eligible for dispatch");
+        if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
+        const currentHerdrState = commandRunner(environment.HERDR_BIN_PATH ?? "herdr", ["api", "snapshot"]);
+        if (currentHerdrState.status !== 0) throw new Error(currentHerdrState.stderr.trim() || "Herdr session became unavailable before dispatch");
+        const currentSnapshot = parseSnapshot(currentHerdrState.stdout);
+        const latestTarget = dispatchTarget(repository, current, currentSnapshot, environment, commandRunner);
+        if (latestTarget.workspaceId !== target.workspaceId || latestTarget.checkoutPath !== target.checkoutPath) {
+          throw new Error("The owning Herdr workspace changed before dispatch");
+        }
+        const finalPr = pullRequest(repository, pr.number, commandRunner);
+        const finalIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
+        if (!samePullRequestIdentity(current, finalPr) || finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue) ||
+          hasHitl(finalPr.labels) || !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
+          !pluginIsEnabled(environment, commandRunner)) {
+          throw new Error("PR, governing issue, blocker, or plugin state changed immediately before dispatch");
+        }
+        const finalDecision = pullRequestDecision(repository, finalPr, reviewComments(repository, pr.number, commandRunner), config.reviewer_logins, commandRunner);
+        if (finalDecision.kind !== "dispatch") throw new Error("The current trusted verdict is no longer eligible for dispatch");
+        if ((state.dispatched ?? []).includes(candidate.key)) continue;
+        if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
+        state.dispatched = [...(state.dispatched ?? []), candidate.key];
+        writeNotificationState(statePath(environment), state);
+        dispatchFixer(repository, finalPr, latestTarget, finalDecision.verdict.headSha, environment, commandRunner);
+        sendNotification({ ...candidate, body: `${current.url}\nDispatch started in Herdr workspace ${latestTarget.workspaceId} for head ${latestDecision.verdict.headSha}.` }, environment, commandRunner);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/already active|active agent|already occupies|fixer pane/i.test(message)) {
+          paused.add(candidate.key);
+          state.dispatched = [...(state.dispatched ?? []), candidate.key];
+          writeNotificationState(statePath(environment), state);
+        }
+        notifyDispatchStop(candidate, repository, pr.number, pr.url, message, environment, state, commandRunner, logger);
+        logFailure(logger, repository, pr.number, error);
       }
     } catch (error) {
       logFailure(logger, repository, pr.number, error);
@@ -476,10 +738,11 @@ async function reconcile(environment: NodeJS.ProcessEnv, dependencies: WatcherDe
   }
   if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
   const path = statePath(environment);
-  const result = withStateLock(path, () => {
+  const result = await withStateLock(path, () => {
     const state = readNotificationState(path);
     const watched = watchedRepositories(snapshot, config, commandRunner);
-    for (const entry of watched) reconcileRepository(entry.repository, config, environment, state, commandRunner, logger);
+    const dispatchDependencies: DispatchDependencies = { snapshot, state, paused: new Set<string>() };
+    for (const entry of watched) reconcileRepository(entry.repository, config, environment, dispatchDependencies, commandRunner, logger);
     writeNotificationState(path, state);
   });
   if (result === null) logger("Skipped reconciliation because another watcher owns the state lock");
@@ -587,6 +850,7 @@ if (import.meta.main) {
 
 export {
   actionableCandidate,
+  dispatchTarget,
   configuredRepositories,
   correctiveReviewHistory,
   governingIssueIsHitl,

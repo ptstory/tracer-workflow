@@ -6,10 +6,12 @@ import {
   configuredRepositories,
   governingIssueIsHitl,
   parseSnapshot,
+  dispatchTarget,
   readHerdrSnapshot,
   notificationCandidate,
   pullRequestDecision,
   reconcile,
+  runWatcher,
   validateConfig,
   watch,
   watchedRepositories,
@@ -66,10 +68,21 @@ function makePullRequest(overrides: Partial<Parameters<typeof pullRequestDecisio
     number: 98,
     title: "Update API behavior",
     url: PULL_REQUEST_URL,
+    headRefName: "feature/api-update",
     headRefOid: HEAD_SHA,
     labels: [{ name: "gate:needs-fix" }],
     closingIssuesReferences: [{ number: 77 }],
     ...overrides,
+  };
+}
+
+function worktreeSnapshot(headRefName = "feature/api-update", worktrees = [{ path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" }], panes = [{ pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" }]) {
+  return {
+    protocol: 22,
+    workspaces: [{ workspace_id: "w1", worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } }],
+    panes,
+    agents: [],
+    worktrees,
   };
 }
 
@@ -85,7 +98,7 @@ function commentApi(comments: Comment[]): string {
   }))]);
 }
 
-function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean } = {}) {
+function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean; worktrees?: { path: string; branch: string; open_workspace_id: string }[]; workspaces?: { workspace_id: string; worktree: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } }[] } = {}) {
   const directory = temporaryDirectory();
   const configDirectory = join(directory, "config");
   const stateDirectory = join(directory, "state");
@@ -104,14 +117,34 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: 
     HERDR_PLUGIN_STATE_DIR: stateDirectory,
   } as NodeJS.ProcessEnv;
   const calls: { executable: string; args: string[] }[] = [];
+  const logs: string[] = [];
   const runner: CommandRunner = (executable, args) => {
     calls.push({ executable, args });
     if (options.failGithub && executable === "gh") return result("", 1, "GitHub unavailable");
+    if (executable === "herdr-test" && args[0] === "context" && args[1] === "list") return result(JSON.stringify({ result: { contexts: [{ plugin_id: "tracer.review-gate-watcher", directories: [{ path: configDirectory }, { path: stateDirectory }] }] } }));
+    if (executable === "herdr-test" && args[0] === "api" && args[1] === "snapshot") {
+      return result(JSON.stringify({ result: { type: "session_snapshot", snapshot: { protocol: 22, workspaces: options.workspaces ?? [{ workspace_id: "w1", worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" }], agents: [] } } }));
+    }
     if (executable === "herdr-test" && args[0] === "plugin" && args[1] === "list") {
       return result(JSON.stringify({ result: { plugins: [{ plugin_id: "tracer.review-gate-watcher", enabled: true }] } }));
     }
     if (executable === "herdr-test" && args[0] === "notification") return result(JSON.stringify({ result: { shown: true } }));
-    if (executable === "git") return result("https://github.com/acme/repo.git\n");
+    if (executable === "herdr-test" && args[0] === "plugin" && args[1] === "config-dir") return result(`${join(configDirectory, "plugin")}\n`);
+    if (executable === "herdr-test" && args[0] === "worktree" && args[1] === "list") {
+      const workspaceId = args.includes("/repo-copy") ? "w2" : "w1";
+      return result(JSON.stringify({ result: { worktrees: options.worktrees ?? [{ path: workspaceId === "w2" ? "/repo-copy" : "/repo", branch: "feature/api-update", open_workspace_id: workspaceId }] } }));
+    }
+    if (executable === "herdr-test" && args[0] === "pane" && args[1] === "process-info") {
+      const [paneIndex] = args.indexOf("--pane") >= 0 ? [args.indexOf("--pane") + 1] : [0];
+      return result(JSON.stringify({ result: { foreground_processes: args[paneIndex] === "w1:p1" ? [{ pid: 42, name: "bash", argv: ["bash"], cwd: "/repo" }] : [] } }));
+    }
+    if (executable === "herdr-test" && args[0] === "pane" && args[1] === "split") return result(JSON.stringify({ result: { pane: { pane_id: "w1:p2", workspace_id: "w1" } } }));
+    if (executable === "herdr-test" && args[0] === "pane" && args[1] === "rename") return result(JSON.stringify({ result: { renamed: true } }));
+    if (executable === "herdr-test" && args[0] === "pane" && args[1] === "run") return result(JSON.stringify({ result: { started: true } }));
+    if (executable === "git" && args.at(-3) === "remote" && args.at(-2) === "get-url") return result("https://github.com/acme/repo.git\n");
+    if (executable === "git" && args.at(-2) === "branch" && args.at(-1) === "--show-current") return result("feature/api-update\n");
+    if (executable === "git" && args.at(-3) === "rev-parse" && args.at(-2) === "--verify") return result(`${pr.headRefOid}\n`);
+    if (executable === "git" && args.at(-1) === "--porcelain") return result("");
     if (executable !== "gh") return result("", 1, "unexpected command");
     if (args[0] === "pr" && args[1] === "list") return result(JSON.stringify([pr]));
     if (args[0] === "pr" && args[1] === "view") return result(JSON.stringify(pr));
@@ -121,20 +154,16 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: 
       body: "Autonomy: AFK-safe",
       labels: [],
     }));
+    if (args[0] === "api" && args[1].includes("/dependencies/blocked_by")) return result(JSON.stringify([[]]));
     if (args[0] === "api" && args[1].endsWith("/comments")) return result(commentApi(comments));
     if (args[0] === "api" && args[1].includes("/compare/")) {
       return result(JSON.stringify([{ status: "ahead", ahead_by: 1, files: [{ filename: "src/api.ts" }] }]));
     }
     return result("", 1, `unexpected GitHub args: ${args.join(" ")}`);
   };
-  const snapshot = async () => ({
-    protocol: 22,
-    workspaces: [{ worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } }],
-    panes: [],
-    agents: [],
-  });
-  const dependencies: WatcherDependencies = { commandRunner: runner, snapshot, logger: () => {} };
-  return { directory, configDirectory, configFile, stateDirectory, environment, calls, runner, dependencies, pr, comments };
+  const snapshot = async () => ({ ...worktreeSnapshot(undefined, options.worktrees), workspaces: options.workspaces ?? worktreeSnapshot().workspaces });
+  const dependencies: WatcherDependencies = { commandRunner: runner, snapshot, logger: (message) => logs.push(message) };
+  return { directory, configDirectory, configFile, stateDirectory, environment, calls, logs, runner, dependencies, pr, comments };
 }
 
 describe("validateConfig", () => {
@@ -211,7 +240,8 @@ describe("pullRequestDecision and notificationCandidate", () => {
     expect(notificationCandidate(REPOSITORY, makePullRequest(), decision)).toEqual({
       key: `${REPOSITORY}#98:${HEAD_SHA}:needs-fix`,
       title: `Review Gate needs a fix: ${REPOSITORY}#98`,
-      body: `${PULL_REQUEST_URL}\nManual action: from-pr-review ${PULL_REQUEST_URL}`,
+      body: `${PULL_REQUEST_URL}\nDispatching from-pr-review in the owning Herdr workspace.`,
+      verdict: "needs-fix",
     });
   });
 
@@ -229,6 +259,25 @@ describe("pullRequestDecision and notificationCandidate", () => {
     const decision = pullRequestDecision(REPOSITORY, makePullRequest(), [comment], REVIEWER_LOGINS, () => result());
     expect(decision.kind).toBe("stop");
     expect(notificationCandidate(REPOSITORY, makePullRequest(), decision)).toBeNull();
+  });
+
+  test.each([
+    ["missing workspace", []],
+    ["ambiguous workspace", [
+      { path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" },
+      { path: "/repo-copy", branch: "feature/api-update", open_workspace_id: "w2" },
+    ]],
+  ])("fails closed on %s", async (_reason, worktrees) => {
+    const testCase = harness({
+      worktrees,
+      ...(worktrees.length === 2 ? { workspaces: [
+        { workspace_id: "w1", worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } },
+        { workspace_id: "w2", worktree: { repo_root: "/repo", checkout_path: "/repo-copy", repo_key: "github.com/acme/repo.git", repo_name: "repo" } },
+      ] } : {}),
+    });
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
   });
 
   test("fails closed on missing allowlist and disagreement between labels and verdict", () => {
@@ -257,15 +306,70 @@ describe("pullRequestDecision and notificationCandidate", () => {
 });
 
 describe("reconcile", () => {
-  test("sends one needs-fix notification, persists its key, and does not launch work", async () => {
+  test("reconciles duplicate and ambiguous worktree ownership by refusing a new dispatch", async () => {
+    const duplicateWorktrees = [
+      { path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" },
+      { path: "/repo-copy", branch: "feature/api-update", open_workspace_id: "w2" },
+    ];
+    const testCase = harness({ worktrees: duplicateWorktrees, workspaces: [
+      { workspace_id: "w1", worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } },
+      { workspace_id: "w2", worktree: { repo_root: "/repo", checkout_path: "/repo-copy", repo_key: "github.com/acme/repo.git", repo_name: "repo" } },
+    ] });
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+  });
+
+  test("fails closed when Herdr or current issue state is unavailable before dispatch", async () => {
+    const herdrUnavailable = harness();
+    const herdrRunner = herdrUnavailable.runner;
+    const failingHerdr: CommandRunner = (executable, args) => executable === "herdr-test" && args[0] === "api" && args[1] === "snapshot"
+      ? result("Herdr unavailable", 1)
+      : herdrRunner(executable, args);
+    await reconcile(herdrUnavailable.environment, { ...herdrUnavailable.dependencies, commandRunner: failingHerdr });
+    expect(herdrUnavailable.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    const issueUnavailable = harness();
+    const issueRunner: CommandRunner = (executable, args) => executable === "gh" && args[0] === "api" && args[1].includes("/dependencies/blocked_by")
+      ? result("GitHub unavailable", 1)
+      : issueUnavailable.runner(executable, args);
+    await reconcile(issueUnavailable.environment, { ...issueUnavailable.dependencies, commandRunner: issueRunner });
+    expect(issueUnavailable.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+  });
+
+  test("leaves an idempotency reservation when Herdr fails after reservation", async () => {
+    const testCase = harness();
+    const originalRunner = testCase.dependencies.commandRunner as CommandRunner;
+    const failure: CommandRunner = (executable, args) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split"
+      ? result("pane split failed", 1)
+      : originalRunner(executable, args);
+    const failedDependencies = { ...testCase.dependencies, commandRunner: failure };
+    await reconcile(testCase.environment, failedDependencies);
+    const dispatched = JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).dispatched;
+    expect(dispatched).toEqual([`${REPOSITORY}#98:${HEAD_SHA}:needs-fix`]);
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect((failedDependencies.commandRunner as CommandRunner)).toBe(failure);
+    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).dispatched).toEqual(dispatched);
+  });
+
+  test("dispatches one needs-fix run to the unique owning Herdr workspace", async () => {
     const testCase = harness();
     await reconcile(testCase.environment, testCase.dependencies);
     await reconcile(testCase.environment, testCase.dependencies);
-    const notices = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
-    expect(notices).toHaveLength(1);
-    expect(notices[0].args).toContain(`https://github.com/acme/repo/pull/98\nManual action: from-pr-review ${PULL_REQUEST_URL}`);
-    expect(testCase.calls.every(({ args }) => !args.some((argument) => argument === "pane" || argument === "agent" || argument === "crush"))).toBe(true);
-    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8"))).toEqual({ notified: [`${REPOSITORY}#98:${HEAD_SHA}:needs-fix`] });
+    expect(testCase.logs).toEqual([]);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "git" && args.at(-1) === "--porcelain")).toHaveLength(4);
+    const commands = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane");
+    expect(commands.map(({ args }) => args[1])).toEqual(["process-info", "process-info", "split", "rename", "run"]);
+    expect(commands.find(({ args }) => args[1] === "split")?.args).toContain("w1:p1");
+    const run = commands.find(({ args }) => args[1] === "run")?.args.at(-1) ?? "";
+    expect(run).toContain("--cwd '/repo'");
+    expect(run).toContain("I authorize you to commit and push");
+    expect(run).toContain(PULL_REQUEST_URL);
+    expect(run).toContain("w1");
+    expect(run).toContain(HEAD_SHA);
+    expect(run).toContain(`from-pr-review ${PULL_REQUEST_URL}`);
+    expect(run).toContain(`@review-gate ${PULL_REQUEST_URL}`);
+    expect(run.indexOf(`@review-gate ${PULL_REQUEST_URL}`)).toBeGreaterThan(run.indexOf(`from-pr-review ${PULL_REQUEST_URL}`));
+    expect(run).not.toContain("gh pr merge");
+    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8"))).toEqual({ notified: [], dispatched: [`${REPOSITORY}#98:${HEAD_SHA}:needs-fix`] });
   });
 
   test("sends the needs-human next-action once without dispatch", async () => {
@@ -273,6 +377,37 @@ describe("reconcile", () => {
     await reconcile(testCase.environment, testCase.dependencies);
     const notice = testCase.calls.find(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
     expect(notice?.args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
+  });
+
+  test("stops on an existing active fixer pane without creating another one", async () => {
+    const testCase = harness();
+    const snapshot = async () => worktreeSnapshot("feature/api-update", [{ path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" }], [
+      { pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" },
+      { pane_id: "w1:p2", workspace_id: "w1", cwd: "/repo", label: "tracer-review-fix-98" },
+    ]);
+    await reconcile(testCase.environment, { ...testCase.dependencies, snapshot });
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
+  });
+
+  test("notifies without creating a pane for missing or open blockers", async () => {
+    const missingState = harness();
+    const missingStateRunner = (missingState.dependencies.commandRunner as CommandRunner);
+    const wrapped: CommandRunner = (executable, args) => {
+      if (executable === "gh" && args[0] === "api" && args[1].includes("/dependencies/blocked_by")) return result("{}", 0);
+      return missingStateRunner(executable, args);
+    };
+    const missingDependencies = { ...missingState.dependencies, commandRunner: wrapped };
+    await reconcile(missingState.environment, missingDependencies);
+    expect((missingDependencies.commandRunner as CommandRunner)).toBe(wrapped);
+    expect(missingState.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    const blocked = harness();
+    const blockedRunner: CommandRunner = (executable, args) => executable === "gh" && args[0] === "api" && args[1].includes("/dependencies/blocked_by")
+      ? result(JSON.stringify([[{ state: "open", number: 76 }]]))
+      : blocked.runner(executable, args);
+    await reconcile(blocked.environment, { ...blocked.dependencies, commandRunner: blockedRunner });
+    expect(blocked.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
   });
 
   test("stops on HITL PRs and HITL governing issues without notifying", async () => {
@@ -310,6 +445,8 @@ describe("reconcile", () => {
     let commentHead = currentPr.headRefOid;
     const runner: CommandRunner = (executable, args) => {
       if (executable === "gh" && args[0] === "pr" && (args[1] === "list" || args[1] === "view")) return result(JSON.stringify(args[1] === "list" ? [currentPr] : currentPr));
+      if (executable === "gh" && args[0] === "api" && args[1].includes("/dependencies/blocked_by")) return result(JSON.stringify([[]]));
+      if (executable === "git" && args.at(-2) === "rev-parse" && args.at(-1) === "--verify") return result(`${currentPr.headRefOid}\n`);
       if (executable === "gh" && args[0] === "api" && args[1].endsWith("/comments")) {
         const history = commentHead === HEAD_SHA
           ? [makeComment("needs-fix", { headSha: oldestHead, createdAt: "2026-11-10T00:00:00Z", body: `## review-gate: needs-fix\nhead-sha: ${oldestHead}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nrebaseline: yes\nnext-action: from-pr-review ${PULL_REQUEST_URL}\n` }), makeComment("needs-fix", { headSha: middleHead, round: 1, createdAt: "2026-11-11T00:00:00Z" }), makeComment("needs-fix", { headSha: HEAD_SHA, round: 2 })]
@@ -321,22 +458,20 @@ describe("reconcile", () => {
       }
       return originalRunner(executable, args);
     };
-    const updatedDependencies = { ...testCase.dependencies, commandRunner: runner };
-    currentPr = makePullRequest({ headRefOid: middleHead });
+    const updatedDependencies = { ...testCase.dependencies, commandRunner: runner, snapshot: async () => worktreeSnapshot("feature/api-update", [{ path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" }]) };
+    currentPr = makePullRequest({ headRefName: "middle/api-update", headRefOid: middleHead });
     commentHead = middleHead;
     await reconcile(testCase.environment, updatedDependencies);
-    currentPr = makePullRequest({ headRefOid: returnedHead });
+    currentPr = makePullRequest({ headRefName: "returned/api-update", headRefOid: returnedHead });
     commentHead = returnedHead;
     await reconcile(testCase.environment, updatedDependencies);
     currentPr = testCase.pr;
     commentHead = HEAD_SHA;
     await reconcile(testCase.environment, updatedDependencies);
-    const notices = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
-    expect(notices).toHaveLength(3);
-    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).notified).toEqual([
+    const runs = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "run");
+    expect(runs).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).dispatched).toEqual([
       `${REPOSITORY}#98:${HEAD_SHA}:needs-fix`,
-      `${REPOSITORY}#98:${middleHead}:needs-fix`,
-      `${REPOSITORY}#98:${returnedHead}:needs-fix`,
     ]);
   });
 });

@@ -50,7 +50,7 @@ Both keybindings use Herdr's default `ctrl+b` prefix. The plugin READMEs documen
 
 ## Review Gate notifications
 
-The optional Tracer Review Gate Watcher sends Herdr notifications for eligible current-head `gate:needs-fix` and `gate:needs-human` verdicts. It does not create panes or launch agents. Follow [`tooling/herdr-watcher/README.md`](../../tooling/herdr-watcher/README.md) to link the plugin, configure watched repositories and trusted reviewers, and verify plugin disable and Herdr shutdown behavior. The listener is owned by Herdr and is not a detached service.
+The optional Tracer Review Gate Watcher dispatches one `from-pr-review` run into the unique Herdr workspace owning the clean PR checkout when its commit matches an eligible current-head `gate:needs-fix` verdict. Current-head `gate:needs-human` remains notification-only. Missing or ambiguous ownership, HITL state, active fixers, blockers, or unavailable state fail closed. Follow [`tooling/herdr-watcher/README.md`](../../tooling/herdr-watcher/README.md) to configure repositories/reviewers and run manual dispatch, plugin-disable, and Herdr-shutdown checks. The listener is Herdr-owned, never merges, and is not detached; an already-running fixer may finish after plugin disable or Herdr shutdown.
 
 ## Launch explicit issue lanes
 
