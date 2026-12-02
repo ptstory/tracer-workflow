@@ -129,6 +129,17 @@ Rules:
   and do not increment the round. Review responses, disposition comments, and
   any other PR comment do not increment the round.
 - If the count cannot be determined, emit `blocked` rather than guessing.
+- Immediately before publishing, re-fetch the live PR head SHA and comments. If
+  the head changed, do not publish; review the new head. If a conforming verdict
+  by an allowlisted reviewer already has `head-sha:` equal to that live head, do
+  not post another verdict or any GitHub comment. Reply to the requester with the
+  existing verdict state, SHA, and its comment permalink. This applies even when
+  the review was independently repeated or requested again on an unchanged head.
+  The only same-head exception is an explicitly verified PR-body-only correction:
+  require evidence that the PR body actually changed since a trusted current-head
+  `needs-fix` verdict whose sole blocking target is `PR body`; otherwise suppress
+  the duplicate. If the existing verdict permalink cannot be obtained, name its
+  state and SHA in the reply and still do not publish.
 - If you can't post the comment (connector read-only), output the block and stop —
   do not claim it posted.
 - Apply the contract rules at emission time without extending or reinterpreting

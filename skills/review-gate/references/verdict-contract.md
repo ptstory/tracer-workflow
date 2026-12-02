@@ -50,6 +50,18 @@ labels. GitHub blocks a formal REQUEST_CHANGES review on a self-authored PR anyw
 so the state lives in comment text, not in `reviewDecision`. Do not read
 `gh pr view --json reviewDecision` for the verdict — read the comment body.
 
+Before publishing, re-fetch the live PR head and comments. A conforming verdict
+from an allowlisted reviewer for the live head suppresses any second verdict or
+GitHub comment for that head. Reply to the requester with the existing verdict's
+state, SHA, and permalink instead. If the permalink is unavailable, identify the
+verdict by state and SHA and still do not publish. Re-review requests, including
+repeated `@review-gate` triggers, do not override this guard. The only exception
+is a verified PR-body-only correction: the PR body must have actually changed
+since a trusted current-head `needs-fix` verdict whose sole blocking target is
+`PR body`. If the head changes during the final re-fetch, publish nothing and
+restart against the new head. These safeguards do not change the append-only
+rule for a newly valid verdict on a new head.
+
 ## Next action by verdict state
 
 Use one state-specific `next-action:` template per verdict, with real PR
