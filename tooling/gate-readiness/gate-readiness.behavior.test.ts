@@ -14,6 +14,8 @@ const workflowPath = join(repoRoot, ".github/workflows/gate-readiness.yml");
 const workflow = readFileSync(workflowPath, "utf8");
 const reviewGatePromptPath = join(repoRoot, "skills/review-gate/PROMPT.md");
 const reviewGatePrompt = readFileSync(reviewGatePromptPath, "utf8");
+const verdictContractPath = join(repoRoot, "skills/review-gate/references/verdict-contract.md");
+const verdictContract = readFileSync(verdictContractPath, "utf8");
 
 type Harness = {
   root: string;
@@ -832,6 +834,11 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(normalizedPrompt).toContain("Immediately before publishing, re-fetch the live PR head SHA and comments");
     expect(normalizedPrompt).toContain("do not post another verdict or any GitHub comment");
     expect(normalizedPrompt).toContain("whose sole blocking target is `PR body`");
+    const normalizedContract = verdictContract.replace(/\s+/g, " ");
+    expect(normalizedContract).toContain("A conforming verdict");
+    expect(normalizedContract).toContain("live head suppresses any second verdict or GitHub comment");
+    expect(normalizedContract).toContain("state, SHA, and permalink");
+    expect(normalizedContract).toContain("whose sole blocking target is `PR body`");
     expect(requests).toEqual([
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/check-runs?per_page=100`,
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/statuses?per_page=100`,
