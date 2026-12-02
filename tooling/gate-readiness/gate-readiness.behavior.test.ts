@@ -829,6 +829,9 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(normalizedPrompt).toContain("GET /repos/<owner>/<repo>/commits/<head_sha>/statuses");
     expect(normalizedPrompt).toContain("Do not rely solely on workflow-run lookups restricted to `pull_request` events");
     expect(normalizedPrompt).toContain("Record whether current-head evidence is absent, pending, failed/cancelled,");
+    expect(normalizedPrompt).toContain("Immediately before publishing, re-fetch the live PR head SHA and comments");
+    expect(normalizedPrompt).toContain("do not post another verdict or any GitHub comment");
+    expect(normalizedPrompt).toContain("whose sole blocking target is `PR body`");
     expect(requests).toEqual([
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/check-runs?per_page=100`,
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/statuses?per_page=100`,
