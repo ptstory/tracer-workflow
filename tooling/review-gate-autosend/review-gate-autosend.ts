@@ -87,7 +87,7 @@ function main(argv: string[] = process.argv.slice(2)): void {
           gate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
         throw new Error("--after-pr-body-fix requires a trusted current-head needs-fix verdict whose sole blocker is PR body");
       }
-      process.stdout.write("Launching fresh Review Gate after verified PR-body-only correction; head unchanged.\n");
+      process.stdout.write("Verified PR-body-only correction; preparing a manual Review Gate request.\n");
     } else if (gate && gate.headSha === pullRequest.headRefOid.toLowerCase()) {
       process.stdout.write(`Current Review Gate verdict: ${gate.verdict}\n`);
       process.stdout.write(`Next action: ${nextActionFor(pullRequest.comments, gate)}\n`);
@@ -95,9 +95,9 @@ function main(argv: string[] = process.argv.slice(2)): void {
     }
 
     const prompt = `@review-gate ${pullRequestUrl}`;
-    const reviewGateUrl = `https://chatgpt.com/?autosend=1&q=${encodeURIComponent(prompt)}`;
-    process.stdout.write(`Opening Review Gate: ${reviewGateUrl}\n`);
-    execFileSync("open", ["-g", reviewGateUrl], { stdio: "ignore" });
+    const reviewGateUrl = `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`;
+    process.stdout.write("Review Gate pending; no browser was opened and no submission was attempted.\n");
+    process.stdout.write(`Open manually when ready: ${reviewGateUrl}\n`);
   } catch (error) {
     process.stderr.write(`Unable to verify the current Review Gate verdict; not launching: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

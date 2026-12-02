@@ -11,6 +11,7 @@ const scriptPath = "tooling/review-gate-autosend/review-gate-autosend.ts";
 const userscriptPath = join(repoRoot, "tooling/review-gate-autosend/review-gate-autosend.user.js");
 const userscriptSource = readFileSync(userscriptPath, "utf8");
 const pullRequestUrl = "https://github.com/ptstory/tracer-workflow/pull/12";
+const pendingReviewUrl = `https://chatgpt.com/?q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`;
 const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -155,8 +156,9 @@ describe("tooling/review-gate-autosend", () => {
     try {
       const result = runAutosend(harness, "from-pr-review", true);
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain("Launching fresh Review Gate after verified PR-body-only correction");
-      expect(readFileSync(harness.openLog, "utf8")).toBe(`-g\nhttps://chatgpt.com/?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}\n`);
+      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
+      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
+      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -188,7 +190,9 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(readFileSync(harness.openLog, "utf8")).toBe(`-g\nhttps://chatgpt.com/?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}\n`);
+      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
+      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
+      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -200,7 +204,9 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(readFileSync(harness.openLog, "utf8")).toBe(`-g\nhttps://chatgpt.com/?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}\n`);
+      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
+      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
+      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -212,7 +218,9 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness, "from-pr-review");
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(readFileSync(harness.openLog, "utf8")).toBe(`-g\nhttps://chatgpt.com/?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}\n`);
+      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
+      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
+      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
