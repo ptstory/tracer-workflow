@@ -450,6 +450,39 @@ describe("reconcile", () => {
     expect(notices[0].args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
   });
 
+  test.each([
+    { scenario: "at initial read", hitlOnRead: 1 },
+    { scenario: "at the first notification recheck", hitlOnRead: 2 },
+    { scenario: "at the final notification recheck", hitlOnRead: 3 },
+    { scenario: "after the corrective-round circuit breaker", hitlOnRead: 1, circuitBreaker: true },
+  ])("sends the exact needs-human notice once without dispatch when the governing issue is HITL $scenario", async ({ hitlOnRead, circuitBreaker }) => {
+    const nextAction = "gh pr view 98 --web";
+    const history = circuitBreaker ? [PREVIOUS_SHA, MIDDLE_SHA, "dddddddddddddddddddddddddddddddddddddddd"].map((headSha, round) =>
+      makeComment("needs-fix", { headSha, round, createdAt: `2026-11-1${round}T00:00:00Z` })) : [];
+    const testCase = harness({
+      pr: makePullRequest({ labels: [{ name: "gate:needs-human" }] }),
+      comments: [...history, makeComment("needs-human", {
+        body: `## review-gate: needs-human\nhead-sha: ${HEAD_SHA}\nreview-round: ${history.length}\nreviewed-files: 1\nblocking-set:\nnext-action: ${nextAction}\n`,
+      })],
+    });
+    let issueReads = 0;
+    const commandRunner: CommandRunner = (executable, args) => {
+      if (executable === "gh" && args[0] === "issue" && args[1] === "view" && ++issueReads >= hitlOnRead) {
+        return result(JSON.stringify({ state: "OPEN", title: "[HITL] Improve the API", body: "Autonomy: AFK-safe", labels: [] }));
+      }
+      return testCase.runner(executable, args);
+    };
+    const dependencies = { ...testCase.dependencies, commandRunner };
+    const notices = () => testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
+    await reconcile(testCase.environment, dependencies);
+    expect(issueReads).toBeGreaterThanOrEqual(hitlOnRead);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0].args).toContain(`${PULL_REQUEST_URL}\nNext action: ${nextAction}`);
+    await reconcile(testCase.environment, dependencies);
+    expect(notices()).toHaveLength(1);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && ["split", "run"].includes(args[1]))).toHaveLength(0);
+  });
+
   test("notifies about HITL PR state without opening a fixer pane", async () => {
     const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-fix" }, { name: "HITL" }] }) });
     await reconcile(testCase.environment, testCase.dependencies);

@@ -297,8 +297,7 @@ function pullRequestDecision(repository: string, pr: PullRequest, comments: Comm
   } catch {
     return { kind: "stop", reason: "malformed-verdict" };
   }
-  if (countCorrectiveRounds(history) > 2) return { kind: "stop", reason: "circuit-breaker" };
-  return evaluateReviewGateEligibility({
+  const decision = evaluateReviewGateEligibility({
     pullRequestNumber: pr.number,
     currentHeadSha: pr.headRefOid,
     currentLabels: pr.labels.map((label) => label.name),
@@ -308,6 +307,8 @@ function pullRequestDecision(repository: string, pr: PullRequest, comments: Comm
     priorAttempt,
     now: Date.now(),
   });
+  if (decision.kind !== "notify-only" && countCorrectiveRounds(history) > 2) return { kind: "stop", reason: "circuit-breaker" };
+  return decision;
 }
 
 type RequiredCheck = { context: string; appId: number | null };
@@ -668,24 +669,28 @@ function actionableCandidate(repository: string, initial: PullRequest, config: W
   if (initial.state !== "OPEN" || initial.closingIssuesReferences.length !== 1) return null;
   if (hasHitl(initial.labels)) return { key: `${repository}#${initial.number}:${initial.headRefOid}:hitl`, title: `Review Gate stopped for HITL pull request: ${repository}#${initial.number}`, body: `${initial.url}\nStopped without dispatching: the PR carries a human-in-the-loop label.`, verdict: "needs-human" };
   const issueNumber = initial.closingIssuesReferences[0].number;
+  const hasNeedsHumanLabel = initial.labels.some(({ name }) => name === "gate:needs-human");
+  const issueStopsCandidate = (issue: IssueMetadata) => issue.state !== "OPEN" ||
+    (governingIssueIsHitl(issue) && !(hasNeedsHumanLabel && governingIssueHasExplicitHitl(issue)));
   const issue = issueMetadata(repository, issueNumber, commandRunner);
-  if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return issueHitlStop(repository, initial, issueNumber, issue);
+  if (issueStopsCandidate(issue)) return issueHitlStop(repository, initial, issueNumber, issue);
   const comments = reviewComments(repository, initial.number, commandRunner);
   const decision = pullRequestDecision(repository, initial, comments, config.reviewer_logins, commandRunner, priorAttempt);
+  if (hasNeedsHumanLabel && decision.kind !== "notify-only") return null;
   const candidate = notificationCandidate(repository, initial, decision);
   if (!candidate) return null;
 
   const current = pullRequest(repository, initial.number, commandRunner);
   if (!samePullRequestIdentity(initial, current) || !pullRequestIsAuthorizedForDispatch(current) || hasHitl(current.labels)) return null;
   const currentIssue = issueMetadata(repository, issueNumber, commandRunner);
-  if (currentIssue.state !== "OPEN" || governingIssueIsHitl(currentIssue)) return issueHitlStop(repository, current, issueNumber, currentIssue);
+  if (issueStopsCandidate(currentIssue)) return issueHitlStop(repository, current, issueNumber, currentIssue);
   const currentComments = reviewComments(repository, initial.number, commandRunner);
   const currentDecision = pullRequestDecision(repository, current, currentComments, config.reviewer_logins, commandRunner, priorAttempt);
   const currentCandidate = notificationCandidate(repository, current, currentDecision);
   if (!currentCandidate || currentCandidate.key !== candidate.key || currentCandidate.body !== candidate.body) return null;
   if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
   const finalIssue = issueMetadata(repository, issueNumber, commandRunner);
-  if (finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue)) return issueHitlStop(repository, current, issueNumber, finalIssue);
+  if (issueStopsCandidate(finalIssue)) return issueHitlStop(repository, current, issueNumber, finalIssue);
   const finalPr = pullRequest(repository, initial.number, commandRunner);
   if (!samePullRequestIdentity(current, finalPr) || !pullRequestIsAuthorizedForDispatch(finalPr) || hasHitl(finalPr.labels)) return null;
   return currentCandidate;
