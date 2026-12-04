@@ -161,6 +161,7 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: 
       labels: [],
     }));
     if (args[0] === "api" && args[1].includes("/dependencies/blocked_by")) return result(JSON.stringify([[]]));
+    if (args[0] === "api" && args.at(-1)?.includes("/rules/branches/")) return result(JSON.stringify([[]]));
     if (args[0] === "api" && args.at(-1)?.includes("/branches/main")) {
       return result(JSON.stringify({ protected: true, protection: { required_status_checks: { contexts: [], checks: [{ context: "test", app_id: 15368 }, { context: "typecheck", app_id: 15368 }] } } }));
     }
@@ -398,6 +399,38 @@ describe("reconcile", () => {
     await reconcile(testCase.environment, testCase.dependencies);
     expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
     expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
+  });
+
+  test.each([
+    { scenario: "failed", conclusion: "failure", dispatch: false },
+    { scenario: "missing", dispatch: false },
+    { scenario: "wrong app", conclusion: "success", appId: 15368, dispatch: false },
+    { scenario: "successful", conclusion: "success", dispatch: true },
+    { scenario: "successful without classic protection", conclusion: "success", rulesOnly: true, dispatch: true },
+    { scenario: "unavailable rules", dispatch: false },
+    { scenario: "malformed rules", dispatch: false },
+  ])("enforces effective target-branch checks: $scenario", async ({ scenario, conclusion, appId, rulesOnly, dispatch }) => {
+    const testCase = harness();
+    const commandRunner: CommandRunner = (executable, args) => {
+      if (executable === "gh" && args[0] === "api") {
+        const path = args.at(-1);
+        if (path?.includes("/rules/branches/main")) {
+          if (scenario === "unavailable rules") return result("", 1, "Rules service unavailable");
+          return result(JSON.stringify([[{ type: "required_status_checks", parameters: { required_status_checks: scenario === "malformed rules" ? [{ integration_id: 42 }] : [{ context: "deploy", integration_id: 42 }] } }]]));
+        }
+        if (rulesOnly && path?.endsWith("/branches/main")) return result(JSON.stringify({ protected: true, protection: { enabled: false } }));
+        if (path?.includes("/check-runs") && conclusion) {
+          const pages = JSON.parse(testCase.runner(executable, args).stdout);
+          pages[0].check_runs.push({ app: { id: appId ?? 42 }, name: "deploy", head_sha: HEAD_SHA, status: "completed", conclusion });
+          return result(JSON.stringify(pages));
+        }
+      }
+      return testCase.runner(executable, args);
+    };
+    await reconcile(testCase.environment, { ...testCase.dependencies, commandRunner });
+    const paneActions = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && ["split", "run"].includes(args[1]));
+    expect(paneActions.map(({ args }) => args[1])).toEqual(dispatch ? ["split", "run"] : []);
+    if (!dispatch) expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2]?.includes("dispatch stopped"))).toBe(true);
   });
 
   test("sends the needs-human next-action once without dispatch", async () => {

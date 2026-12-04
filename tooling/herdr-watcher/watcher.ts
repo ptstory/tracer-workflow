@@ -301,21 +301,56 @@ function pullRequestDecision(repository: string, pr: PullRequest, comments: Comm
   });
 }
 
-function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner: CommandRunner): void {
-  const protection = successfulJson<unknown>(commandRunner, ["api", `repos/${repository}/branches/${pr.baseRefName}`], `branch protection for ${repository}:${pr.baseRefName}`);
-  if (!protection || typeof protection !== "object" || Array.isArray(protection)) throw new Error(`Branch protection for ${repository}:${pr.baseRefName} was incomplete`);
-  const branch = protection as { protected?: unknown; protection?: { required_status_checks?: unknown } };
-  if (branch.protected !== true) throw new Error(`Branch protection could not establish required checks for ${repository}:${pr.baseRefName}`);
+type RequiredCheck = { context: string; appId: number | null };
+
+function classicRequiredChecks(endpoint: string, target: string, commandRunner: CommandRunner): RequiredCheck[] {
+  const protection = successfulJson<unknown>(commandRunner, ["api", endpoint], `branch protection for ${target}`);
+  if (!protection || typeof protection !== "object" || Array.isArray(protection)) throw new Error(`Branch protection for ${target} was incomplete`);
+  const branch = protection as { protected?: unknown; protection?: { enabled?: boolean; required_status_checks?: unknown } };
+  if (branch.protected === false) return [];
+  if (branch.protected !== true) throw new Error(`Branch protection for ${target} was incomplete`);
   const requiredChecks = branch.protection?.required_status_checks;
-  if (requiredChecks === null) throw new Error(`No required checks are configured for ${repository}:${pr.baseRefName}`);
-  if (!requiredChecks || typeof requiredChecks !== "object" || Array.isArray(requiredChecks)) throw new Error(`Required check configuration for ${repository}:${pr.baseRefName} was incomplete`);
+  if (branch.protection?.enabled === false || requiredChecks === null) return [];
+  if (!requiredChecks || typeof requiredChecks !== "object" || Array.isArray(requiredChecks)) throw new Error(`Required check configuration for ${target} was incomplete`);
   const record = requiredChecks as { contexts?: unknown; checks?: unknown };
   if (!Array.isArray(record.contexts) || !record.contexts.every((context) => typeof context === "string") ||
     !Array.isArray(record.checks) || !record.checks.every((check) => check && typeof check === "object" && typeof (check as { context?: unknown }).context === "string" &&
       ((check as { app_id?: unknown }).app_id === null || Number.isInteger((check as { app_id?: unknown }).app_id)))) {
-    throw new Error(`Required check configuration for ${repository}:${pr.baseRefName} was incomplete`);
+    throw new Error(`Required check configuration for ${target} was incomplete`);
   }
-  if (record.contexts.length + record.checks.length === 0) throw new Error(`No required checks are configured for ${repository}:${pr.baseRefName}`);
+  return [
+    ...(record.contexts as string[]).map((context) => ({ context, appId: null })),
+    ...(record.checks as { context: string; app_id: number | null }[]).map(({ context, app_id }) => ({ context, appId: app_id === -1 ? null : app_id })),
+  ];
+}
+
+function rulesetRequiredChecks(endpoint: string, target: string, commandRunner: CommandRunner): RequiredCheck[] {
+  const pages = successfulJson<unknown>(commandRunner, ["api", "--paginate", "--slurp", `${endpoint}?per_page=100`], `effective rules for ${target}`);
+  const incomplete = `Effective rules for ${target} were incomplete`;
+  if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) throw new Error(incomplete);
+  return pages.flat().flatMap((rule): RequiredCheck[] => {
+    if (!rule || typeof rule.type !== "string" || !rule.type) throw new Error(incomplete);
+    if (rule.type !== "required_status_checks") return [];
+    const checks: unknown = rule.parameters?.required_status_checks;
+    if (!Array.isArray(checks) || checks.length === 0) throw new Error(incomplete);
+    return checks.map((check) => {
+      if (!check || typeof check.context !== "string" || !check.context.trim() ||
+        (check.integration_id != null && (!Number.isInteger(check.integration_id) || (check.integration_id !== -1 && check.integration_id < 1)))) {
+        throw new Error(incomplete);
+      }
+      return { context: check.context, appId: check.integration_id === -1 ? null : check.integration_id ?? null };
+    });
+  });
+}
+
+function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner: CommandRunner): void {
+  const target = `${repository}:${pr.baseRefName}`;
+  const branch = encodeURIComponent(pr.baseRefName);
+  const required = [
+    ...classicRequiredChecks(`repos/${repository}/branches/${branch}`, target, commandRunner),
+    ...rulesetRequiredChecks(`repos/${repository}/rules/branches/${branch}`, target, commandRunner),
+  ];
+  if (required.length === 0) throw new Error(`No required checks are configured for ${target}`);
   const checkRunPath = `repos/${repository}/commits/${pr.headRefOid}/check-runs?per_page=100`;
   const statusPath = `repos/${repository}/commits/${pr.headRefOid}/statuses?per_page=100`;
   const checkRunResult = commandRunner("gh", ["api", "--paginate", "--slurp", checkRunPath]);
@@ -349,10 +384,6 @@ function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner
   const evidenceFor = (context: string, appId?: number | null): (CheckRun | CommitStatus)[] => [
     ...[...latestCheckRuns.values()].filter((check) => check.name === context && (appId === undefined || appId === null || check.app?.id === appId)),
     ...(appId === undefined || appId === null ? [latestStatuses.get(context)].filter((status) => status !== undefined) : []),
-  ];
-  const required = [
-    ...(record.contexts as string[]).map((context) => ({ context, appId: undefined as number | null | undefined })),
-    ...(record.checks as { context: string; app_id: number | null }[]).map(({ context, app_id }) => ({ context, appId: app_id })),
   ];
   for (const { context, appId } of required) {
     const matching = evidenceFor(context, appId);
