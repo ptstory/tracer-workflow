@@ -326,7 +326,9 @@ function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner
   const statusPages = parseJson<unknown>(statusResult.stdout, `commit statuses for ${repository}#${pr.number}`);
   if (!Array.isArray(checkPages) || !checkPages.every((page) => page && typeof page === "object" && Array.isArray((page as { check_runs?: unknown }).check_runs)) ||
     !Array.isArray(statusPages) || !statusPages.every(Array.isArray)) throw new Error(`Current-head check evidence for ${repository}#${pr.number} was incomplete`);
-  const checkRuns = (checkPages as { check_runs: { app?: { id?: number | null }; name?: string; head_sha?: string; status?: string; conclusion?: string | null; run_number?: number; run_attempt?: number; started_at?: string; created_at?: string }[] }[])
+  type CheckRun = { app?: { id?: number | null }; name?: string; head_sha?: string; status?: string; conclusion?: string | null; state?: never; run_number?: number; run_attempt?: number; started_at?: string; created_at?: string };
+  type CommitStatus = { context?: string; state?: string; sha?: string; created_at?: string };
+  const checkRuns = (checkPages as { check_runs: CheckRun[] }[])
     .flatMap((page) => page.check_runs)
     .filter((check) => check.head_sha === pr.headRefOid)
     .sort((left, right) => (left.run_number ?? 0) - (right.run_number ?? 0) || (left.run_attempt ?? 0) - (right.run_attempt ?? 0) ||
@@ -336,7 +338,7 @@ function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner
     if (typeof check.name !== "string" || typeof check.status !== "string") throw new Error(`Current-head check run for ${repository}#${pr.number} was incomplete`);
     latestCheckRuns.set(`${check.app?.id ?? ""}:${check.name}`, check);
   }
-  const statuses = (statusPages as { context?: string; state?: string; sha?: string; created_at?: string }[][]).flat()
+  const statuses = (statusPages as CommitStatus[][]).flat()
     .filter((status) => status.sha === pr.headRefOid)
     .sort((left, right) => (left.created_at ?? "").localeCompare(right.created_at ?? ""));
   const latestStatuses = new Map<string, typeof statuses[number]>();
@@ -344,7 +346,7 @@ function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner
     if (typeof status.context !== "string" || typeof status.state !== "string") throw new Error(`Current-head commit status for ${repository}#${pr.number} was incomplete`);
     latestStatuses.set(status.context, status);
   }
-  const evidenceFor = (context: string, appId?: number | null) => [
+  const evidenceFor = (context: string, appId?: number | null): (CheckRun | CommitStatus)[] => [
     ...[...latestCheckRuns.values()].filter((check) => check.name === context && (appId === undefined || appId === null || check.app?.id === appId)),
     ...(appId === undefined || appId === null ? [latestStatuses.get(context)].filter((status) => status !== undefined) : []),
   ];
