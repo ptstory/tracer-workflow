@@ -66,8 +66,10 @@ function makeComment(verdict: Verdict, options: { headSha?: string; author?: str
 function makePullRequest(overrides: Partial<Parameters<typeof pullRequestDecision>[1]> = {}) {
   return {
     number: 98,
+    state: "OPEN" as const,
     title: "Update API behavior",
     url: PULL_REQUEST_URL,
+    baseRefName: "main",
     headRefName: "feature/api-update",
     headRefOid: HEAD_SHA,
     labels: [{ name: "gate:needs-fix" }],
@@ -98,7 +100,7 @@ function commentApi(comments: Comment[]): string {
   }))]);
 }
 
-function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean; worktrees?: { path: string; branch: string; open_workspace_id: string }[]; workspaces?: { workspace_id: string; worktree: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } }[] } = {}) {
+function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: (viewCount: number, initial: ReturnType<typeof makePullRequest>) => ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean; worktrees?: { path: string; branch: string; open_workspace_id: string }[]; workspaces?: { workspace_id: string; worktree: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } }[] } = {}) {
   const directory = temporaryDirectory();
   const configDirectory = join(directory, "config");
   const stateDirectory = join(directory, "state");
@@ -147,7 +149,11 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; comments?: 
     if (executable === "git" && args.at(-1) === "--porcelain") return result("");
     if (executable !== "gh") return result("", 1, "unexpected command");
     if (args[0] === "pr" && args[1] === "list") return result(JSON.stringify([pr]));
-    if (args[0] === "pr" && args[1] === "view") return result(JSON.stringify(pr));
+    if (args[0] === "pr" && args[1] === "view") {
+      const viewCount = calls.filter((call) => call.executable === "gh" && call.args[0] === "pr" && call.args[1] === "view").length;
+      const observed = options.prAtView?.(viewCount, pr) ?? pr;
+      return result(JSON.stringify(observed));
+    }
     if (args[0] === "issue" && args[1] === "view") return result(JSON.stringify(options.issue ?? {
       state: "OPEN",
       title: "Improve the API",

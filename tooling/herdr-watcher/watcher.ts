@@ -12,8 +12,10 @@ type WatcherConfig = {
 
 type PullRequest = {
   number: number;
+  state: "OPEN" | "CLOSED";
   title: string;
   url: string;
+  baseRefName: string;
   headRefName: string;
   headRefOid: string;
   labels: { name: string }[];
@@ -155,8 +157,8 @@ function validatePullRequest(value: unknown, repository: string): PullRequest {
   if (!value || typeof value !== "object") throw new Error(`Open pull request response for ${repository} contained an invalid record`);
   const pr = value as Partial<PullRequest>;
   const urlRepository = typeof pr.url === "string" ? pr.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/)?.[1] : undefined;
-  if (!Number.isInteger(pr.number) || typeof pr.title !== "string" || typeof pr.url !== "string" || urlRepository?.toLowerCase() !== repository.toLowerCase() ||
-    typeof pr.headRefName !== "string" || pr.headRefName.length === 0 || !/^[0-9a-f]{40}$/.test(pr.headRefOid ?? "") || !Array.isArray(pr.labels) || !pr.labels.every((label) => label && typeof label.name === "string") ||
+  if (!Number.isInteger(pr.number) || (pr.state !== "OPEN" && pr.state !== "CLOSED") || typeof pr.title !== "string" || typeof pr.url !== "string" || urlRepository?.toLowerCase() !== repository.toLowerCase() ||
+    typeof pr.baseRefName !== "string" || pr.baseRefName.length === 0 || typeof pr.headRefName !== "string" || pr.headRefName.length === 0 || !/^[0-9a-f]{40}$/.test(pr.headRefOid ?? "") || !Array.isArray(pr.labels) || !pr.labels.every((label) => label && typeof label.name === "string") ||
     !Array.isArray(pr.closingIssuesReferences) || !pr.closingIssuesReferences.every((issue) => issue && Number.isInteger(issue.number))) {
     throw new Error(`Open pull request response for ${repository} had incomplete identity or head data`);
   }
@@ -164,15 +166,15 @@ function validatePullRequest(value: unknown, repository: string): PullRequest {
 }
 
 function pullRequests(repository: string, commandRunner: CommandRunner): PullRequest[] {
-  const result = commandRunner("gh", ["pr", "list", "--repo", repository, "--state", "open", "--limit", "1000", "--json", "number,title,url,headRefName,headRefOid,labels,closingIssuesReferences"]);
+  const result = commandRunner("gh", ["pr", "list", "--repo", repository, "--state", "open", "--limit", "1000", "--json", "number,state,title,url,baseRefName,headRefName,headRefOid,labels,closingIssuesReferences"]);
   if (result.status !== 0) throw new Error(result.stderr.trim() || `Unable to read open pull requests for ${repository}`);
   const records = parseJson<unknown>(result.stdout, `open pull requests for ${repository}`);
   if (!Array.isArray(records)) throw new Error(`Open pull request response for ${repository} was not a list`);
-  return records.map((record) => validatePullRequest(record, repository));
+  return records.map((record) => validatePullRequest(record, repository)).filter((pr) => pr.state === "OPEN");
 }
 
 function pullRequest(repository: string, number: number, commandRunner: CommandRunner): PullRequest {
-  const value = successfulJson<unknown>(commandRunner, ["pr", "view", String(number), "--repo", repository, "--json", "number,title,url,headRefName,headRefOid,labels,closingIssuesReferences"], `pull request #${number}`);
+  const value = successfulJson<unknown>(commandRunner, ["pr", "view", String(number), "--repo", repository, "--json", "number,state,title,url,baseRefName,headRefName,headRefOid,labels,closingIssuesReferences"], `pull request #${number}`);
   return validatePullRequest(value, repository);
 }
 
@@ -540,14 +542,18 @@ function dispatchFixer(repository: string, pr: PullRequest, target: DispatchTarg
 }
 
 function samePullRequestIdentity(left: PullRequest, right: PullRequest): boolean {
-  return left.number === right.number && left.url === right.url && left.headRefOid === right.headRefOid &&
+  return left.number === right.number && left.state === right.state && left.title === right.title && left.url === right.url &&
+    left.baseRefName === right.baseRefName && left.headRefOid === right.headRefOid && left.headRefName === right.headRefName &&
     JSON.stringify(left.labels.map((label) => label.name).sort()) === JSON.stringify(right.labels.map((label) => label.name).sort()) &&
-    left.headRefName === right.headRefName &&
     JSON.stringify(left.closingIssuesReferences.map((issue) => issue.number).sort()) === JSON.stringify(right.closingIssuesReferences.map((issue) => issue.number).sort());
 }
 
+function pullRequestIsAuthorizedForDispatch(pr: PullRequest): boolean {
+  return pr.state === "OPEN" && !/^\[(?:HITL|needs-human|needs-fix)\]/i.test(pr.title);
+}
+
 function actionableCandidate(repository: string, initial: PullRequest, config: WatcherConfig, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner, priorAttempt: import("../lib/review-gate-eligibility").AttemptState | null = null): NotificationCandidate | null {
-  if (hasHitl(initial.labels) || initial.closingIssuesReferences.length !== 1 || /^\[(?:HITL|needs-human|needs-fix)\]/i.test(initial.title)) return null;
+  if (!pullRequestIsAuthorizedForDispatch(initial) || hasHitl(initial.labels) || initial.closingIssuesReferences.length !== 1) return null;
   const issueNumber = initial.closingIssuesReferences[0].number;
   const issue = issueMetadata(repository, issueNumber, commandRunner);
   if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return null;
@@ -557,7 +563,7 @@ function actionableCandidate(repository: string, initial: PullRequest, config: W
   if (!candidate) return null;
 
   const current = pullRequest(repository, initial.number, commandRunner);
-  if (!samePullRequestIdentity(initial, current) || hasHitl(current.labels) || /^\[(?:HITL|needs-human|needs-fix)\]/i.test(current.title)) return null;
+  if (!samePullRequestIdentity(initial, current) || !pullRequestIsAuthorizedForDispatch(current) || hasHitl(current.labels)) return null;
   const currentIssue = issueMetadata(repository, issueNumber, commandRunner);
   if (currentIssue.state !== "OPEN" || governingIssueIsHitl(currentIssue)) return null;
   const currentComments = reviewComments(repository, initial.number, commandRunner);
@@ -568,7 +574,7 @@ function actionableCandidate(repository: string, initial: PullRequest, config: W
   const finalIssue = issueMetadata(repository, issueNumber, commandRunner);
   if (finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue)) return null;
   const finalPr = pullRequest(repository, initial.number, commandRunner);
-  if (!samePullRequestIdentity(current, finalPr) || hasHitl(finalPr.labels)) return null;
+  if (!samePullRequestIdentity(current, finalPr) || !pullRequestIsAuthorizedForDispatch(finalPr) || hasHitl(finalPr.labels)) return null;
   return currentCandidate;
 }
 
@@ -641,7 +647,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         const target = dispatchTarget(repository, pr, dependencies.snapshot, environment, commandRunner);
         const current = pullRequest(repository, pr.number, commandRunner);
         const currentIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
-        if (!samePullRequestIdentity(pr, current) || currentIssue.state !== "OPEN" ||
+        if (!samePullRequestIdentity(pr, current) || !pullRequestIsAuthorizedForDispatch(current) || currentIssue.state !== "OPEN" ||
           !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
           governingIssueIsHitl(currentIssue) || hasHitl(current.labels) || !pluginIsEnabled(environment, commandRunner)) {
           throw new Error("PR, governing issue, blocker, or plugin state changed before dispatch");
@@ -659,7 +665,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         }
         const finalPr = pullRequest(repository, pr.number, commandRunner);
         const finalIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
-        if (!samePullRequestIdentity(current, finalPr) || finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue) ||
+        if (!samePullRequestIdentity(current, finalPr) || !pullRequestIsAuthorizedForDispatch(finalPr) || finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue) ||
           hasHitl(finalPr.labels) || !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
           !pluginIsEnabled(environment, commandRunner)) {
           throw new Error("PR, governing issue, blocker, or plugin state changed immediately before dispatch");
