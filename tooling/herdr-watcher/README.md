@@ -49,4 +49,4 @@ Run `bun run tooling/herdr-watcher/watcher.ts --check` with Herdr's plugin confi
 2. Trigger reconciliation again by reconnecting Herdr or reopening the worktree. Verify there is no second fixer pane for the same PR/head, including while the fixer is active.
 3. Set the PR to a trusted current-head needs-human verdict. Verify the notification contains the PR URL and exact next-action, with no fixer pane.
 4. Disable the plugin while its startup listener is active, then present a new eligible test verdict. Verify it starts no new fixer. Disabling the plugin prevents future watcher dispatch but does not terminate an already-running fixer, which may finish.
-5. Repeat the new-verdict check after Herdr shutdown. Verify shutdown prevents future dispatch; Herdr shutdown does not guarantee an in-flight fixer completes.
+5. Stop the Herdr session while the watcher is waiting, then restart Herdr and verify it reports the unavailable-session recovery action. Confirm the watcher does not resume or dispatch until Herdr is available and the plugin is enabled. An already-launched fixer may finish or exit with its Herdr session; shutdown does not guarantee completion.
