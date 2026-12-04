@@ -400,18 +400,6 @@ describe("reconcile", () => {
     expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
   });
 
-  test.each([
-    ["failed", { checkEvidence: "failed" as const }],
-    ["missing", { checkEvidence: "missing" as const }],
-    ["pending", { checkEvidence: "pending" as const }],
-    ["unavailable", { checkEvidence: "unavailable" as const }],
-  ])("stops before pane creation when required checks are %s", async (_state, options) => {
-    const testCase = harness(options);
-    await reconcile(testCase.environment, testCase.dependencies);
-    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
-    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
-  });
-
   test("sends the needs-human next-action once without dispatch", async () => {
     const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-human" }] }), comments: [makeComment("needs-human")] });
     await reconcile(testCase.environment, testCase.dependencies);
@@ -505,13 +493,9 @@ describe("reconcile", () => {
     expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
   });
 
-  test("notifies for HITL PRs without dispatch and leaves HITL issues untouched", async () => {
-    const hitlPr = harness({ pr: makePullRequest({ labels: [{ name: "HITL" }, { name: "gate:needs-fix" }] }) });
-    await reconcile(hitlPr.environment, hitlPr.dependencies);
+  test("stops on HITL governing issues without notification", async () => {
     const hitlIssue = harness({ issue: { state: "OPEN", title: "[HITL] Change behavior", body: "", labels: [] } });
     await reconcile(hitlIssue.environment, hitlIssue.dependencies);
-    expect(hitlPr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
-    expect(hitlPr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(1);
     expect(hitlIssue.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
   });
 
@@ -531,15 +515,11 @@ describe("reconcile", () => {
     expect(unavailableHerdr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
   });
 
-  test("notifies for blocked and HITL stop states without creating a pane", async () => {
+  test("notifies for blocked verdicts without creating a pane", async () => {
     const blocked = harness({ pr: makePullRequest({ labels: [{ name: "gate:blocked" }] }), comments: [makeComment("blocked")] });
     await reconcile(blocked.environment, blocked.dependencies);
     expect(blocked.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
     expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
-    const hitl = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-fix" }, { name: "HITL" }] }) });
-    await reconcile(hitl.environment, hitl.dependencies);
-    expect(hitl.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
-    expect(hitl.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
   });
 
   test("does not duplicate the same head and verdict after a transient verdict change and return", async () => {

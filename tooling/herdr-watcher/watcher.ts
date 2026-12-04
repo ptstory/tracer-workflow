@@ -669,14 +669,6 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         throw error;
       }
       if (!candidate) {
-        if (hasNeedsFixVerdictLabel(pr) && hasHitl(pr.labels)) {
-          const key = `${repository}#${pr.number}:${pr.headRefOid}:hitl`;
-          if (!state.notified.includes(key) && pluginIsEnabled(environment, commandRunner)) {
-            state.notified.push(key);
-            writeNotificationState(statePath(environment), state);
-            sendNotification({ key, title: `Review Gate needs human input: ${repository}#${pr.number}`, body: `${pr.url}\nStopped without dispatching: a HITL label is present on the PR.`, verdict: "needs-human" }, environment, commandRunner);
-          }
-        }
         if (pr.labels.some(({ name }) => name === "gate:blocked")) {
           const key = `${repository}#${pr.number}:${pr.headRefOid}:blocked`;
           if (!state.notified.includes(key) && pluginIsEnabled(environment, commandRunner)) {
@@ -732,6 +724,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         const latestComments = reviewComments(repository, pr.number, commandRunner);
         const latestDecision = pullRequestDecision(repository, current, latestComments, config.reviewer_logins, commandRunner);
         if (latestDecision.kind !== "dispatch") throw new Error("The current trusted verdict is no longer eligible for dispatch");
+        requiredChecksPassed(repository, current, commandRunner);
         if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
         const currentHerdrState = commandRunner(environment.HERDR_BIN_PATH ?? "herdr", ["api", "snapshot"]);
         if (currentHerdrState.status !== 0) throw new Error(currentHerdrState.stderr.trim() || "Herdr session became unavailable before dispatch");
