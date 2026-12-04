@@ -301,6 +301,67 @@ function pullRequestDecision(repository: string, pr: PullRequest, comments: Comm
   });
 }
 
+function requiredChecksPassed(repository: string, pr: PullRequest, commandRunner: CommandRunner): void {
+  const protection = successfulJson<unknown>(commandRunner, ["api", `repos/${repository}/branches/${pr.baseRefName}`], `branch protection for ${repository}:${pr.baseRefName}`);
+  if (!protection || typeof protection !== "object" || Array.isArray(protection)) throw new Error(`Branch protection for ${repository}:${pr.baseRefName} was incomplete`);
+  const branch = protection as { protected?: unknown; protection?: { required_status_checks?: unknown } };
+  if (branch.protected !== true) throw new Error(`Branch protection could not establish required checks for ${repository}:${pr.baseRefName}`);
+  const requiredChecks = branch.protection?.required_status_checks;
+  if (requiredChecks === null) throw new Error(`No required checks are configured for ${repository}:${pr.baseRefName}`);
+  if (!requiredChecks || typeof requiredChecks !== "object" || Array.isArray(requiredChecks)) throw new Error(`Required check configuration for ${repository}:${pr.baseRefName} was incomplete`);
+  const record = requiredChecks as { contexts?: unknown; checks?: unknown };
+  if (!Array.isArray(record.contexts) || !record.contexts.every((context) => typeof context === "string") ||
+    !Array.isArray(record.checks) || !record.checks.every((check) => check && typeof check === "object" && typeof (check as { context?: unknown }).context === "string" &&
+      ((check as { app_id?: unknown }).app_id === null || Number.isInteger((check as { app_id?: unknown }).app_id)))) {
+    throw new Error(`Required check configuration for ${repository}:${pr.baseRefName} was incomplete`);
+  }
+  if (record.contexts.length + record.checks.length === 0) throw new Error(`No required checks are configured for ${repository}:${pr.baseRefName}`);
+  const checkRunPath = `repos/${repository}/commits/${pr.headRefOid}/check-runs?per_page=100`;
+  const statusPath = `repos/${repository}/commits/${pr.headRefOid}/statuses?per_page=100`;
+  const checkRunResult = commandRunner("gh", ["api", "--paginate", "--slurp", checkRunPath]);
+  if (checkRunResult.status !== 0) throw new Error(checkRunResult.stderr.trim() || `Unable to read current-head check runs for ${repository}#${pr.number}`);
+  const statusResult = commandRunner("gh", ["api", "--paginate", "--slurp", statusPath]);
+  if (statusResult.status !== 0) throw new Error(statusResult.stderr.trim() || `Unable to read current-head commit statuses for ${repository}#${pr.number}`);
+  const checkPages = parseJson<unknown>(checkRunResult.stdout, `check runs for ${repository}#${pr.number}`);
+  const statusPages = parseJson<unknown>(statusResult.stdout, `commit statuses for ${repository}#${pr.number}`);
+  if (!Array.isArray(checkPages) || !checkPages.every((page) => page && typeof page === "object" && Array.isArray((page as { check_runs?: unknown }).check_runs)) ||
+    !Array.isArray(statusPages) || !statusPages.every(Array.isArray)) throw new Error(`Current-head check evidence for ${repository}#${pr.number} was incomplete`);
+  const checkRuns = (checkPages as { check_runs: { app?: { id?: number | null }; name?: string; head_sha?: string; status?: string; conclusion?: string | null; run_number?: number; run_attempt?: number; started_at?: string; created_at?: string }[] }[])
+    .flatMap((page) => page.check_runs)
+    .filter((check) => check.head_sha === pr.headRefOid)
+    .sort((left, right) => (left.run_number ?? 0) - (right.run_number ?? 0) || (left.run_attempt ?? 0) - (right.run_attempt ?? 0) ||
+      (left.started_at ?? left.created_at ?? "").localeCompare(right.started_at ?? right.created_at ?? ""));
+  const latestCheckRuns = new Map<string, typeof checkRuns[number]>();
+  for (const check of checkRuns) {
+    if (typeof check.name !== "string" || typeof check.status !== "string") throw new Error(`Current-head check run for ${repository}#${pr.number} was incomplete`);
+    latestCheckRuns.set(`${check.app?.id ?? ""}:${check.name}`, check);
+  }
+  const statuses = (statusPages as { context?: string; state?: string; sha?: string; created_at?: string }[][]).flat()
+    .filter((status) => status.sha === pr.headRefOid)
+    .sort((left, right) => (left.created_at ?? "").localeCompare(right.created_at ?? ""));
+  const latestStatuses = new Map<string, typeof statuses[number]>();
+  for (const status of statuses) {
+    if (typeof status.context !== "string" || typeof status.state !== "string") throw new Error(`Current-head commit status for ${repository}#${pr.number} was incomplete`);
+    latestStatuses.set(status.context, status);
+  }
+  const evidenceFor = (context: string, appId?: number | null) => [
+    ...[...latestCheckRuns.values()].filter((check) => check.name === context && (appId === undefined || appId === null || check.app?.id === appId)),
+    ...(appId === undefined || appId === null ? [latestStatuses.get(context)].filter((status) => status !== undefined) : []),
+  ];
+  const required = [
+    ...(record.contexts as string[]).map((context) => ({ context, appId: undefined as number | null | undefined })),
+    ...(record.checks as { context: string; app_id: number | null }[]).map(({ context, app_id }) => ({ context, appId: app_id })),
+  ];
+  for (const { context, appId } of required) {
+    const matching = evidenceFor(context, appId);
+    if (matching.length === 0 || matching.some((check) => "conclusion" in check
+      ? check.status !== "completed" || check.conclusion !== "success"
+      : check.state !== "success")) {
+      throw new Error(`Required check ${context} is missing, pending, or unsuccessful for ${repository}#${pr.number} at ${pr.headRefOid}`);
+    }
+  }
+}
+
 function notificationCandidate(repository: string, pr: PullRequest, decision: EligibilityDecision): NotificationCandidate | null {
   if (decision.kind === "dispatch") {
     return { key: dispatchIdentity(repository, pr), title: `Review Gate needs a fix: ${repository}#${pr.number}`, body: `${pr.url}\nDispatching from-pr-review in the owning Herdr workspace.`, verdict: "needs-fix" };
@@ -552,7 +613,8 @@ function pullRequestIsAuthorizedForDispatch(pr: PullRequest): boolean {
 }
 
 function actionableCandidate(repository: string, initial: PullRequest, config: WatcherConfig, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner, priorAttempt: import("../lib/review-gate-eligibility").AttemptState | null = null): NotificationCandidate | null {
-  if (!pullRequestIsAuthorizedForDispatch(initial) || hasHitl(initial.labels) || initial.closingIssuesReferences.length !== 1) return null;
+  if (initial.state !== "OPEN" || initial.closingIssuesReferences.length !== 1) return null;
+  if (hasHitl(initial.labels)) return { key: `${repository}#${initial.number}:${initial.headRefOid}:hitl`, title: `Review Gate stopped for HITL pull request: ${repository}#${initial.number}`, body: `${initial.url}\nStopped without dispatching: the PR carries a human-in-the-loop label.`, verdict: "needs-human" };
   const issueNumber = initial.closingIssuesReferences[0].number;
   const issue = issueMetadata(repository, issueNumber, commandRunner);
   if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return null;
@@ -607,6 +669,22 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         throw error;
       }
       if (!candidate) {
+        if (hasNeedsFixVerdictLabel(pr) && hasHitl(pr.labels)) {
+          const key = `${repository}#${pr.number}:${pr.headRefOid}:hitl`;
+          if (!state.notified.includes(key) && pluginIsEnabled(environment, commandRunner)) {
+            state.notified.push(key);
+            writeNotificationState(statePath(environment), state);
+            sendNotification({ key, title: `Review Gate needs human input: ${repository}#${pr.number}`, body: `${pr.url}\nStopped without dispatching: a HITL label is present on the PR.`, verdict: "needs-human" }, environment, commandRunner);
+          }
+        }
+        if (pr.labels.some(({ name }) => name === "gate:blocked")) {
+          const key = `${repository}#${pr.number}:${pr.headRefOid}:blocked`;
+          if (!state.notified.includes(key) && pluginIsEnabled(environment, commandRunner)) {
+            state.notified.push(key);
+            writeNotificationState(statePath(environment), state);
+            sendNotification({ key, title: `Review Gate is blocked: ${repository}#${pr.number}`, body: `${pr.url}\nNext action: gh pr checks ${pr.number}`, verdict: "needs-human" }, environment, commandRunner);
+          }
+        }
         if (hasNeedsFixVerdictLabel(pr) && !hasHitl(pr.labels) && pr.closingIssuesReferences.length === 1) {
           try {
             const issue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
@@ -642,6 +720,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         if (!nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner)) {
           throw new Error(`Governing issue #${pr.closingIssuesReferences[0].number} has an open native blocker`);
         }
+        requiredChecksPassed(repository, pr, commandRunner);
         const target = dispatchTarget(repository, pr, dependencies.snapshot, environment, commandRunner);
         const current = pullRequest(repository, pr.number, commandRunner);
         const currentIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
@@ -670,6 +749,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         }
         const finalDecision = pullRequestDecision(repository, finalPr, reviewComments(repository, pr.number, commandRunner), config.reviewer_logins, commandRunner);
         if (finalDecision.kind !== "dispatch") throw new Error("The current trusted verdict is no longer eligible for dispatch");
+        requiredChecksPassed(repository, finalPr, commandRunner);
         if ((state.dispatched ?? []).includes(candidate.key)) continue;
         if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
         state.dispatched = [...(state.dispatched ?? []), candidate.key];

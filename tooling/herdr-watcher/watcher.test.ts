@@ -100,7 +100,7 @@ function commentApi(comments: Comment[]): string {
   }))]);
 }
 
-function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: (viewCount: number, initial: ReturnType<typeof makePullRequest>) => ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean; worktrees?: { path: string; branch: string; open_workspace_id: string }[]; workspaces?: { workspace_id: string; worktree: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } }[] } = {}) {
+function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: (viewCount: number, initial: ReturnType<typeof makePullRequest>) => ReturnType<typeof makePullRequest>; comments?: Comment[]; issue?: Record<string, unknown>; failGithub?: boolean; checkEvidence?: "green" | "failed" | "missing" | "pending" | "unavailable"; worktrees?: { path: string; branch: string; open_workspace_id: string }[]; workspaces?: { workspace_id: string; worktree: { repo_root: string; checkout_path: string; repo_key: string; repo_name: string } }[] } = {}) {
   const directory = temporaryDirectory();
   const configDirectory = join(directory, "config");
   const stateDirectory = join(directory, "state");
@@ -122,7 +122,7 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: 
   const logs: string[] = [];
   const runner: CommandRunner = (executable, args) => {
     calls.push({ executable, args });
-    if (options.failGithub && executable === "gh") return result("", 1, "GitHub unavailable");
+    if (executable === "gh" && (options.failGithub || options.checkEvidence === "unavailable" && args[0] === "api" && args.at(-1)?.includes("/branches/"))) return result("", 1, "GitHub unavailable");
     if (executable === "herdr-test" && args[0] === "context" && args[1] === "list") return result(JSON.stringify({ result: { contexts: [{ plugin_id: "tracer.review-gate-watcher", directories: [{ path: configDirectory }, { path: stateDirectory }] }] } }));
     if (executable === "herdr-test" && args[0] === "api" && args[1] === "snapshot") {
       return result(JSON.stringify({ result: { type: "session_snapshot", snapshot: { protocol: 22, workspaces: options.workspaces ?? [{ workspace_id: "w1", worktree: { repo_root: "/repo", checkout_path: "/repo", repo_key: "github.com/acme/repo.git", repo_name: "repo" } }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" }], agents: [] } } }));
@@ -161,6 +161,16 @@ function harness(options: { pr?: ReturnType<typeof makePullRequest>; prAtView?: 
       labels: [],
     }));
     if (args[0] === "api" && args[1].includes("/dependencies/blocked_by")) return result(JSON.stringify([[]]));
+    if (args[0] === "api" && args.at(-1)?.includes("/branches/main")) {
+      return result(JSON.stringify({ protected: true, protection: { required_status_checks: { contexts: [], checks: [{ context: "test", app_id: 15368 }, { context: "typecheck", app_id: 15368 }] } } }));
+    }
+    if (args[0] === "api" && args.at(-1)?.includes("/commits/") && args.at(-1)?.includes("/check-runs")) {
+      if (options.checkEvidence === "missing") return result(JSON.stringify([{ check_runs: [] }]));
+      const conclusion = options.checkEvidence === "failed" ? "failure" : "success";
+      const status = options.checkEvidence === "pending" ? "in_progress" : "completed";
+      return result(JSON.stringify([{ check_runs: ["test", "typecheck"].map((name, index) => ({ app: { id: 15368 }, name, head_sha: pr.headRefOid, status, conclusion: status === "completed" ? conclusion : null, run_number: 1, run_attempt: 1, id: index + 1 })) }]));
+    }
+    if (args[0] === "api" && args.at(-1)?.includes("/commits/") && args.at(-1)?.includes("/statuses")) return result(JSON.stringify([[]]));
     if (args[0] === "api" && args[1].endsWith("/comments")) return result(commentApi(comments));
     if (args[0] === "api" && args[1].includes("/compare/")) {
       return result(JSON.stringify([{ status: "ahead", ahead_by: 1, files: [{ filename: "src/api.ts" }] }]));
@@ -378,6 +388,30 @@ describe("reconcile", () => {
     expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8"))).toEqual({ notified: [], dispatched: [`${REPOSITORY}#98:${HEAD_SHA}:needs-fix`] });
   });
 
+  test.each([
+    ["failed", { checkEvidence: "failed" as const }],
+    ["missing", { checkEvidence: "missing" as const }],
+    ["pending", { checkEvidence: "pending" as const }],
+    ["unavailable", { checkEvidence: "unavailable" as const }],
+  ])("stops before pane creation when required checks are %s", async (_state, options) => {
+    const testCase = harness(options);
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
+  });
+
+  test.each([
+    ["failed", { checkEvidence: "failed" as const }],
+    ["missing", { checkEvidence: "missing" as const }],
+    ["pending", { checkEvidence: "pending" as const }],
+    ["unavailable", { checkEvidence: "unavailable" as const }],
+  ])("stops before pane creation when required checks are %s", async (_state, options) => {
+    const testCase = harness(options);
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
+  });
+
   test("sends the needs-human next-action once without dispatch", async () => {
     const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-human" }] }), comments: [makeComment("needs-human")] });
     await reconcile(testCase.environment, testCase.dependencies);
@@ -471,12 +505,14 @@ describe("reconcile", () => {
     expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
   });
 
-  test("stops on HITL PRs and HITL governing issues without notifying", async () => {
+  test("notifies for HITL PRs without dispatch and leaves HITL issues untouched", async () => {
     const hitlPr = harness({ pr: makePullRequest({ labels: [{ name: "HITL" }, { name: "gate:needs-fix" }] }) });
     await reconcile(hitlPr.environment, hitlPr.dependencies);
     const hitlIssue = harness({ issue: { state: "OPEN", title: "[HITL] Change behavior", body: "", labels: [] } });
     await reconcile(hitlIssue.environment, hitlIssue.dependencies);
-    expect([...hitlPr.calls, ...hitlIssue.calls].filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
+    expect(hitlPr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(hitlPr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(1);
+    expect(hitlIssue.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
   });
 
   test("does not notify for a governing issue with no autonomy declaration", async () => {
@@ -493,6 +529,17 @@ describe("reconcile", () => {
     const dependencies = { ...unavailableHerdr.dependencies, snapshot: async () => { throw new Error("Herdr unavailable"); } };
     await expect(reconcile(unavailableHerdr.environment, dependencies)).rejects.toThrow("Herdr unavailable");
     expect(unavailableHerdr.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
+  });
+
+  test("notifies for blocked and HITL stop states without creating a pane", async () => {
+    const blocked = harness({ pr: makePullRequest({ labels: [{ name: "gate:blocked" }] }), comments: [makeComment("blocked")] });
+    await reconcile(blocked.environment, blocked.dependencies);
+    expect(blocked.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
+    const hitl = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-fix" }, { name: "HITL" }] }) });
+    await reconcile(hitl.environment, hitl.dependencies);
+    expect(hitl.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(hitl.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
   });
 
   test("does not duplicate the same head and verdict after a transient verdict change and return", async () => {
