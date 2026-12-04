@@ -407,6 +407,13 @@ describe("reconcile", () => {
     expect(notice?.args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
   });
 
+  test("notifies about HITL PR state without opening a fixer pane", async () => {
+    const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-fix" }, { name: "HITL" }] }) });
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+    expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
+  });
+
   test.each([
     ["closed", makePullRequest({ state: "CLOSED" })],
     ["title-only HITL", makePullRequest({ title: "[HITL] Update API behavior" })],
