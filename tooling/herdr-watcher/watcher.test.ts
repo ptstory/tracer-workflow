@@ -543,10 +543,18 @@ describe("reconcile", () => {
     expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
   });
 
-  test("stops on HITL governing issues without notification", async () => {
-    const hitlIssue = harness({ issue: { state: "OPEN", title: "[HITL] Change behavior", body: "", labels: [] } });
+  test.each([
+    { marker: "title", title: "[HITL] Change behavior", body: "Autonomy: AFK-safe", labels: [] },
+    { marker: "label", title: "Change behavior", body: "Autonomy: AFK-safe", labels: [{ name: "HITL" }] },
+    { marker: "autonomy", title: "Change behavior", body: "Autonomy: needs human", labels: [] },
+  ])("notifies without dispatch for governing issue HITL by $marker", async ({ title, body, labels }) => {
+    const hitlIssue = harness({ issue: { state: "OPEN", title, body, labels } });
     await reconcile(hitlIssue.environment, hitlIssue.dependencies);
-    expect(hitlIssue.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toHaveLength(0);
+    await reconcile(hitlIssue.environment, hitlIssue.dependencies);
+    const notices = hitlIssue.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].args).toContain(`${PULL_REQUEST_URL}\nStopped without dispatching: governing issue #77 requires human input.\nNext action: gh issue view 77 --repo ${REPOSITORY} --web`);
+    expect(hitlIssue.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && ["split", "run"].includes(args[1]))).toBe(false);
   });
 
   test("does not notify for a governing issue with no autonomy declaration", async () => {

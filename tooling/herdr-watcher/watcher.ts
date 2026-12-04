@@ -210,10 +210,19 @@ function hasNeedsFixVerdictLabel(pr: PullRequest): boolean {
   return pr.labels.some(({ name }) => name === "gate:needs-fix");
 }
 
+function issueAutonomyDeclarations(issue: IssueMetadata): string[] {
+  return [...issue.body.matchAll(/(?:^|\n)\s*autonomy\s*:\s*([^\r\n]*)/gi)].map((match) => match[1].trim().toLowerCase());
+}
+
+function governingIssueHasExplicitHitl(issue: IssueMetadata): boolean {
+  return issue.labels.some(({ name }) => /^(?:hitl|needs-human|ready-for-human)$/i.test(name)) ||
+    /\[(?:HITL|needs-human)\]/i.test(issue.title) ||
+    issueAutonomyDeclarations(issue).some((value) => /^(?:hitl|human|needs[- ]human)$/.test(value));
+}
+
 function governingIssueIsHitl(issue: IssueMetadata): boolean {
-  const autonomyDeclarations = [...issue.body.matchAll(/(?:^|\n)\s*autonomy\s*:\s*([^\r\n]*)/gi)]
-    .map((match) => match[1].trim().toLowerCase());
-  return hasHitl(issue.labels, true) || /\[(?:HITL|needs-human)\]/i.test(issue.title) ||
+  const autonomyDeclarations = issueAutonomyDeclarations(issue);
+  return hasHitl(issue.labels, true) || governingIssueHasExplicitHitl(issue) ||
     autonomyDeclarations.length !== 1 || autonomyDeclarations[0] !== "afk-safe";
 }
 
@@ -645,12 +654,22 @@ function pullRequestIsAuthorizedForDispatch(pr: PullRequest): boolean {
   return pr.state === "OPEN" && !/^\[(?:HITL|needs-human|needs-fix)\]/i.test(pr.title);
 }
 
+function issueHitlStop(repository: string, pr: PullRequest, issueNumber: number, issue: IssueMetadata): NotificationCandidate | null {
+  if (issue.state !== "OPEN" || !hasNeedsFixVerdictLabel(pr) || !governingIssueHasExplicitHitl(issue)) return null;
+  return {
+    key: `${repository}#${pr.number}:${pr.headRefOid}:issue-hitl:${issueNumber}`,
+    title: `Review Gate stopped for HITL governing issue: ${repository}#${issueNumber}`,
+    body: `${pr.url}\nStopped without dispatching: governing issue #${issueNumber} requires human input.\nNext action: gh issue view ${issueNumber} --repo ${repository} --web`,
+    verdict: "needs-human",
+  };
+}
+
 function actionableCandidate(repository: string, initial: PullRequest, config: WatcherConfig, environment: NodeJS.ProcessEnv, commandRunner: CommandRunner, priorAttempt: import("../lib/review-gate-eligibility").AttemptState | null = null): NotificationCandidate | null {
   if (initial.state !== "OPEN" || initial.closingIssuesReferences.length !== 1) return null;
   if (hasHitl(initial.labels)) return { key: `${repository}#${initial.number}:${initial.headRefOid}:hitl`, title: `Review Gate stopped for HITL pull request: ${repository}#${initial.number}`, body: `${initial.url}\nStopped without dispatching: the PR carries a human-in-the-loop label.`, verdict: "needs-human" };
   const issueNumber = initial.closingIssuesReferences[0].number;
   const issue = issueMetadata(repository, issueNumber, commandRunner);
-  if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return null;
+  if (issue.state !== "OPEN" || governingIssueIsHitl(issue)) return issueHitlStop(repository, initial, issueNumber, issue);
   const comments = reviewComments(repository, initial.number, commandRunner);
   const decision = pullRequestDecision(repository, initial, comments, config.reviewer_logins, commandRunner, priorAttempt);
   const candidate = notificationCandidate(repository, initial, decision);
@@ -659,14 +678,14 @@ function actionableCandidate(repository: string, initial: PullRequest, config: W
   const current = pullRequest(repository, initial.number, commandRunner);
   if (!samePullRequestIdentity(initial, current) || !pullRequestIsAuthorizedForDispatch(current) || hasHitl(current.labels)) return null;
   const currentIssue = issueMetadata(repository, issueNumber, commandRunner);
-  if (currentIssue.state !== "OPEN" || governingIssueIsHitl(currentIssue)) return null;
+  if (currentIssue.state !== "OPEN" || governingIssueIsHitl(currentIssue)) return issueHitlStop(repository, current, issueNumber, currentIssue);
   const currentComments = reviewComments(repository, initial.number, commandRunner);
   const currentDecision = pullRequestDecision(repository, current, currentComments, config.reviewer_logins, commandRunner, priorAttempt);
   const currentCandidate = notificationCandidate(repository, current, currentDecision);
   if (!currentCandidate || currentCandidate.key !== candidate.key || currentCandidate.body !== candidate.body) return null;
   if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
   const finalIssue = issueMetadata(repository, issueNumber, commandRunner);
-  if (finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue)) return null;
+  if (finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue)) return issueHitlStop(repository, current, issueNumber, finalIssue);
   const finalPr = pullRequest(repository, initial.number, commandRunner);
   if (!samePullRequestIdentity(current, finalPr) || !pullRequestIsAuthorizedForDispatch(finalPr) || hasHitl(finalPr.labels)) return null;
   return currentCandidate;
@@ -748,7 +767,13 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         requiredChecksPassed(repository, pr, commandRunner);
         const target = dispatchTarget(repository, pr, dependencies.snapshot, environment, commandRunner);
         const current = pullRequest(repository, pr.number, commandRunner);
-        const currentIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
+        const issueNumber = pr.closingIssuesReferences[0].number;
+        const currentIssue = issueMetadata(repository, issueNumber, commandRunner);
+        const currentIssueStop = samePullRequestIdentity(pr, current) ? issueHitlStop(repository, current, issueNumber, currentIssue) : null;
+        if (currentIssueStop) {
+          notifyOnce(currentIssueStop, environment, state, commandRunner);
+          continue;
+        }
         if (!samePullRequestIdentity(pr, current) || !pullRequestIsAuthorizedForDispatch(current) || currentIssue.state !== "OPEN" ||
           !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
           governingIssueIsHitl(currentIssue) || hasHitl(current.labels) || !pluginIsEnabled(environment, commandRunner)) {
@@ -767,7 +792,12 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
           throw new Error("The owning Herdr workspace changed before dispatch");
         }
         const finalPr = pullRequest(repository, pr.number, commandRunner);
-        const finalIssue = issueMetadata(repository, pr.closingIssuesReferences[0].number, commandRunner);
+        const finalIssue = issueMetadata(repository, issueNumber, commandRunner);
+        const finalIssueStop = samePullRequestIdentity(current, finalPr) ? issueHitlStop(repository, finalPr, issueNumber, finalIssue) : null;
+        if (finalIssueStop) {
+          notifyOnce(finalIssueStop, environment, state, commandRunner);
+          continue;
+        }
         if (!samePullRequestIdentity(current, finalPr) || !pullRequestIsAuthorizedForDispatch(finalPr) || finalIssue.state !== "OPEN" || governingIssueIsHitl(finalIssue) ||
           hasHitl(finalPr.labels) || !nativeBlockersClosed(repository, pr.closingIssuesReferences[0].number, commandRunner) ||
           !pluginIsEnabled(environment, commandRunner)) {
