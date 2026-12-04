@@ -407,6 +407,16 @@ describe("reconcile", () => {
     expect(notice?.args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
   });
 
+  test("sends a needs-human next-action when needs-fix was already dispatched on the same head", async () => {
+    const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-human" }] }), comments: [makeComment("needs-human")] });
+    writeFileSync(join(testCase.stateDirectory, "notified.json"), JSON.stringify({ notified: [], dispatched: [`${REPOSITORY}#98:${HEAD_SHA}:needs-fix`] }));
+    await reconcile(testCase.environment, testCase.dependencies);
+    await reconcile(testCase.environment, testCase.dependencies);
+    const notices = testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
+  });
+
   test("notifies about HITL PR state without opening a fixer pane", async () => {
     const testCase = harness({ pr: makePullRequest({ labels: [{ name: "gate:needs-fix" }, { name: "HITL" }] }) });
     await reconcile(testCase.environment, testCase.dependencies);
