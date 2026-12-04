@@ -367,7 +367,7 @@ describe("reconcile", () => {
     expect(commands.find(({ args }) => args[1] === "split")?.args).toContain("w1:p1");
     const run = commands.find(({ args }) => args[1] === "run")?.args.at(-1) ?? "";
     expect(run).toContain("--cwd '/repo'");
-    expect(run).toContain("I authorize you to commit and push");
+    expect(run).toContain("crush run --cwd '/repo' 'I am explicitly asking you to commit and push in this run: commit after each green step, push to the branch, update the PR with gh. Don'\\''t ask again.");
     expect(run).toContain(PULL_REQUEST_URL);
     expect(run).toContain("w1");
     expect(run).toContain(HEAD_SHA);
@@ -385,13 +385,59 @@ describe("reconcile", () => {
     expect(notice?.args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
   });
 
-  test("stops on an existing active fixer pane without creating another one", async () => {
+  test.each([
+    ["closed", makePullRequest({ state: "CLOSED" })],
+    ["title-only HITL", makePullRequest({ title: "[HITL] Update API behavior" })],
+  ])("does not dispatch after the PR becomes %s during reconciliation", async (_transition, updated) => {
+    const testCase = harness({ prAtView: (viewCount, pr) => viewCount >= 3 ? { ...pr, ...updated } : pr });
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
+  });
+
+  test("does not treat an idle pane with the fixer label as active work", async () => {
     const testCase = harness();
     const snapshot = async () => worktreeSnapshot("feature/api-update", [{ path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" }], [
       { pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" },
       { pane_id: "w1:p2", workspace_id: "w1", cwd: "/repo", label: "tracer-review-fix-98" },
     ]);
     await reconcile(testCase.environment, { ...testCase.dependencies, snapshot });
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(1);
+  });
+
+  test("dispatches a new head after the previous head's fixer exits", async () => {
+    const nextHead = "dddddddddddddddddddddddddddddddddddddddd";
+    const pr = makePullRequest({ headRefOid: nextHead });
+    const testCase = harness({ pr, comments: [makeComment("needs-fix", { headSha: nextHead })] });
+    const originalRunner = testCase.dependencies.commandRunner as CommandRunner;
+    let previousFixerActive = true;
+    const runner: CommandRunner = (executable, args) => {
+      if (executable === "herdr-test" && args[0] === "pane" && args[1] === "process-info" && args.at(-1) === "w1:p1" && previousFixerActive) {
+        return result(JSON.stringify({ result: { foreground_processes: [{ pid: 43, name: "crush", argv: ["crush", "run", `TRACER_DISPATCH:${REPOSITORY}#98:${HEAD_SHA}`], cwd: "/repo" }] } }));
+      }
+      return originalRunner(executable, args);
+    };
+    await reconcile(testCase.environment, { ...testCase.dependencies, commandRunner: runner });
+    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).dispatched).toEqual([]);
+    previousFixerActive = false;
+    await reconcile(testCase.environment, { ...testCase.dependencies, commandRunner: runner });
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "run")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(testCase.stateDirectory, "notified.json"), "utf8")).dispatched).toEqual([`${REPOSITORY}#98:${nextHead}:needs-fix`]);
+  });
+
+  test("stops on an actually running fixer command without creating another pane", async () => {
+    const testCase = harness();
+    const originalRunner = testCase.dependencies.commandRunner as CommandRunner;
+    const activeRunner: CommandRunner = (executable, args) => {
+      if (executable === "herdr-test" && args[0] === "pane" && args[1] === "process-info" && args.at(-1) === "w1:p2") {
+        return result(JSON.stringify({ result: { foreground_processes: [{ pid: 43, name: "crush", argv: ["crush", "run", `from-pr-review ${PULL_REQUEST_URL}`], cwd: "/repo" }] } }));
+      }
+      return originalRunner(executable, args);
+    };
+    const snapshot = async () => worktreeSnapshot("feature/api-update", [{ path: "/repo", branch: "feature/api-update", open_workspace_id: "w1" }], [
+      { pane_id: "w1:p1", workspace_id: "w1", cwd: "/repo", label: "shell" },
+      { pane_id: "w1:p2", workspace_id: "w1", cwd: "/repo", label: "tracer-review-fix-98" },
+    ]);
+    await reconcile(testCase.environment, { ...testCase.dependencies, commandRunner: activeRunner, snapshot });
     expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
     expect(testCase.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification" && args[2] === `Review Gate needs-fix dispatch stopped: ${REPOSITORY}#98`)).toBe(true);
   });
@@ -414,6 +460,15 @@ describe("reconcile", () => {
     await reconcile(blocked.environment, { ...blocked.dependencies, commandRunner: blockedRunner });
     expect(blocked.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
     expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
+  });
+
+  test.each([
+    ["closed", makePullRequest({ state: "CLOSED" })],
+    ["title-only HITL", makePullRequest({ title: "[HITL] Update API behavior" })],
+  ])("does not dispatch after the PR becomes %s during reconciliation", async (_transition, updated) => {
+    const testCase = harness({ prAtView: (viewCount, pr) => viewCount >= 3 ? { ...pr, ...updated } : pr });
+    await reconcile(testCase.environment, testCase.dependencies);
+    expect(testCase.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && args[1] === "split")).toHaveLength(0);
   });
 
   test("stops on HITL PRs and HITL governing issues without notifying", async () => {

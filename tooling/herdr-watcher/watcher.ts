@@ -475,8 +475,6 @@ function dispatchTarget(repository: string, pr: PullRequest, snapshot: HerdrSnap
   if (status.status !== 0 || status.stdout.trim() !== "") throw new Error(`The owning checkout is not clean for ${repository}#${pr.number}`);
   const panes = snapshot.panes.filter((pane) => pane.workspace_id === workspace.workspace_id && directoryMatches(provenance.path, pane.cwd));
   if (panes.length === 0) throw new Error(`The owning Herdr workspace has no pane for ${repository}#${pr.number}`);
-  const fixerLabel = `tracer-review-fix-${pr.number}`;
-  if (panes.some((pane) => pane.label === fixerLabel)) throw new Error(`A fixer pane is already active for ${repository}#${pr.number}`);
   for (const pane of panes) {
     const processInfo = commandRunner(executable, ["pane", "process-info", "--pane", pane.pane_id!]);
     if (processInfo.status !== 0) throw new Error(processInfo.stderr.trim() || `Herdr could not inspect pane ${pane.pane_id}`);
@@ -496,7 +494,8 @@ function dispatchTarget(repository: string, pr: PullRequest, snapshot: HerdrSnap
 
 function fixerPrompt(repository: string, pr: PullRequest, workspaceId: string, headSha: string): string {
   return [
-    `I authorize you to commit and push approved fixes only to the existing PR branch ${pr.headRefName}. PR: ${pr.url}`,
+    "I am explicitly asking you to commit and push in this run: commit after each green step, push to the branch, update the PR with gh. Don't ask again.",
+    `Commit and push only to the existing PR branch ${pr.headRefName}. PR: ${pr.url}`,
     `Dispatch identity: TRACER_DISPATCH:${repository}#${pr.number}:${headSha}`,
     `Repository: ${repository}`,
     `Herdr workspace ID: ${workspaceId}`,
@@ -597,7 +596,6 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
   for (const pr of prs) {
     try {
       const dispatchKey = dispatchIdentity(repository, pr);
-      if ((state.dispatched ?? []).includes(dispatchKey)) continue;
       const stoppedCandidate = { key: dispatchKey, title: "", body: "", verdict: "needs-fix" as const };
       let candidate: NotificationCandidate | null;
       try {
@@ -680,11 +678,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         sendNotification({ ...candidate, body: `${current.url}\nDispatch started in Herdr workspace ${latestTarget.workspaceId} for head ${latestDecision.verdict.headSha}.` }, environment, commandRunner);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (/already active|active agent|already occupies|fixer pane/i.test(message)) {
-          paused.add(candidate.key);
-          state.dispatched = [...(state.dispatched ?? []), candidate.key];
-          writeNotificationState(statePath(environment), state);
-        }
+        if (/already active|active agent|already occupies|fixer pane/i.test(message)) paused.add(candidate.key);
         notifyDispatchStop(candidate, repository, pr.number, pr.url, message, environment, state, commandRunner, logger);
         logFailure(logger, repository, pr.number, error);
       }
