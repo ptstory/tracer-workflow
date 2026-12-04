@@ -572,6 +572,26 @@ describe("reconcile", () => {
     expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "notification")).toBe(true);
   });
 
+  test("retries failed blocked notification delivery and sends only one successful notice", async () => {
+    const blocked = harness({ pr: makePullRequest({ labels: [{ name: "gate:blocked" }] }), comments: [makeComment("blocked")] });
+    let failedDeliveries = 0;
+    const commandRunner: CommandRunner = (executable, args) => {
+      if (executable === "herdr-test" && args[0] === "notification") {
+        failedDeliveries += 1;
+        return result("", 1, "Herdr notification temporarily unavailable");
+      }
+      return blocked.runner(executable, args);
+    };
+    await reconcile(blocked.environment, { ...blocked.dependencies, commandRunner });
+    await reconcile(blocked.environment, blocked.dependencies);
+    await reconcile(blocked.environment, blocked.dependencies);
+    expect(failedDeliveries).toBe(1);
+    const notices = blocked.calls.filter(({ executable, args }) => executable === "herdr-test" && args[0] === "notification");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].args).toContain(`${PULL_REQUEST_URL}\nNext action: gh pr checks 98`);
+    expect(blocked.calls.some(({ executable, args }) => executable === "herdr-test" && args[0] === "pane" && ["split", "run"].includes(args[1]))).toBe(false);
+  });
+
   test("does not duplicate the same head and verdict after a transient verdict change and return", async () => {
     const testCase = harness();
     await reconcile(testCase.environment, testCase.dependencies);

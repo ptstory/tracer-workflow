@@ -676,6 +676,20 @@ function logFailure(logger: Logger, repository: string, number: number, error: u
   logger(`Stopped on ${repository} PR #${number}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+function notifyOnce(candidate: NotificationCandidate, environment: NodeJS.ProcessEnv, state: NotificationState, commandRunner: CommandRunner): void {
+  if (state.notified.includes(candidate.key)) return;
+  if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
+  state.notified.push(candidate.key);
+  writeNotificationState(statePath(environment), state);
+  try {
+    sendNotification(candidate, environment, commandRunner);
+  } catch (error) {
+    state.notified = state.notified.filter((key) => key !== candidate.key);
+    writeNotificationState(statePath(environment), state);
+    throw error;
+  }
+}
+
 function reconcileRepository(repository: string, config: WatcherConfig, environment: NodeJS.ProcessEnv, dependencies: DispatchDependencies, commandRunner: CommandRunner, logger: Logger): void {
   const { state, paused } = dependencies;
   let prs: PullRequest[];
@@ -704,11 +718,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
       if (!candidate) {
         if (pr.labels.some(({ name }) => name === "gate:blocked")) {
           const key = `${repository}#${pr.number}:${pr.headRefOid}:blocked`;
-          if (!state.notified.includes(key) && pluginIsEnabled(environment, commandRunner)) {
-            state.notified.push(key);
-            writeNotificationState(statePath(environment), state);
-            sendNotification({ key, title: `Review Gate is blocked: ${repository}#${pr.number}`, body: `${pr.url}\nNext action: gh pr checks ${pr.number}`, verdict: "needs-human" }, environment, commandRunner);
-          }
+          notifyOnce({ key, title: `Review Gate is blocked: ${repository}#${pr.number}`, body: `${pr.url}\nNext action: gh pr checks ${pr.number}`, verdict: "needs-human" }, environment, state, commandRunner);
         }
         if (hasNeedsFixVerdictLabel(pr) && !hasHitl(pr.labels) && pr.closingIssuesReferences.length === 1) {
           try {
@@ -723,17 +733,7 @@ function reconcileRepository(repository: string, config: WatcherConfig, environm
         continue;
       }
       if (candidate.verdict === "needs-human") {
-        if (state.notified.includes(candidate.key)) continue;
-        state.notified.push(candidate.key);
-        writeNotificationState(statePath(environment), state);
-        try {
-          if (!pluginIsEnabled(environment, commandRunner)) throw new Error("Herdr watcher plugin is disabled or unavailable");
-          sendNotification(candidate, environment, commandRunner);
-        } catch (error) {
-          state.notified = state.notified.filter((key) => key !== candidate.key);
-          writeNotificationState(statePath(environment), state);
-          throw error;
-        }
+        notifyOnce(candidate, environment, state, commandRunner);
         continue;
       }
       if ((state.dispatched ?? []).includes(candidate.key)) continue;
