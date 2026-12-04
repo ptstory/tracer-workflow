@@ -598,14 +598,20 @@ describe("watch lifecycle", () => {
   test("exits when Herdr shuts down instead of leaving a watcher behind", async () => {
     const testCase = harness();
     const loggerMessages: string[] = [];
+    let enabledChecks = 0;
+    const commandRunner: CommandRunner = (executable, args) => executable === "herdr-test" && args[0] === "api" && args[1] === "snapshot"
+      ? result("Herdr session is unavailable", 1)
+      : (testCase.dependencies.commandRunner as CommandRunner)(executable, args);
     await watch(testCase.environment, {
       ...testCase.dependencies,
-      pluginEnabled: () => false,
+      commandRunner,
+      pluginEnabled: () => ++enabledChecks <= 2,
       snapshot: async () => { throw new Error("Herdr session is unavailable"); },
       waitForEvent: async () => { throw new Error("event stream closed"); },
       logger: (message) => loggerMessages.push(message),
     });
-    expect(loggerMessages).toHaveLength(0);
+    expect(loggerMessages).toContain("Herdr watcher reconnecting after error: Herdr session is unavailable");
+    expect(loggerMessages).toContain("Herdr session is unavailable; restart Herdr, then verify the watcher plugin is enabled with `herdr plugin list`.");
   });
 
   test("does not poll or notify when launched outside Herdr", async () => {

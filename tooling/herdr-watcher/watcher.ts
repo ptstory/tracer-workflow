@@ -897,6 +897,7 @@ async function watch(environment: NodeJS.ProcessEnv, dependencies: WatcherDepend
       try {
         await readHerdrSnapshot(environment, commandRunner);
       } catch {
+        logger("Herdr session is unavailable; restart Herdr, then verify the watcher plugin is enabled with `herdr plugin list`.");
         return;
       }
       await pause(Math.min(interval, 10_000));
