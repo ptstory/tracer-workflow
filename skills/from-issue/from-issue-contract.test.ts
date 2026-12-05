@@ -126,6 +126,28 @@ describe("from-issue contract", () => {
     expect(steps).toContain("do not write code or make the first commit until the plan comment is posted");
   });
 
+  test("diagnoses defects and unexplained verification failures before fixes without bypassing the budget", () => {
+    const steps = normalize(readSection(read("SKILL.md"), "Steps")).toLowerCase();
+
+    expect(steps).toContain("if the issue itself reports a defect, regression, or failing test, load `diagnosing-bugs`");
+    expect(steps).toContain("include the named phase 1 command and its observed red output for the reported symptom in the plan comment");
+    expect(steps).toContain("if a local check fails and its output does not itself state the cause, load `diagnosing-bugs` and complete phase 1 before the next edit");
+    expect(steps).toContain("do not rerun a failing check without a code change in between");
+    expect(steps).toContain("loop or stress- run reproductions only for non-deterministic failures; this advice never overrides the verify-budget hook");
+    expect(steps).toContain("when the budget denies, stop per step 12");
+  });
+
+  test("records upstream diagnosis ownership, consumers, install path, and observed SHA-1", () => {
+    const inventory = read("../../docs/architecture/WORKFLOW-STAGE-INVENTORY.md");
+    const row = inventory.split("\n").filter((line) => line.includes("| Adopted upstream diagnosis: `diagnosing-bugs` |"));
+
+    expect(row).toHaveLength(1);
+    expect(row[0]).toContain("Upstream `mattpocock/skills` owns the skill semantics");
+    expect(row[0]).toContain("Tracer `from-issue` and the crush-config verify-budget hook");
+    expect(row[0]).toContain("`~/.agents/skills/diagnosing-bugs/SKILL.md`");
+    expect(row[0]).toContain("2662d9110da86d5325959fc6246781d0fa87fdca");
+  });
+
   test("regression case 1 asserts the execution transition into the documented Steps", () => {
     const regressionCase = regressionCases[0];
     const steps = regressionCase.skillMatches.find(({ heading }) => heading === "Steps");

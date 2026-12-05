@@ -92,6 +92,10 @@ artifact is the execution input.
    by the issue before editing. At the Plan checkpoint, determine whether the
    scope fits one PR, map every acceptance criterion to a concrete change, and
    identify any source research the implementation would require.
+   - If the issue itself reports a defect, regression, or failing test, load
+     `diagnosing-bugs` and complete Phase 1 before writing code. Include the
+     named Phase 1 command and its observed red output for the reported symptom
+     in the plan comment.
    - If the work needs more than one PR, any acceptance criterion cannot be
      mapped to a concrete change, or implementation requires reading source
      outside this repository not already covered by the issue's Context or
@@ -102,7 +106,12 @@ artifact is the execution input.
      each acceptance criterion to a concrete change. Do not write code or make
      the first commit until the plan comment is posted.
 7. Implement the smallest safe slice.
-8. Verify locally. Obtain test counts and test node IDs from machine-readable
+8. Verify locally. If a local check fails and its output does not itself state
+   the cause, load `diagnosing-bugs` and complete Phase 1 before the next edit.
+   Do not rerun a failing check without a code change in between. Loop or stress-
+   run reproductions only for non-deterministic failures; this advice never
+   overrides the verify-budget hook. When the budget denies, stop per step 12.
+   Obtain test counts and test node IDs from machine-readable
    runner output (for example Vitest JSON reporter output or Playwright `--list`),
    not by manually enumerating tests or inferring results. Include only runner-
    reported IDs exercising changed paths; never write coverage claims in prose.
