@@ -66,3 +66,45 @@ Candidates enter here before they enter the stack.
 - Verdict: take-the-idea
 - Reason: Tracer's binding constraint is subscription quota and review-loop termination, not harness memory or startup. Swarm parallelism multiplies token spend; OpenCode-era data showed delegation-heavy configs costing ~2x on like work. Shared-checkout optimistic concurrency conflicts with one-issue/one-branch/one-PR isolation and fresh-session discipline. Switching would require re-porting the rtk/dcg/jev-guard hook stack and crush-config. Reported safety concerns (risk-classifier issue, installers that write hooks into other assistants, telemetry default) were not verified.
 - Taken: Nothing installed. Idea noted for the herdr orchestration trial: per-worker read-set tracking with notify-on-edit between parallel workers.
+
+## Agency — 2026-11-30
+- Source: https://arxiv.org/abs/2611.12122 — “System Optimizations for Cost-Efficient Agent Harnesses,” describing the Agency platform.
+- Claims: Harness-side optimizations to existing agent harnesses reportedly reduce cost by up to 35% across real-world benchmarks without reducing accuracy.
+- Verdict: investigating
+- Reason: The paper is a confirmed source, but its cost/context optimizations have not been evaluated in Crush. No crush-config context-growth issue existed when this entry was written; no issue link is available yet.
+- Taken: Findings inform the crush-config context-growth issue when it exists; no implementation or compatibility claim is made.
+
+## Vally — 2026-11-30
+- Source: https://microsoft.github.io/vally/guides/writing-custom-executors/ and https://microsoft.github.io/vally/reference/cli/eval/; GitHub Copilot Evals identifies Vally as its eval engine at https://github.com/github/evals.
+- Claims: Vally supports custom executor plugins with an `Executor` interface and a repeatable `--executor-plugin` option; Copilot Evals lists `@microsoft/vally-cli` as a dependency.
+- Verdict: undecided
+- Reason: The documented executor-plugin interface is real, but whether it can drive Crush has not been tested or established.
+- Taken: Keep the open question: can Vally's executor-plugin interface drive Crush?
+
+## afurmanov/harness-profiler — 2026-11-30
+- Source: https://github.com/afurmanov/harness-profiler
+- Claims: Records Claude Code skill, agent, and tool calls with context relationships and token costs; the README documents Claude Code web and CLI support and says Codex is not supported yet.
+- Verdict: take-the-idea
+- Reason: The profiler is Claude Code oriented and Crush compatibility is unverified. Its per-call/token visibility overlaps the measurement purpose of spend-vs-ship#2.
+- Taken: Carry forward per-session tool/skill-call and context-cost visibility as an idea for spend-vs-ship; do not assume the profiler itself works with Crush.
+
+## Beyond Plain MCP — 2026-11-30
+- Source: https://arxiv.org/abs/2611.19123 — “Beyond Plain MCP: Do Decision Models and Code Mode Make Tool Use Cheaper and Faster?”
+- Claims: In evaluations across 12 servers and up to 1,958 distractor tools, code mode reportedly used 70–90% fewer tokens than plain MCP; adding a decision layer before code mode did not produce a confirmed improvement.
+- Verdict: defer
+- Reason: The reported gains are for large tool catalogs. Crush's MCP surface is near-empty since octocode was disabled, so the evaluated scaling problem is not currently present here.
+- Taken: Revisit only if Crush's enabled MCP catalog grows enough for catalog-scale overhead to matter.
+
+## OpenAI Performance Factory — 2026-11-30
+- Source: https://openai.com/index/how-openai-performance-factory-keeps-chatgpt-fast/ — published November 19, 2026.
+- Claims: OpenAI describes a separate Codex session that tries to disprove a proposed diagnosis, rechecks assumptions, and tests counterfactuals before proceeding to a fix.
+- Verdict: take-the-idea
+- Reason: Independent adversarial diagnosis could catch a plausible but incomplete root cause before implementation; the article's production-performance context is not itself evidence of effectiveness in Tracer.
+- Taken: Use a separate session to try to falsify a diagnosis before the fix as a candidate workflow practice; no implementation is implied.
+
+## Demystifying the Autoresearch Harness — 2026-11-30
+- Source: https://arxiv.org/abs/2611.28244 — “Demystifying the Autoresearch Harness: How Context and Skills Shape Self-Evolving Agents.”
+- Claims: The study reports benefits from context folding and finds selective deletion of persistently unused skills more effective on average than consolidating them or promoting them to standing rules.
+- Verdict: defer
+- Reason: Lesson retirement depends on evidence from deployed lessons; retro-learnings lessons v0 (#37) has only just started producing lessons and needs time to accumulate a useful record.
+- Taken: Revisit lesson-retirement rules after retro-learnings lessons v0 (#37) has accumulated enough lessons and usage evidence.
