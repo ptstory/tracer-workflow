@@ -39,6 +39,7 @@ artifact is the execution input.
 
 ## Contract
 
+- Invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its draft PR. Never ask for commit or push authorization and never use the question tool to confirm it. Force-push, pushing to any other branch, and merging still require explicit user instruction.
 - Resume the existing issue/worktree if it already exists.
 - Treat a validated issue brief, pasted implementation handoff, or pasted
   durable agent brief as valid execution input; do not require chat memory.

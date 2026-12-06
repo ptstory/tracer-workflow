@@ -20,3 +20,4 @@ changing a tool here must not change the workflow protocol in `WORKFLOW.md`.
 - Interactive sessions and local worktrees are workers, not workflow authority.
 - Until #184 lands, do not treat the review-gate poller as active automation.
 - Worktree layout is runtime-specific. Current Crush-created tracer-workflow worktrees are under `~/.herdr/worktrees/tracer-workflow/<name>`; the workflow must not depend on that layout.
+- The first-person commit/push line in entry templates is necessary because Crush's built-in prompt (`internal/agent/templates/coder.md.tpl`, critical rules 6 and 11) blocks commit and push unless the user turn explicitly asks. Other harnesses may also need git commit/push allowed in their permission or sandbox configuration; prompt text cannot override those settings.

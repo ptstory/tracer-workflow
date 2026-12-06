@@ -75,6 +75,7 @@ Run this from an ordinary shell inside Herdr, not from a Crush tool call. Use a 
 2. In that issue workspace's Crush pane, use the current prompt template verbatim:
 
    ```text
+   I am explicitly asking you to commit and push in this run: commit after each green step, push to the branch, update the PR with gh. Don't ask again. Don't ask me questions; take the conservative option and note it in the PR. Implement {repo}#{issue} with the from-issue skill and open the PR.
    from-issue <issue-url>
    ```
 
