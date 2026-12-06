@@ -105,14 +105,10 @@ describe("from-issue contract", () => {
   test("manual from-issue prompt authorizes git operations and matches the launch template", () => {
     const manualDoc = read("../../docs/operator/herdr.md");
     const launcherPrompt = read("../../tooling/launch-lanes/prompt.txt").split(/\r?\n/)[0];
-    const launcherAuthorization = launcherPrompt.replace(
-      " Implement {repo}#{issue} with the from-issue skill and open the PR.",
-      "",
-    );
     const manualTemplate = manualDoc.match(/## Run one issue lane manually[\s\S]*?```text\r?\n([\s\S]*?)\r?\n\s*```/)?.[1];
     const manualLines = manualTemplate?.split(/\r?\n/).map((line) => line.trim());
 
-    expect(manualLines?.[0]).toBe(launcherAuthorization);
+    expect(manualLines?.[0]).toBe(launcherPrompt);
     expect(manualLines?.[1]).toBe("from-issue <issue-url>");
   });
 
