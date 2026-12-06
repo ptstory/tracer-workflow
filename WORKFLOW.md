@@ -158,7 +158,7 @@ Resume entry points:
 | repo has many untriaged / stale issues | `triage-queue <repo>` |
 | selected issue/PR needs durable triage comment | `agent-brief <issue-or-pr-url>` |
 | issue is `ready-for-human` | human reviews the brief and makes the judgment/merge/scope decision |
-| issue exists, no PR | `from-issue <issue-url>` |
+| issue exists, no PR | `from-issue` with explicit commit/push authorization in the user prompt |
 | PR exists, no current valid verdict | `review-gate` against the PR |
 | PR exists, `needs-fix` verdict on current head | `from-pr-review` |
 | PR exists, `needs-human`, `blocked`, or `merge-candidate` verdict on current head | Explicit human stop or terminal merge-candidate state |

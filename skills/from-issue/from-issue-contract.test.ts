@@ -102,6 +102,40 @@ describe("from-issue contract", () => {
     expect(acceptsReadyIssueBody(completeHandoff)).toBe(false);
   });
 
+  test("manual from-issue prompt authorizes git operations and matches the launch template", () => {
+    const manualDoc = read("../../docs/operator/herdr.md");
+    const launcherPrompt = read("../../tooling/launch-lanes/prompt.txt").split(/\r?\n/)[0];
+    const launcherAuthorization = launcherPrompt.replace(
+      " Implement {repo}#{issue} with the from-issue skill and open the PR.",
+      "",
+    );
+    const manualTemplate = manualDoc.match(/## Run one issue lane manually[\s\S]*?```text\r?\n([\s\S]*?)\r?\n\s*```/)?.[1];
+    const manualLines = manualTemplate?.split(/\r?\n/).map((line) => line.trim());
+
+    expect(manualLines?.[0]).toBe(launcherAuthorization);
+    expect(manualLines?.[1]).toBe("from-issue <issue-url>");
+  });
+
+  test("from-issue invocation authorizes only its own branch and draft PR", () => {
+    const contract = normalize(readSection(read("SKILL.md"), "Contract")).toLowerCase();
+
+    expect(contract).toContain("invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its draft pr");
+    expect(contract).toContain("never ask for commit or push authorization");
+    expect(contract).toContain("force-push, pushing to any other branch, and merging still require explicit user instruction");
+  });
+
+  test("runtime documents the Crush prompt exception without embedding it in workflow or skill", () => {
+    const runtime = read("../../RUNTIME.md");
+    const workflow = read("../../WORKFLOW.md");
+    const skillDoc = read("SKILL.md");
+
+    expect(runtime).toContain("internal/agent/templates/coder.md.tpl");
+    expect(runtime).toContain("critical rules 6 and 11");
+    expect(runtime).toContain("permission or sandbox configuration");
+    expect(workflow).not.toContain("coder.md.tpl");
+    expect(skillDoc).not.toContain("coder.md.tpl");
+  });
+
   test("covers all fifteen issue #20, #230, and #234 regression cases", () => {
     expect(regressionCases).toHaveLength(15);
   });
