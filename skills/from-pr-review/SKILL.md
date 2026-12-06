@@ -186,8 +186,8 @@ against actual check-run state, and hand back.
     current-head `needs-fix` verdict is `PR body`, and this pass actually
     changed the PR body without changing the head SHA, compare the body before
     and after the edit and invoke the same helper with
-    `--after-pr-body-fix <PR_URL>`. This explicit exception opens a fresh
-    `@review-gate` despite the old same-head verdict. Do not use the exception
+    `--after-pr-body-fix <PR_URL>`. The helper prints a manual Review Gate URL
+    without opening a browser or submitting a prompt. Do not use the exception
     unless the before/after PR body is different, and do not use it for code
     findings, `needs-human`, or `merge-candidate`. This is a reviewer handoff,
     **not** another `from-pr-review` pass; state the next action accordingly.

@@ -1,6 +1,6 @@
 # Review Gate Auto-send
 
-This package launches ChatGPT with a prefilled Review Gate prompt after `from-issue` or `from-pr-review` finishes, unless the PR already has a trusted verdict for its current head.
+This package prepares a visible manual Review Gate request after `from-issue` or `from-pr-review` finishes, unless the PR already has a trusted verdict for its current head. It does not open a browser or submit a prompt because macOS cannot guarantee that `open -g` preserves foreground focus.
 
 ## Install the userscript
 

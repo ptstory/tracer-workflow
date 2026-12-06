@@ -139,8 +139,10 @@ artifact is the execution input.
     ```
 
     It prints the PR URL as a fallback. A trusted verdict for the current head
-    suppresses launch and prints its verdict and next action; otherwise it opens
-    the opt-in ChatGPT Review Gate URL. Stop after this launch-guard step;
+    suppresses the request and prints its verdict and next action; otherwise it
+    prints a manual Review Gate URL and explicitly confirms that no browser was
+    opened or prompt submitted. Do not automatically open the URL because the
+    platform cannot guarantee focus preservation. Stop after this request step;
     review, check-run, and merge remain downstream.
 12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract.
 
