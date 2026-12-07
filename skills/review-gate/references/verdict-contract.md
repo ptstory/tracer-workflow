@@ -60,12 +60,16 @@ from an allowlisted reviewer for the live head suppresses any second verdict or
 GitHub comment for that head. Reply to the requester with the existing verdict's
 state, SHA, and permalink instead. If the permalink is unavailable, identify the
 verdict by state and SHA and still do not publish. Re-review requests, including
-repeated `@review-gate` triggers, do not override this guard. The only exception
-is a verified PR-body-only correction: the PR body must have actually changed
-since a trusted current-head `needs-fix` verdict whose sole blocking target is
-`PR body`. If the head changes during the final re-fetch, publish nothing and
-restart against the new head. These safeguards do not change the append-only
-rule for a newly valid verdict on a new head.
+repeated `@review-gate` triggers, do not override this guard. The same-head
+exceptions are a verified PR-body-only correction, which requires an actual PR
+body change since a trusted current-head `needs-fix` verdict whose sole blocking
+target is `PR body`, and an explicit operator rebaseline request, which requires
+a durable PR record naming the exact reason, current head, and overridden trusted
+verdict. The operator override emits round 0 with `rebaseline: yes` and, on or
+after 2026-12-04, the exact `rebaseline-reason:` field. If the head changes
+during the final re-fetch, publish nothing and restart against the new head.
+These safeguards do not change the append-only rule for a newly valid verdict
+on a new head.
 
 ## Next action by verdict state
 
@@ -156,9 +160,12 @@ Derive `review-round` as follows:
   increment the round.
 - A rebaseline caused by a late-created or materially amended binding issue
   resets the round counter; the next conforming verdict emits `review-round: 0`
-  and `rebaseline: yes`. On or after 2026-12-04 it also includes the exact
-  operator-provided reason in `rebaseline-reason:`; the reason is evidence of
-  authorization, not a substitute for the binding issue's rebaseline criteria.
+  and `rebaseline: yes`. An explicit operator rebaseline override also emits
+  round 0 with `rebaseline: yes` only when its durable PR record names the
+  current head, the overridden trusted verdict, and the exact reason. On or
+  after 2026-12-04 it also includes that operator-provided reason in
+  `rebaseline-reason:`. The override record is authorization evidence, not a
+  substitute for applying the binding issue's current scope.
 - If the count cannot be determined, the reviewer emits `blocked` rather than
   guessing a round number.
 

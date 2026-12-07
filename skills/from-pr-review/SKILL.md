@@ -198,10 +198,11 @@ against actual check-run state, and hand back.
     visible URL without opening or submitting. In manual mode, open the URL in a
     fresh Review Gate session and submit `@review-gate <PR_URL>` yourself. If an
     operator must review despite a trusted current-head verdict, pass
-    `--rebaseline "<reason>"`; it records the reason and requires that exact
-    `rebaseline-reason:` in the resulting verdict. The helper reports the PR
-    URL or current verdict and next action. Never instruct a merge from this
-    skill.
+    `--rebaseline "<reason>"`; it records the reason and current trusted verdict
+    in a durable PR comment. The fresh reviewer must verify that record, review
+    the binding scope, emit round 0 with `rebaseline: yes`, and include that exact
+    `rebaseline-reason:` in the resulting verdict. The helper reports the PR URL
+    or current verdict and next action. Never instruct a merge from this skill.
 
 ## Do not
 

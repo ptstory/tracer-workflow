@@ -101,13 +101,16 @@ Rules:
   `next-action` lines are mandatory. Emit them exactly in that parser shape.
 - Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. It is empty only when there are no `fix-now` findings.
 - Conditional fields are emitted only when applicable:
-  - Emit `rebaseline: yes` only on the fresh round-0 verdict after a
-    late-created or materially amended binding issue. Omit it otherwise.
+  - Emit `rebaseline: yes` only on a fresh round-0 review after a late-created or
+    materially amended binding issue, or when an explicit operator rebaseline
+    request includes its durable PR record and reason. Omit it otherwise.
   - For verdicts on or after 2026-12-04 with `rebaseline: yes`, emit the exact
     non-empty, single-line `rebaseline-reason:` supplied in the operator's
-    request (at most 500 characters). Do not invent or rewrite the reason; if it
-    is absent, malformed, or overlong, emit no verdict and report the missing
-    operator input. Omit `rebaseline-reason:` otherwise.
+    request (at most 500 characters). For an operator override, verify that its
+    PR record names the current head, the overridden trusted verdict, and the
+    same exact reason. Do not invent or rewrite the reason; if the record or
+    reason is absent, malformed, or inconsistent, emit no verdict and report the
+    missing evidence. Omit `rebaseline-reason:` otherwise.
 - Emit `next-action:` on every verdict using exactly one of these state templates,
   substituting the resolved PR number, URL, reviewed SHA, or specific blocker:
   - `needs-fix`: `next-action: from-pr-review <PR_URL>` (start a new fixer
@@ -142,11 +145,15 @@ Rules:
   not post another verdict or any GitHub comment. Reply to the requester with the
   existing verdict state, SHA, and its comment permalink. This applies even when
   the review was independently repeated or requested again on an unchanged head.
-  The only same-head exception is an explicitly verified PR-body-only correction:
-  require evidence that the PR body actually changed since a trusted current-head
-  `needs-fix` verdict whose sole blocking target is `PR body`; otherwise suppress
-  the duplicate. If the existing verdict permalink cannot be obtained, name its
-  state and SHA in the reply and still do not publish.
+  The only same-head exceptions are (1) an explicitly verified PR-body-only
+  correction, which requires evidence that the PR body actually changed since a
+  trusted current-head `needs-fix` verdict whose sole blocking target is
+  `PR body`, or (2) an explicit operator rebaseline request, which requires a
+  durable PR record tying the exact reason to the current head and overridden
+  trusted verdict. For the latter, emit round 0 with `rebaseline: yes` and the
+  exact `rebaseline-reason:` field; otherwise suppress the duplicate. If the
+  existing verdict permalink cannot be obtained, name its state and SHA in the
+  reply and still do not publish.
 - If you can't post the comment (connector read-only), output the block and stop —
   do not claim it posted.
 - Apply the contract rules at emission time without extending or reinterpreting
