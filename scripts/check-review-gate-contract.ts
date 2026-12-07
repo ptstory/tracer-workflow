@@ -40,8 +40,8 @@ function extractMandatoryFieldsFromPrompt(text: string): string[] {
 }
 
 function extractConditionalFieldsFromPrompt(text: string): string[] {
-  if (/rebaseline/.test(text) && /omit otherwise/.test(text)) return ["rebaseline"];
-  return [];
+  if (!/rebaseline/.test(text) || !/omit it otherwise/i.test(text) || !/rebaseline-reason:/.test(text)) return [];
+  return ["rebaseline", "rebaseline-reason"];
 }
 
 function normalizeWhitespace(text: string): string {
@@ -198,6 +198,14 @@ function validateVerdictBlock(block: string, index: number, requiredFields: stri
   const rebaselineLine = lines[cursor]?.match(/^rebaseline:\s*(.*)$/);
   if (rebaselineLine) {
     parsed.rebaseline = rebaselineLine[1].trim();
+    cursor += 1;
+  }
+  if (lines[cursor]?.startsWith("rebaseline-reason:")) {
+    const reasonLine = lines[cursor].match(/^rebaseline-reason:\s*(.*)$/);
+    const reason = reasonLine?.[1].trim();
+    if (!rebaselineLine || !reason || reason.length > 500) {
+      issues.push({ file, field: "rebaseline-reason", message: "requires rebaseline: yes and a non-empty reason of at most 500 characters" });
+    }
     cursor += 1;
   }
 

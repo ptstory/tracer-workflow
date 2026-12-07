@@ -84,10 +84,10 @@ Run this from an ordinary shell inside Herdr, not from a Crush tool call. Use a 
 4. After the implementation push and PR evidence refresh, `from-issue` runs the Review Gate Auto-send launch guard. It opens a fresh Review Gate session only when the PR has no trusted verdict for its current head; otherwise the helper prints the current verdict and next action. Do not also run this manual fallback after the normal guarded launch.
 
    ```sh
-   open -g "https://chatgpt.com/?autosend=1&q=@review-gate <PR URL>"
+   TRACER_REVIEW_LAUNCH=manual <normal-from-issue-or-from-pr-review-invocation>
    ```
 
-   Replace `<PR URL>` with the full pull request URL. Use this `open -g` command only when launching manually because the normal guard was not run; `open -g` itself does not check for a current-head verdict. If no userscript is installed, the prompt remains available for manual submission.
+   The normal helper defaults to automatic `open -g` with a trusted current-head verdict guard. Set `TRACER_REVIEW_LAUNCH=manual` to print a visible URL without opening a browser or submitting; open it in a fresh Review Gate conversation and submit `@review-gate <PR URL>` yourself. Do not bypass the helper with a direct `open -g` URL, which does not check current-head verdicts or include request deduplication. Focus-safety evidence for the automatic mode remains pending in issue #319.
 
 ## Read the `gate:*` verdict labels
 

@@ -7,6 +7,7 @@ type GateComment = {
   reviewedFiles: number;
   commentedAt: string;
   nextAction?: string;
+  rebaselineReason?: string;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -22,7 +23,7 @@ function reviewerLogins(allowedLogins: readonly string[] = (process.env.TRACER_R
   return logins;
 }
 
-function trustedComments(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment = (login: string) => console.warn(`Ignoring review-gate comment from non-allowlisted author ${login}`)): Comment[] {
+function trustedComments<Source extends Comment>(comments: Source[], options: ParseGateOptions = {}, onUntrustedComment = (login: string) => console.warn(`Ignoring review-gate comment from non-allowlisted author ${login}`)): Source[] {
   const logins = reviewerLogins(options.trustedReviewerLogins);
   return comments.filter((comment) => {
     if (!comment.body.startsWith("## review-gate:")) return false;
@@ -101,6 +102,10 @@ function parseGateBody(body: string, commentedAt?: string, options: ParseGateOpt
   const rebaselineMatches = [...body.matchAll(/^rebaseline:[ \t]*(.*?)\s*$/gm)];
   if (rebaselineMatches.length > 1 || (rebaselineMatches.length === 1 &&
     (rebaselineMatches[0][1] !== "yes" || reviewRound !== 0))) return null;
+  const rebaselineReasonMatches = [...body.matchAll(/^rebaseline-reason:[ \t]*(.*?)\s*$/gm)];
+  if (rebaselineReasonMatches.length > 1) return null;
+  const rebaselineReason = rebaselineReasonMatches[0]?.[1].trim();
+  if (rebaselineReason !== undefined && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500)) return null;
 
   const nextActionMatches = [...body.matchAll(/^next-action:[ \t]*(.*?)\s*$/gm)];
   if (nextActionMatches.length > 1) return null;
@@ -111,15 +116,18 @@ function parseGateBody(body: string, commentedAt?: string, options: ParseGateOpt
   }
 
   const nextAction = nextActionMatches[0]?.[1].trim();
-  return { verdict, headSha: headShaMatch[1], reviewRound, reviewedFiles, ...(nextAction === undefined ? {} : { nextAction }) };
+  return { verdict, headSha: headShaMatch[1], reviewRound, reviewedFiles, ...(nextAction === undefined ? {} : { nextAction }), ...(rebaselineReason === undefined ? {} : { rebaselineReason }) };
 }
 
-function parseGateReviewMetadata(body: string): { blockingTargets: string[] | null; blockingFindings: ReviewFinding[]; blockingFindingsComplete: boolean; rebaseline: boolean } | null {
+function parseGateReviewMetadata(body: string): { blockingTargets: string[] | null; blockingFindings: ReviewFinding[]; blockingFindingsComplete: boolean; rebaseline: boolean; rebaselineReason?: string } | null {
   const blockingSetMatches = [...body.matchAll(/^blocking-set:[ \t]*(.*?)\s*$/gm)];
   const rebaselineMatches = [...body.matchAll(/^rebaseline:[ \t]*(.*?)\s*$/gm)];
+  const rebaselineReasonMatches = [...body.matchAll(/^rebaseline-reason:[ \t]*(.*?)\s*$/gm)];
   const reviewRound = body.match(/^review-round:[ \t]*(\d+)\s*$/m)?.[1];
-  if (blockingSetMatches.length > 1 || rebaselineMatches.length > 1 ||
-    (rebaselineMatches.length === 1 && (rebaselineMatches[0][1] !== "yes" || reviewRound !== "0"))) return null;
+  const rebaselineReason = rebaselineReasonMatches[0]?.[1].trim();
+  if (blockingSetMatches.length > 1 || rebaselineMatches.length > 1 || rebaselineReasonMatches.length > 1 ||
+    (rebaselineMatches.length === 1 && (rebaselineMatches[0][1] !== "yes" || reviewRound !== "0")) ||
+    (rebaselineReasonMatches.length === 1 && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500))) return null;
   const blockingSet = blockingSetMatches[0]?.[1].trim();
   const blockingTargets = blockingSet === undefined ? null : blockingSet === "" ? [] : blockingSet.split(",").map((target) => target.trim());
   const parsedFindings = parseBlockingFindings(body, blockingTargets);
@@ -128,6 +136,7 @@ function parseGateReviewMetadata(body: string): { blockingTargets: string[] | nu
     blockingFindings: parsedFindings.findings,
     blockingFindingsComplete: parsedFindings.complete,
     rebaseline: rebaselineMatches.length === 1,
+    ...(rebaselineReason === undefined ? {} : { rebaselineReason }),
   };
 }
 
@@ -159,20 +168,23 @@ function parseBlockingFindings(body: string, blockingTargets: string[] | null): 
   return { findings, complete };
 }
 
-function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment?: (login: string) => void): ParseGateCommentResult {
-  const trusted = trustedComments(comments, options, onUntrustedComment);
-  let latestConforming: GateComment | null = null;
-
-  for (const comment of trusted) {
-    const parsed = parseGateBody(comment.body, comment.createdAt, options);
+function selectConformingVerdict<Source extends Comment>(trusted: Source[], options: ParseGateOptions): { verdict: GateComment; source: Source } | null {
+  let latest: { verdict: GateComment; source: Source } | null = null;
+  for (const source of trusted) {
+    const parsed = parseGateBody(source.body, source.createdAt, options);
     if (!parsed) continue;
 
-    if (!latestConforming || comment.createdAt >= latestConforming.commentedAt) {
-      latestConforming = { ...parsed, commentedAt: comment.createdAt };
+    if (!latest || source.createdAt >= latest.verdict.commentedAt) {
+      latest = { verdict: { ...parsed, commentedAt: source.createdAt }, source };
     }
   }
+  return latest;
+}
 
-  if (latestConforming) return { kind: "parsed", verdict: latestConforming };
+function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment?: (login: string) => void): ParseGateCommentResult {
+  const trusted = trustedComments(comments, options, onUntrustedComment);
+  const latestConforming = selectConformingVerdict(trusted, options);
+  if (latestConforming) return { kind: "parsed", verdict: latestConforming.verdict };
 
   let latestMarked: Comment | null = null;
   for (const comment of trusted) {
@@ -182,21 +194,13 @@ function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, o
   return { kind: "invalid", comment: latestMarked };
 }
 
+function latestConformingGateVerdict<Source extends Comment>(comments: Source[], options: ParseGateOptions = {}) {
+  return selectConformingVerdict(trustedComments(comments, options), options);
+}
+
 function latestConformingGateComment(comments: Comment[], options: ParseGateOptions = {}): GateComment | null {
-  let latest: GateComment | null = null;
-
-  for (const comment of trustedComments(comments, options)) {
-
-    const parsed = parseGateBody(comment.body, comment.createdAt, options);
-    if (!parsed) continue;
-
-    if (!latest || comment.createdAt >= latest.commentedAt) {
-      latest = { ...parsed, commentedAt: comment.createdAt };
-    }
-  }
-
-  return latest;
+  return latestConformingGateVerdict(comments, options)?.verdict ?? null;
 }
 
 export type { Verdict, GateComment, Comment, ParseGateOptions };
-export { latestConformingGateComment, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins };
+export { latestConformingGateComment, latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins };

@@ -183,19 +183,26 @@ against actual check-run state, and hand back.
     ```
 
     **PR-body-only return:** If the sole blocking target in the trusted
-    current-head `needs-fix` verdict is `PR body`, and this pass actually
-    changed the PR body without changing the head SHA, compare the body before
-    and after the edit and invoke the same helper with
-    `--after-pr-body-fix <PR_URL>`. This explicit exception opens a fresh
-    `@review-gate` despite the old same-head verdict. Do not use the exception
-    unless the before/after PR body is different, and do not use it for code
-    findings, `needs-human`, or `merge-candidate`. This is a reviewer handoff,
-    **not** another `from-pr-review` pass; state the next action accordingly.
+    current-head `needs-fix` verdict is `PR body`, save the exact PR body before
+    editing it, then edit the body and invoke the helper with
+    `--after-pr-body-fix --before-body-file <PATH> <PR_URL>`. It verifies the
+    saved snapshot differs from GitHub's live PR body and posts an idempotent
+    durable record with escaped before/after text, hashes, the prior verdict
+    permalink, and reviewed head. The fresh Review Gate request links that
+    record. Do not use the exception for code findings, mixed blockers,
+    `needs-human`, or `merge-candidate`. This is a reviewer handoff, **not**
+    another `from-pr-review` pass; state the next action accordingly.
 
-    Name the resulting PR URL fallback or the verdict and next action printed
-    by the guard. Normally a current-head verdict suppresses launch; otherwise
-    the helper opens the opt-in ChatGPT Review Gate URL. Never instruct a merge
-    from this skill.
+    The helper defaults to `TRACER_REVIEW_LAUNCH=auto`, preserving background
+    `open -g` and opt-in autosend. Set `TRACER_REVIEW_LAUNCH=manual` to print a
+    visible URL without opening or submitting. In manual mode, open the URL in a
+    fresh Review Gate session and submit `@review-gate <PR_URL>` yourself. If an
+    operator must review despite a trusted current-head verdict, pass
+    `--rebaseline "<reason>"`; it records the reason and current trusted verdict
+    in a durable PR comment. The fresh reviewer must verify that record, review
+    the binding scope, emit round 0 with `rebaseline: yes`, and include that exact
+    `rebaseline-reason:` in the resulting verdict. The helper reports the PR URL
+    or current verdict and next action. Never instruct a merge from this skill.
 
 ## Do not
 
