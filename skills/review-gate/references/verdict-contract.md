@@ -37,7 +37,12 @@ Required fields immediately below the marker:
 Conditional marker immediately below the required fields:
 
 - `rebaseline:` — literal `yes` only on the fresh round-0 verdict after a
-  late-created or materially amended binding issue; omitted otherwise
+  late-created or materially amended binding issue; omitted otherwise; include
+  the next conditional field with it for verdicts emitted on or after
+  2026-12-04
+- `rebaseline-reason:` — required with `rebaseline: yes` on verdicts emitted on
+  or after 2026-12-04; exact non-empty single-line operator reason, at most 500
+  characters; omitted otherwise
 
 A newly emitted comment missing any required field is not a verdict and readers
 ignore it. Historical comments are judged by the schema in effect when they
@@ -144,12 +149,16 @@ Derive `review-round` as follows:
   circuit breaker; the schema change alone is not a rebaseline.
 - The first review of a PR therefore emits `review-round: 0`.
 - Comments missing the marker or a field required at the time of emission are
-  not verdicts and do not increment the round.
+  not verdicts and do not increment the round. A rebaseline verdict emitted on
+  or after 2026-12-04 also requires its operator-provided
+  `rebaseline-reason:` field.
 - Review responses, disposition comments, and any other PR comment do not
   increment the round.
 - A rebaseline caused by a late-created or materially amended binding issue
   resets the round counter; the next conforming verdict emits `review-round: 0`
-  and `rebaseline: yes`.
+  and `rebaseline: yes`. On or after 2026-12-04 it also includes the exact
+  operator-provided reason in `rebaseline-reason:`; the reason is evidence of
+  authorization, not a substitute for the binding issue's rebaseline criteria.
 - If the count cannot be determined, the reviewer emits `blocked` rather than
   guessing a round number.
 

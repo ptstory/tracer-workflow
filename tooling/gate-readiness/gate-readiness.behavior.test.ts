@@ -839,6 +839,8 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(normalizedContract).toContain("live head suppresses any second verdict or GitHub comment");
     expect(normalizedContract).toContain("state, SHA, and permalink");
     expect(normalizedContract).toContain("whose sole blocking target is `PR body`");
+    expect(normalizedPrompt).toContain("rebaseline-reason:");
+    expect(normalizedContract).toContain("exact non-empty single-line operator reason, at most 500 characters");
     expect(requests).toEqual([
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/check-runs?per_page=100`,
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/statuses?per_page=100`,

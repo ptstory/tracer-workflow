@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { latestConformingGateComment, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
+import { latestConformingGateComment, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
 
 const PR_URL_PATTERN = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/;
 
@@ -76,11 +76,11 @@ function bodyDifference(beforeBody: string, afterBody: string): string {
   return escapeHtml(record);
 }
 
-function lastUnparseableMarker(comments: ReviewComment[], headSha: string): string {
+function lastUnparseableMarker(comments: ReviewComment[], headSha: string, pullRequestNumber: number): string {
   const trusted = reviewerLogins();
   return comments.filter((comment) => !!comment.author?.login && trusted.has(comment.author.login.toLowerCase()) &&
     comment.body.startsWith("## review-gate:") && comment.body.split(/\r?\n/).includes(`head-sha: ${headSha}`) &&
-    !parseGateReviewMetadata(comment.body))
+    !parseGateBody(comment.body, comment.createdAt, { pullRequestNumber }))
     .map((comment) => `${comment.createdAt}:${createHash("sha256").update(comment.body).digest("hex")}`)
     .at(-1) ?? "none";
 }
@@ -149,7 +149,7 @@ function main(argv: string[] = process.argv.slice(2)): void {
       positional.push(argv[index]);
     }
   }
-  if (positional.length !== 1 || afterPrBodyFix !== (beforeBodyFile !== null)) {
+  if (positional.length !== 1 || afterPrBodyFix !== (beforeBodyFile !== null) || (afterPrBodyFix && rebaselineReason !== null)) {
     process.stderr.write("usage: bun tooling/review-gate-autosend/review-gate-autosend.ts [--after-pr-body-fix --before-body-file <PATH>] [--rebaseline <reason>] <PR_URL>\n");
     process.exitCode = 2;
     return;
@@ -172,7 +172,7 @@ function main(argv: string[] = process.argv.slice(2)): void {
     if (launchMode !== "auto" && launchMode !== "manual") {
       throw new Error("TRACER_REVIEW_LAUNCH must be auto or manual");
     }
-    const trustedReviewers = reviewerLogins();
+    reviewerLogins();
     const pullRequest = readPullRequest(target.owner, target.repository, target.number);
     const gate = latestConformingGateComment(pullRequest.comments, { pullRequestNumber: target.number });
     const currentGate = gate?.headSha === pullRequest.headRefOid.toLowerCase() ? gate : null;
@@ -180,7 +180,7 @@ function main(argv: string[] = process.argv.slice(2)): void {
     if (afterPrBodyFix) {
       const previousVerdict = commentForGate(pullRequest.comments, gate);
       const targets = previousVerdict ? parseGateReviewMetadata(previousVerdict.body)?.blockingTargets : null;
-      if (!currentGate || gate?.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
+      if (!currentGate || gate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
         throw new Error("--after-pr-body-fix requires a trusted current-head needs-fix verdict whose sole blocker is PR body");
       }
       if (!previousVerdict?.url) throw new Error("The prior trusted verdict has no permalink");
@@ -205,11 +205,10 @@ function main(argv: string[] = process.argv.slice(2)): void {
       return;
     }
 
-    const requestId = rebaselineReason !== null
-      ? createHash("sha256").update(`${pullRequest.headRefOid}:${rebaselineReason}:${evidenceUrl}`).digest("hex")
-      : createHash("sha256").update(`${target.owner.toLowerCase()}/${target.repository.toLowerCase()}#${target.number}:${pullRequest.headRefOid.toLowerCase()}:${lastUnparseableMarker(pullRequest.comments, pullRequest.headRefOid)}`).digest("hex");
+    const requestId = createHash("sha256").update(`${target.owner.toLowerCase()}/${target.repository.toLowerCase()}#${target.number}:${pullRequest.headRefOid.toLowerCase()}:${lastUnparseableMarker(pullRequest.comments, pullRequest.headRefOid, target.number)}:${evidenceUrl ?? ""}:${rebaselineReason ?? ""}`).digest("hex");
     const prompt = `@review-gate ${pullRequestUrl}${rebaselineReason === null ? "" : `\n\nOperator rebaseline reason: ${rebaselineReason}\nRecord this exact reason in the verdict as \`rebaseline-reason: ${rebaselineReason}\`.`}${evidenceUrl === null ? "" : `\n\nVerified correction record: ${evidenceUrl}`}`;
     const query = new URLSearchParams({ q: prompt });
+    const manualUrl = `https://chatgpt.com/?${query.toString()}`;
     if (launchMode === "auto") {
       query.set("autosend", "1");
       query.set("head", pullRequest.headRefOid.toLowerCase());
@@ -218,7 +217,8 @@ function main(argv: string[] = process.argv.slice(2)): void {
       process.stdout.write("Review Gate opened in the background; submission is limited to once per PR head and request.\n");
     } else {
       process.stdout.write("Review Gate pending; manual mode did not open a browser or submit a prompt.\n");
-      process.stdout.write(`Open manually when ready: https://chatgpt.com/?${query.toString()}\n`);
+      process.stdout.write(`Open manually when ready: ${manualUrl}\n`);
+      process.stdout.write("Open the URL in a fresh Review Gate conversation and submit the prompt.\n");
     }
   } catch (error) {
     process.stderr.write(`Unable to request the current Review Gate review: ${error instanceof Error ? error.message : String(error)}\n`);

@@ -79,6 +79,7 @@ reviewed-files: <n>
 blocking-set: <comma-separated targets; repo-relative paths for code/docs, literal PR body for PR metadata; every fix-now finding for blocked or needs-fix, otherwise empty>
 next-action: <one command or invocation matching the verdict state>
 rebaseline: <yes on the fresh round-0 rebaseline; omit otherwise>
+rebaseline-reason: <required with rebaseline: yes for verdicts on/after 2026-12-04; exact operator-provided reason, at most 500 characters>
 
 ### Standards
 - [<severity>] [<disposition>] <file/area> — <finding>
@@ -99,8 +100,14 @@ Rules:
 - The `head-sha`, `review-round`, `reviewed-files`, `blocking-set`, and
   `next-action` lines are mandatory. Emit them exactly in that parser shape.
 - Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. It is empty only when there are no `fix-now` findings.
-- Emit `rebaseline: yes` only on the fresh round-0 verdict after a late-created
-  or materially amended binding issue. Omit it otherwise.
+- Conditional fields are emitted only when applicable:
+  - Emit `rebaseline: yes` only on the fresh round-0 verdict after a
+    late-created or materially amended binding issue. Omit it otherwise.
+  - For verdicts on or after 2026-12-04 with `rebaseline: yes`, emit the exact
+    non-empty, single-line `rebaseline-reason:` supplied in the operator's
+    request (at most 500 characters). Do not invent or rewrite the reason; if it
+    is absent, malformed, or overlong, emit no verdict and report the missing
+    operator input. Omit `rebaseline-reason:` otherwise.
 - Emit `next-action:` on every verdict using exactly one of these state templates,
   substituting the resolved PR number, URL, reviewed SHA, or specific blocker:
   - `needs-fix`: `next-action: from-pr-review <PR_URL>` (start a new fixer

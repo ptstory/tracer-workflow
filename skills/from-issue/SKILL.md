@@ -128,12 +128,14 @@ artifact is the execution input.
       bun "$skill_dir/../../tooling/review-gate-autosend/review-gate-autosend.ts" <PR_URL>
     ```
 
-    It prints the PR URL as a fallback. A trusted verdict for the current head
-    suppresses the request and prints its verdict and next action; otherwise it
-    prints a manual Review Gate URL and explicitly confirms that no browser was
-    opened or prompt submitted. Do not automatically open the URL because the
-    platform cannot guarantee focus preservation. Stop after this request step;
-    review, check-run, and merge remain downstream.
+    The helper defaults to `TRACER_REVIEW_LAUNCH=auto`, opening the Review Gate
+    URL with the per-request userscript guard; `TRACER_REVIEW_LAUNCH=manual`
+    prints a visible URL and confirms that no browser was opened or prompt
+    submitted. In manual mode, open the URL in a fresh Review Gate conversation
+    and submit `@review-gate <PR_URL>` yourself. A trusted verdict for the current
+    head suppresses a normal request and prints its verdict and next action.
+    Automatic focus safety remains pending operator verification in #319. Stop
+    after this request step; review, check-run, and merge remain downstream.
 12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract.
 
 ## Do not
