@@ -11,13 +11,16 @@ const scriptPath = "tooling/review-gate-autosend/review-gate-autosend.ts";
 const userscriptPath = join(repoRoot, "tooling/review-gate-autosend/review-gate-autosend.user.js");
 const userscriptSource = readFileSync(userscriptPath, "utf8");
 const pullRequestUrl = "https://github.com/ptstory/tracer-workflow/pull/12";
-const pendingReviewUrl = `https://chatgpt.com/?q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`;
 const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const reviewPrompt = `@review-gate ${pullRequestUrl}`;
+const reviewQuery = new URLSearchParams({ q: reviewPrompt }).toString();
+const pendingReviewUrl = `https://chatgpt.com/?${reviewQuery}`;
+const autoReviewUrl = `https://chatgpt.com/?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&${reviewQuery}`;
 const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-type CommentFixture = { author: { login: string }; body: string; createdAt: string };
+type CommentFixture = { author: { login: string }; body: string; createdAt: string; url?: string };
 
-type Harness = { root: string; bin: string; openLog: string; targetRoot: string };
+type Harness = { root: string; bin: string; openLog: string; targetRoot: string; commentLog: string };
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -28,11 +31,12 @@ function makeHarness(comments: CommentFixture[], headRefOid = currentHead): Harn
   const bin = join(root, "bin");
   const openLog = join(root, "open.log");
   const targetRoot = join(root, "foreign-repo");
+  const commentLog = join(root, "posted-comment.md");
   const skillsDirectory = join(root, ".agents/skills");
-  const payload = JSON.stringify({ number: 12, headRefOid, comments });
+  const payload = JSON.stringify({ number: 12, headRefOid, body: "new PR body", comments: comments.map((comment) => ({ ...comment, url: comment.url ?? "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1" })) });
   const ghPath = join(bin, "gh");
   const openPath = join(bin, "open");
-  const ghStub = `#!/bin/sh\nprintf '%s\\n' ${shellQuote(payload)}\n`;
+  const ghStub = `#!/bin/sh\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n  printf '%s\\n' ${shellQuote(payload)}\nelif [ "$1" = "pr" ] && [ "$2" = "comment" ]; then\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "--body-file" ]; then\n      shift\n      cp "$1" ${shellQuote(commentLog)}\n      break\n    fi\n    shift\n  done\n  printf '%s\\n' 'https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2'\nelse\n  exit 2\nfi\n`;
   const openStub = `#!/bin/sh\nprintf '%s\\n' "$@" >> ${shellQuote(openLog)}\n`;
   requireDirectory(bin);
   requireDirectory(targetRoot);
@@ -41,7 +45,7 @@ function makeHarness(comments: CommentFixture[], headRefOid = currentHead): Harn
   symlinkSync(join(repoRoot, "skills/from-pr-review"), join(skillsDirectory, "from-pr-review"), "dir");
   writeExecutable(ghPath, ghStub);
   writeExecutable(openPath, openStub);
-  return { root, bin, openLog, targetRoot };
+  return { root, bin, openLog, targetRoot, commentLog };
 }
 
 function requireDirectory(path: string): void {
@@ -53,14 +57,22 @@ function writeExecutable(path: string, content: string): void {
   chmodSync(path, 0o755);
 }
 
-function runAutosend(harness: Harness, skill = "from-issue", afterPrBodyFix = false) {
-  const invocation = 'skill_dir="$(cd "$HOME/.agents/skills/$1" && pwd -P)" && bun "$skill_dir/../../tooling/review-gate-autosend/review-gate-autosend.ts" ' +
-    (afterPrBodyFix ? '"--after-pr-body-fix" "$2"' : '"$2"');
+function runAutosend(harness: Harness, skill = "from-issue", options: { afterPrBodyFix?: boolean; launchMode?: string; beforeBodyFile?: string; rebaselineReason?: string } = {}) {
+  const args = [
+    ...(options.afterPrBodyFix ? ['"--after-pr-body-fix"', '"--before-body-file" "$3"'] : []),
+    ...(options.rebaselineReason === undefined ? [] : ['"--rebaseline" "$5"']),
+    '"$6"',
+  ].join(" ");
+  const invocation = 'skill_dir="$(cd "$HOME/.agents/skills/$1" && pwd -P)" && bun "$skill_dir/../../tooling/review-gate-autosend/review-gate-autosend.ts" ' + args;
   return spawnSync("sh", [
     "-c",
     invocation,
     "review-gate-autosend",
     skill,
+    pullRequestUrl,
+    options.beforeBodyFile ?? "",
+    "",
+    options.rebaselineReason ?? "",
     pullRequestUrl,
   ], {
     cwd: harness.targetRoot,
@@ -68,17 +80,18 @@ function runAutosend(harness: Harness, skill = "from-issue", afterPrBodyFix = fa
       ...process.env,
       HOME: harness.root,
       TRACER_REVIEWER_LOGINS: "reviewer",
+      TRACER_REVIEW_LAUNCH: options.launchMode ?? "auto",
       PATH: `${harness.bin}:${process.env.PATH ?? ""}`,
     },
     encoding: "utf8",
   });
 }
 
-function makeUserscriptHarness(composerText: string) {
+function makeUserscriptHarness(composerText: string, options: { locksAvailable?: boolean; lockAvailable?: boolean } = {}) {
   let now = 0;
   let sendCount = 0;
   const timers: Array<{ callback: () => void; active: boolean }> = [];
-  const session = new Map<string, string>();
+  const storage = new Map<string, string>();
   const composer = { value: composerText, innerText: "" };
   const button = { disabled: false, click: () => { sendCount += 1; } };
   const location = { href: "https://chatgpt.com/", search: "" };
@@ -86,10 +99,11 @@ function makeUserscriptHarness(composerText: string) {
     console: { info: () => {}, warn: () => {} },
     URLSearchParams,
     location,
-    sessionStorage: {
-      getItem: (key: string) => session.get(key) ?? null,
-      setItem: (key: string, value: string) => { session.set(key, value); },
-    },
+    window: { localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value); },
+    } },
+    navigator: { locks: options.locksAvailable === false ? undefined : { request: (_name: string, _options: unknown, callback: (lock: object | null) => unknown) => callback(options.lockAvailable === false ? null : {}) } },
     document: { querySelector: (selector: string) => selector.includes("button") ? button : composer },
     setInterval: (callback: () => void) => {
       const timer = { callback, active: true };
@@ -113,13 +127,14 @@ function makeUserscriptHarness(composerText: string) {
   };
 }
 
-function verdictComment(headSha: string, verdict = "merge-candidate"): CommentFixture {
+function verdictComment(headSha: string, verdict = "merge-candidate", options: { conforming?: boolean; body?: string } = {}): CommentFixture {
   const nextAction = verdict === "merge-candidate" ? "gh pr ready 12" :
     verdict === "needs-fix" ? `from-pr-review ${pullRequestUrl}` : "gh pr view 12 --web";
   const blockingSet = verdict === "needs-fix" ? "PR body" : "";
   return {
     author: { login: "reviewer" },
-    body: `## review-gate: ${verdict}\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: ${blockingSet}\nnext-action: ${nextAction}\n`,
+    body: options.body ?? `## review-gate: ${verdict}\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: ${blockingSet}\nnext-action: ${nextAction}\n`,
+    ...(options.conforming === false ? {} : { url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1" }),
     createdAt: "2026-10-01T00:00:00Z",
   };
 }
@@ -154,11 +169,12 @@ describe("tooling/review-gate-autosend", () => {
   test("explicit post-fix handoff launches a fresh review for a same-head PR-body-only blocker", () => {
     const harness = makeHarness([verdictComment(currentHead, "needs-fix")]);
     try {
-      const result = runAutosend(harness, "from-pr-review", true);
+      const beforeBodyFile = join(harness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "older PR body", "utf8");
+      const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
-      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
-      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
+      expect(result.stdout).toContain("Review Gate opened in the background; submission is limited to once per PR head and request.");
+      expect(readFileSync(harness.openLog, "utf8")).toContain(`autosend=1&head=${currentHead}&request=`);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -174,7 +190,9 @@ describe("tooling/review-gate-autosend", () => {
     ]) {
       const harness = makeHarness(comments);
       try {
-        const result = runAutosend(harness, "from-pr-review", true);
+        const beforeBodyFile = join(harness.root, "before-body.md");
+        writeFileSync(beforeBodyFile, "older PR body", "utf8");
+        const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
         expect(result.status).toBe(1);
         expect(result.stderr).toContain("--after-pr-body-fix requires a trusted current-head needs-fix verdict");
         expect(existsSync(harness.openLog)).toBe(false);
@@ -190,9 +208,8 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
-      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
-      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
+      expect(result.stdout).toContain("Review Gate opened in the background; submission is limited to once per PR head and request.");
+      expect(readFileSync(harness.openLog, "utf8")).toContain(`autosend=1&head=${currentHead}&request=`);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -204,9 +221,21 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
+      expect(result.stdout).toContain("Review Gate opened in the background; submission is limited to once per PR head and request.");
+      expect(readFileSync(harness.openLog, "utf8")).toContain(`autosend=1&head=${currentHead}&request=`);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("manual launch mode prints a visible non-autosending request", () => {
+    const harness = makeHarness([]);
+    try {
+      const result = runAutosend(harness, "from-issue", { launchMode: "manual" });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Review Gate pending; manual mode did not open a browser or submit a prompt.");
       expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
-      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
+      expect(existsSync(harness.openLog)).toBe(false);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -218,17 +247,16 @@ describe("tooling/review-gate-autosend", () => {
       const result = runAutosend(harness, "from-pr-review");
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("PR URL: https://github.com/ptstory/tracer-workflow/pull/12");
-      expect(result.stdout).toContain("Review Gate pending; no browser was opened and no submission was attempted.");
-      expect(result.stdout).toContain(`Open manually when ready: ${pendingReviewUrl}`);
-      expect(existsSync(harness.openLog) ? readFileSync(harness.openLog, "utf8") : "").toBe("");
+      expect(result.stdout).toContain("Review Gate opened in the background; submission is limited to once per PR head and request.");
+      expect(readFileSync(harness.openLog, "utf8")).toContain(`autosend=1&head=${currentHead}&request=`);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
   });
 
   test("only sends the exact expected prompt after it settles", () => {
-    const harness = makeUserscriptHarness(`@review-gate ${pullRequestUrl}`);
-    harness.run(`?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
+    const harness = makeUserscriptHarness(reviewPrompt);
+    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
     harness.tick(250);
     harness.tick(1500);
     expect(harness.sendCount).toBe(1);
@@ -238,7 +266,7 @@ describe("tooling/review-gate-autosend", () => {
     "does not send mismatched composer text: %s",
     (composerText) => {
       const harness = makeUserscriptHarness(composerText);
-      harness.run(`?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
+      harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
       harness.tick(250);
       harness.tick(1500);
       harness.tick(250);
@@ -246,15 +274,15 @@ describe("tooling/review-gate-autosend", () => {
     },
   );
 
-  test("sends at most once per tab across distinct prompts", () => {
-    const harness = makeUserscriptHarness(`@review-gate ${pullRequestUrl}`);
-    harness.run(`?autosend=1&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
+  test("sends at most once for a PR head and request across distinct prompts", () => {
+    const harness = makeUserscriptHarness(reviewPrompt);
+    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
     harness.tick(250);
     harness.tick(1500);
     expect(harness.sendCount).toBe(1);
     const otherUrl = "https://github.com/ptstory/tracer-workflow/pull/13";
     harness.composer.value = `@review-gate ${otherUrl}`;
-    harness.run(`?autosend=1&q=${encodeURIComponent(`@review-gate ${otherUrl}`)}`);
+    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${otherUrl}`)}`);
     expect(harness.sendCount).toBe(1);
   });
 });

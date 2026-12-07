@@ -7,6 +7,7 @@ type GateComment = {
   reviewedFiles: number;
   commentedAt: string;
   nextAction?: string;
+  rebaselineReason?: string;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -35,6 +36,7 @@ function trustedComments(comments: Comment[], options: ParseGateOptions = {}, on
 const VALID_VERDICTS = new Set<Verdict>(["needs-fix", "merge-candidate", "needs-human", "blocked"]);
 const BLOCKING_SET_REQUIRED_SINCE = "2026-09-01T12:23:47Z";
 const NEXT_ACTION_REQUIRED_SINCE = "2026-09-26T20:18:26Z";
+const REBASELINE_REASON_REQUIRED_SINCE = "2026-12-04T00:00:00Z";
 
 type ParseGateCommentResult =
   | { kind: "none" }
@@ -101,6 +103,11 @@ function parseGateBody(body: string, commentedAt?: string, options: ParseGateOpt
   const rebaselineMatches = [...body.matchAll(/^rebaseline:[ \t]*(.*?)\s*$/gm)];
   if (rebaselineMatches.length > 1 || (rebaselineMatches.length === 1 &&
     (rebaselineMatches[0][1] !== "yes" || reviewRound !== 0))) return null;
+  const rebaselineReasonMatches = [...body.matchAll(/^rebaseline-reason:[ \t]*(.*?)\s*$/gm)];
+  if (rebaselineReasonMatches.length > 1) return null;
+  const rebaselineReason = rebaselineReasonMatches[0]?.[1].trim();
+  if ((rebaselineReason !== undefined && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500)) ||
+    (rebaselineMatches.length === 1 && commentedAt && Date.parse(commentedAt) >= Date.parse(REBASELINE_REASON_REQUIRED_SINCE) && !rebaselineReason)) return null;
 
   const nextActionMatches = [...body.matchAll(/^next-action:[ \t]*(.*?)\s*$/gm)];
   if (nextActionMatches.length > 1) return null;
@@ -111,15 +118,18 @@ function parseGateBody(body: string, commentedAt?: string, options: ParseGateOpt
   }
 
   const nextAction = nextActionMatches[0]?.[1].trim();
-  return { verdict, headSha: headShaMatch[1], reviewRound, reviewedFiles, ...(nextAction === undefined ? {} : { nextAction }) };
+  return { verdict, headSha: headShaMatch[1], reviewRound, reviewedFiles, ...(nextAction === undefined ? {} : { nextAction }), ...(rebaselineReason === undefined ? {} : { rebaselineReason }) };
 }
 
-function parseGateReviewMetadata(body: string): { blockingTargets: string[] | null; blockingFindings: ReviewFinding[]; blockingFindingsComplete: boolean; rebaseline: boolean } | null {
+function parseGateReviewMetadata(body: string): { blockingTargets: string[] | null; blockingFindings: ReviewFinding[]; blockingFindingsComplete: boolean; rebaseline: boolean; rebaselineReason?: string } | null {
   const blockingSetMatches = [...body.matchAll(/^blocking-set:[ \t]*(.*?)\s*$/gm)];
   const rebaselineMatches = [...body.matchAll(/^rebaseline:[ \t]*(.*?)\s*$/gm)];
+  const rebaselineReasonMatches = [...body.matchAll(/^rebaseline-reason:[ \t]*(.*?)\s*$/gm)];
   const reviewRound = body.match(/^review-round:[ \t]*(\d+)\s*$/m)?.[1];
-  if (blockingSetMatches.length > 1 || rebaselineMatches.length > 1 ||
-    (rebaselineMatches.length === 1 && (rebaselineMatches[0][1] !== "yes" || reviewRound !== "0"))) return null;
+  const rebaselineReason = rebaselineReasonMatches[0]?.[1].trim();
+  if (blockingSetMatches.length > 1 || rebaselineMatches.length > 1 || rebaselineReasonMatches.length > 1 ||
+    (rebaselineMatches.length === 1 && (rebaselineMatches[0][1] !== "yes" || reviewRound !== "0")) ||
+    (rebaselineReasonMatches.length === 1 && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500))) return null;
   const blockingSet = blockingSetMatches[0]?.[1].trim();
   const blockingTargets = blockingSet === undefined ? null : blockingSet === "" ? [] : blockingSet.split(",").map((target) => target.trim());
   const parsedFindings = parseBlockingFindings(body, blockingTargets);
@@ -128,6 +138,7 @@ function parseGateReviewMetadata(body: string): { blockingTargets: string[] | nu
     blockingFindings: parsedFindings.findings,
     blockingFindingsComplete: parsedFindings.complete,
     rebaseline: rebaselineMatches.length === 1,
+    ...(rebaselineReason === undefined ? {} : { rebaselineReason }),
   };
 }
 
