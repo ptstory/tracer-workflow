@@ -36,7 +36,6 @@ function trustedComments(comments: Comment[], options: ParseGateOptions = {}, on
 const VALID_VERDICTS = new Set<Verdict>(["needs-fix", "merge-candidate", "needs-human", "blocked"]);
 const BLOCKING_SET_REQUIRED_SINCE = "2026-09-01T12:23:47Z";
 const NEXT_ACTION_REQUIRED_SINCE = "2026-09-26T20:18:26Z";
-const REBASELINE_REASON_REQUIRED_SINCE = "2026-12-04T00:00:00Z";
 
 type ParseGateCommentResult =
   | { kind: "none" }
@@ -106,8 +105,7 @@ function parseGateBody(body: string, commentedAt?: string, options: ParseGateOpt
   const rebaselineReasonMatches = [...body.matchAll(/^rebaseline-reason:[ \t]*(.*?)\s*$/gm)];
   if (rebaselineReasonMatches.length > 1) return null;
   const rebaselineReason = rebaselineReasonMatches[0]?.[1].trim();
-  if ((rebaselineReason !== undefined && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500)) ||
-    (rebaselineMatches.length === 1 && commentedAt && Date.parse(commentedAt) >= Date.parse(REBASELINE_REASON_REQUIRED_SINCE) && !rebaselineReason)) return null;
+  if (rebaselineReason !== undefined && (!rebaselineMatches.length || !rebaselineReason || rebaselineReason.length > 500)) return null;
 
   const nextActionMatches = [...body.matchAll(/^next-action:[ \t]*(.*?)\s*$/gm)];
   if (nextActionMatches.length > 1) return null;

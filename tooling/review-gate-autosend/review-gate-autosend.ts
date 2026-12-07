@@ -19,6 +19,7 @@ type PullRequest = {
 };
 
 type PullRequestTarget = { owner: string; repository: string; number: number };
+type VerdictRecordIdentity = { author: string; bodyHash: string; commentedAt: string; url: string; headSha: string };
 
 function parsePullRequestUrl(value: string): { owner: string; repository: string; number: number } {
   const match = value.match(PR_URL_PATTERN);
@@ -66,6 +67,34 @@ function commentForGate(comments: ReviewComment[], gate: NonNullable<ReturnType<
     comment.body.split(/\r?\n/).includes(`head-sha: ${gate.headSha}`)) ?? null;
 }
 
+function verdictRecordIdentity(comment: ReviewComment, headSha: string): VerdictRecordIdentity {
+  if (!comment.author?.login || !comment.url) throw new Error("The trusted verdict identity is incomplete");
+  return {
+    author: comment.author.login.toLowerCase(),
+    bodyHash: createHash("sha256").update(comment.body).digest("hex"),
+    commentedAt: comment.createdAt,
+    url: comment.url,
+    headSha: headSha.toLowerCase(),
+  };
+}
+
+function identityKey(identity: VerdictRecordIdentity): string {
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+function latestVerdictIdentity(pullRequest: PullRequest, target: PullRequestTarget): string | null {
+  const latest = latestConformingGateComment(pullRequest.comments, { pullRequestNumber: target.number });
+  if (!latest || latest.headSha !== pullRequest.headRefOid.toLowerCase()) return null;
+  const comment = commentForGate(pullRequest.comments, latest);
+  return comment ? identityKey(verdictRecordIdentity(comment, latest.headSha)) : null;
+}
+
+function currentActor(): string {
+  const output = execFileSync("gh", ["api", "user", "--jq", ".login"], { encoding: "utf8" }).trim();
+  if (!/^[\\w.-]+$/.test(output)) throw new Error("GitHub returned an invalid authenticated commenter login");
+  return output.toLowerCase();
+}
+
 function escapeHtml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
@@ -85,15 +114,22 @@ function lastUnparseableMarker(comments: ReviewComment[], headSha: string, pullR
     .at(-1) ?? "none";
 }
 
-function publishRecord(target: PullRequestTarget, body: string, expected: PullRequest): string {
+function publishRecord(target: PullRequestTarget, body: string, expected: PullRequest, expectedVerdictIdentity: string, actor: string): string {
   const live = readPullRequest(target.owner, target.repository, target.number);
-  if (live.headRefOid !== expected.headRefOid || live.body !== expected.body) {
-    throw new Error("PR head or body changed before the durable review record could be posted");
+  if (live.headRefOid.toLowerCase() !== expected.headRefOid.toLowerCase() || live.body !== expected.body || latestVerdictIdentity(live, target) !== expectedVerdictIdentity) {
+    throw new Error("PR head, body, or trusted verdict changed before the durable review record could be posted");
   }
   const marker = body.match(/^<!-- (review-gate-[^ ]+) -->/)?.[1];
   if (!marker) throw new Error("durable review record is missing its idempotency marker");
-  const existing = live.comments.find((comment) => comment.body.includes(`<!-- ${marker} -->`));
-  if (existing?.url) return existing.url;
+  const matches = live.comments.filter((comment) => comment.body.startsWith(`<!-- ${marker} -->`));
+  if (matches.length > 1) throw new Error("multiple durable review records use the same idempotency marker");
+  const existing = matches[0];
+  if (existing) {
+    if (existing.author?.login?.toLowerCase() !== actor || existing.body !== body || !existing.url) {
+      throw new Error("an existing durable review record has conflicting content or provenance");
+    }
+    return existing.url;
+  }
   const directory = mkdtempSync(join(tmpdir(), "tracer-review-gate-record-"));
   const bodyFile = join(directory, "comment.md");
   try {
@@ -102,6 +138,11 @@ function publishRecord(target: PullRequestTarget, body: string, expected: PullRe
     const url = output.trim().split(/\r?\n/).at(-1);
     if (!url?.startsWith(`https://github.com/${target.owner}/${target.repository}/pull/${target.number}#`)) {
       throw new Error("GitHub did not return the durable review record permalink");
+    }
+    const posted = readPullRequest(target.owner, target.repository, target.number);
+    const record = posted.comments.find((comment) => comment.url === url);
+    if (posted.headRefOid.toLowerCase() !== expected.headRefOid.toLowerCase() || posted.body !== expected.body || latestVerdictIdentity(posted, target) !== expectedVerdictIdentity || record?.author?.login?.toLowerCase() !== actor || record.body !== body) {
+      throw new Error("PR head, body, verdict, or durable record changed while posting the review record");
     }
     return url;
   } finally {

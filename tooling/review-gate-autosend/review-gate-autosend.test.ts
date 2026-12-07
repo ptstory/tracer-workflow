@@ -21,22 +21,23 @@ const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 type CommentFixture = { author: { login: string }; body: string; createdAt: string; url?: string };
 
 type Harness = { root: string; bin: string; openLog: string; targetRoot: string; commentLog: string };
+type ExistingRecord = { body: string; author: string; url: string };
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function makeHarness(comments: CommentFixture[], headRefOid = currentHead, body = "new PR body"): Harness {
+function makeHarness(comments: CommentFixture[], headRefOid = currentHead, body = "new PR body", existingRecords: ExistingRecord[] = []): Harness {
   const root = mkdtempSync(join(tmpdir(), "review-gate-autosend-"));
   const bin = join(root, "bin");
   const openLog = join(root, "open.log");
   const targetRoot = join(root, "foreign-repo");
   const commentLog = join(root, "posted-comment.md");
   const skillsDirectory = join(root, ".agents/skills");
-  const payload = JSON.stringify({ number: 12, headRefOid, body, comments: comments.map((comment) => ({ ...comment, url: comment.url ?? "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1" })) });
+  const payload = JSON.stringify({ number: 12, headRefOid, body, comments: [...comments.map((comment) => ({ ...comment, url: comment.url ?? "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1" })), ...existingRecords.map((record) => ({ author: { login: record.author }, body: record.body, createdAt: "2026-12-07T00:00:00Z", url: record.url }))] });
   const ghPath = join(bin, "gh");
   const openPath = join(bin, "open");
-  const ghStub = `#!/bin/sh\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n  printf '%s\\n' ${shellQuote(payload)}\nelif [ "$1" = "pr" ] && [ "$2" = "comment" ]; then\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "--body-file" ]; then\n      shift\n      cp "$1" ${shellQuote(commentLog)}\n      break\n    fi\n    shift\n  done\n  printf '%s\\n' 'https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2'\nelse\n  exit 2\nfi\n`;
+  const ghStub = `#!/bin/sh\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n  printf '%s\\n' ${shellQuote(payload)}\nelif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n  printf '%s\\n' '{"login":"operator"}'\nelif [ "$1" = "pr" ] && [ "$2" = "comment" ]; then\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "--body-file" ]; then\n      shift\n      cp "$1" ${shellQuote(commentLog)}\n      break\n    fi\n    shift\n  done\n  printf '%s\\n' 'https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2'\nelse\n  exit 2\nfi\n`;
   const openStub = `#!/bin/sh\nprintf '%s\\n' "$@" >> ${shellQuote(openLog)}\n`;
   requireDirectory(bin);
   requireDirectory(targetRoot);
@@ -178,6 +179,7 @@ describe("tooling/review-gate-autosend", () => {
       expect(bodyRecord).toContain("Reviewed head: " + currentHead);
       expect(bodyRecord).toContain("old &lt;PR&gt; body");
       expect(bodyRecord).toContain("new PR body");
+      expect(bodyRecord).toContain("Record author: operator");
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -192,6 +194,7 @@ describe("tooling/review-gate-autosend", () => {
       const rebaselineRecord = readFileSync(harness.commentLog, "utf8");
       expect(rebaselineRecord).toContain("Overridden trusted verdict: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1");
       expect(rebaselineRecord).toContain("binding issue scope was materially amended");
+      expect(rebaselineRecord).toContain("Record author: operator");
       const launched = readFileSync(harness.openLog, "utf8");
       expect(launched).toContain("Operator+rebaseline+reason%3A+binding+issue+scope+was+materially+amended");
       expect(launched).toContain("Verified+correction+record%3A+https%3A%2F%2Fgithub.com%2Fptstory%2Ftracer-workflow%2Fpull%2F12%23issuecomment-2");
