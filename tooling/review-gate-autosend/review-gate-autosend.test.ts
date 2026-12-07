@@ -214,7 +214,7 @@ describe("tooling/review-gate-autosend", () => {
     }
   });
 
-  test("reuses an exact rebaseline record only for its original trusted verdict", () => {
+  test("does not reuse a rebaseline record when another trusted verdict wins a timestamp tie", () => {
     const firstVerdict = verdictComment(currentHead, "merge-candidate");
     const initialHarness = makeHarness([firstVerdict]);
     let recordBody: string;
@@ -235,14 +235,9 @@ describe("tooling/review-gate-autosend", () => {
     const comments = [...originalComments!, {
       ...firstVerdict,
       body: firstVerdict.body.replace("reviewed-files: 1", "reviewed-files: 2"),
-      createdAt: "2026-12-07T00:00:00Z",
       url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3",
     }];
-    const changedVerdictHarness = makeHarness(comments, currentHead, "new PR body", [{
-      body: recordBody!,
-      author: "operator",
-      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
-    }]);
+    const changedVerdictHarness = makeHarness(comments);
     try {
       const result = runAutosend(changedVerdictHarness, "from-issue", { rebaselineReason: "scope amendment" });
       expect(result.stderr).toBe("");
@@ -296,7 +291,7 @@ describe("tooling/review-gate-autosend", () => {
     }
   });
 
-  test("binds PR-body correction evidence to the exact prior trusted verdict", () => {
+  test("does not reuse a PR-body correction record when another trusted verdict wins a timestamp tie", () => {
     const firstVerdict = verdictComment(currentHead, "needs-fix");
     const initialHarness = makeHarness([firstVerdict]);
     let recordBody: string;
@@ -319,14 +314,9 @@ describe("tooling/review-gate-autosend", () => {
     const comments = [...originalComments!, {
       ...firstVerdict,
       body: firstVerdict.body.replace("reviewed-files: 1", "reviewed-files: 2"),
-      createdAt: "2026-12-07T00:00:00Z",
       url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3",
     }];
-    const changedVerdictHarness = makeHarness(comments, currentHead, "new PR body", [{
-      body: recordBody!,
-      author: "operator",
-      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
-    }]);
+    const changedVerdictHarness = makeHarness(comments);
     try {
       const beforeBodyFile = join(changedVerdictHarness.root, "before-body.md");
       writeFileSync(beforeBodyFile, "old PR body", "utf8");
@@ -389,6 +379,74 @@ describe("tooling/review-gate-autosend", () => {
       } finally {
         rmSync(harness.root, { recursive: true, force: true });
       }
+    }
+  });
+
+  test("refuses a PR-body correction when the same-second winning verdict has mixed blockers", () => {
+    const bodyOnly = verdictComment(currentHead, "needs-fix");
+    const mixed = {
+      ...bodyOnly,
+      body: bodyOnly.body.replace("blocking-set: PR body", "blocking-set: PR body, README.md"),
+      url: `${pullRequestUrl}#issuecomment-2`,
+    };
+    const harness = makeHarness([bodyOnly, mixed]);
+    try {
+      const beforeBodyFile = join(harness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "old PR body", "utf8");
+      const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("whose sole blocker is PR body");
+      expect(existsSync(harness.commentLog)).toBe(false);
+      expect(existsSync(harness.openLog)).toBe(false);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("binds PR-body correction evidence to the conforming verdict despite a malformed same-second marker", () => {
+    const valid = verdictComment(currentHead, "needs-fix");
+    const malformed = {
+      ...valid,
+      body: valid.body.replace("reviewed-files: 1\n", ""),
+      url: `${pullRequestUrl}#issuecomment-2`,
+    };
+    const harness = makeHarness([malformed, valid]);
+    try {
+      const beforeBodyFile = join(harness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "old PR body", "utf8");
+      const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(result.status).toBe(0);
+      expect(readFileSync(harness.commentLog, "utf8")).toContain(`Prior trusted verdict: ${valid.url}`);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("cancels the override if a same-second verdict takes over during the live recheck", () => {
+    const initial = verdictComment(currentHead, "merge-candidate");
+    const replacement = {
+      ...initial,
+      body: initial.body.replace("reviewed-files: 1", "reviewed-files: 2"),
+      url: `${pullRequestUrl}#issuecomment-2`,
+    };
+    const harness = makeHarness([initial]);
+    try {
+      const subsequentState = join(harness.root, "subsequent-pull-request.json");
+      writeFileSync(subsequentState, JSON.stringify({
+        ...JSON.parse(readFileSync(harness.statePath, "utf8")),
+        comments: [initial, replacement],
+      }), "utf8");
+      const ghPath = join(harness.bin, "gh");
+      const underlyingGh = join(harness.bin, "gh-stub");
+      writeExecutable(underlyingGh, readFileSync(ghPath, "utf8"));
+      writeExecutable(ghPath, `#!/bin/sh\nif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n  cp ${shellQuote(subsequentState)} ${shellQuote(harness.statePath)}\nfi\nexec ${shellQuote(underlyingGh)} "$@"\n`);
+      const result = runAutosend(harness, "from-issue", { rebaselineReason: "scope amendment" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("trusted verdict changed before the durable review record could be posted");
+      expect(existsSync(harness.commentLog)).toBe(false);
+      expect(existsSync(harness.openLog)).toBe(false);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
     }
   });
 

@@ -23,7 +23,7 @@ function reviewerLogins(allowedLogins: readonly string[] = (process.env.TRACER_R
   return logins;
 }
 
-function trustedComments(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment = (login: string) => console.warn(`Ignoring review-gate comment from non-allowlisted author ${login}`)): Comment[] {
+function trustedComments<Source extends Comment>(comments: Source[], options: ParseGateOptions = {}, onUntrustedComment = (login: string) => console.warn(`Ignoring review-gate comment from non-allowlisted author ${login}`)): Source[] {
   const logins = reviewerLogins(options.trustedReviewerLogins);
   return comments.filter((comment) => {
     if (!comment.body.startsWith("## review-gate:")) return false;
@@ -168,20 +168,23 @@ function parseBlockingFindings(body: string, blockingTargets: string[] | null): 
   return { findings, complete };
 }
 
-function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment?: (login: string) => void): ParseGateCommentResult {
-  const trusted = trustedComments(comments, options, onUntrustedComment);
-  let latestConforming: GateComment | null = null;
-
-  for (const comment of trusted) {
-    const parsed = parseGateBody(comment.body, comment.createdAt, options);
+function selectConformingVerdict<Source extends Comment>(trusted: Source[], options: ParseGateOptions): { verdict: GateComment; source: Source } | null {
+  let latest: { verdict: GateComment; source: Source } | null = null;
+  for (const source of trusted) {
+    const parsed = parseGateBody(source.body, source.createdAt, options);
     if (!parsed) continue;
 
-    if (!latestConforming || comment.createdAt >= latestConforming.commentedAt) {
-      latestConforming = { ...parsed, commentedAt: comment.createdAt };
+    if (!latest || source.createdAt >= latest.verdict.commentedAt) {
+      latest = { verdict: { ...parsed, commentedAt: source.createdAt }, source };
     }
   }
+  return latest;
+}
 
-  if (latestConforming) return { kind: "parsed", verdict: latestConforming };
+function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment?: (login: string) => void): ParseGateCommentResult {
+  const trusted = trustedComments(comments, options, onUntrustedComment);
+  const latestConforming = selectConformingVerdict(trusted, options);
+  if (latestConforming) return { kind: "parsed", verdict: latestConforming.verdict };
 
   let latestMarked: Comment | null = null;
   for (const comment of trusted) {
@@ -191,21 +194,13 @@ function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, o
   return { kind: "invalid", comment: latestMarked };
 }
 
+function latestConformingGateVerdict<Source extends Comment>(comments: Source[], options: ParseGateOptions = {}) {
+  return selectConformingVerdict(trustedComments(comments, options), options);
+}
+
 function latestConformingGateComment(comments: Comment[], options: ParseGateOptions = {}): GateComment | null {
-  let latest: GateComment | null = null;
-
-  for (const comment of trustedComments(comments, options)) {
-
-    const parsed = parseGateBody(comment.body, comment.createdAt, options);
-    if (!parsed) continue;
-
-    if (!latest || comment.createdAt >= latest.commentedAt) {
-      latest = { ...parsed, commentedAt: comment.createdAt };
-    }
-  }
-
-  return latest;
+  return latestConformingGateVerdict(comments, options)?.verdict ?? null;
 }
 
 export type { Verdict, GateComment, Comment, ParseGateOptions };
-export { latestConformingGateComment, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins };
+export { latestConformingGateComment, latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins };

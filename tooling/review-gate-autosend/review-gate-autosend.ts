@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { latestConformingGateComment, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
+import { latestConformingGateVerdict, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
 
 const PR_URL_PATTERN = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/;
 
@@ -47,24 +47,9 @@ function readPullRequest(owner: string, repository: string, number: number): Pul
   return { number, headRefOid: payload.headRefOid, body: payload.body, comments };
 }
 
-function nextActionFor(comments: Comment[], gate: NonNullable<ReturnType<typeof latestConformingGateComment>>): string {
-  const trustedReviewers = reviewerLogins();
-  const comment = comments.find((candidate) => {
-    if (!candidate.author?.login || !trustedReviewers.has(candidate.author.login.toLowerCase())) return false;
-    if (candidate.createdAt !== gate.commentedAt) return false;
-    return candidate.body.startsWith(`## review-gate: ${gate.verdict}`) &&
-      candidate.body.split(/\r?\n/).includes(`head-sha: ${gate.headSha}`);
-  });
-  return comment?.body.match(/^next-action:[ \t]*(.*?)\s*$/m)?.[1] ?? "not recorded";
-}
-
-function commentForGate(comments: ReviewComment[], gate: NonNullable<ReturnType<typeof latestConformingGateComment>> | null): ReviewComment | null {
-  if (!gate) return null;
-  const trusted = reviewerLogins();
-  return comments.find((comment) => comment.createdAt === gate.commentedAt &&
-    !!comment.author?.login && trusted.has(comment.author.login.toLowerCase()) &&
-    comment.body.startsWith(`## review-gate: ${gate.verdict}`) &&
-    comment.body.split(/\r?\n/).includes(`head-sha: ${gate.headSha}`)) ?? null;
+function currentGateVerdict(pullRequest: PullRequest, target: PullRequestTarget) {
+  const selected = latestConformingGateVerdict(pullRequest.comments, { pullRequestNumber: target.number });
+  return selected?.verdict.headSha === pullRequest.headRefOid.toLowerCase() ? selected : null;
 }
 
 function verdictRecordIdentity(comment: ReviewComment, headSha: string): VerdictRecordIdentity {
@@ -83,10 +68,8 @@ function identityKey(identity: VerdictRecordIdentity): string {
 }
 
 function latestVerdictIdentity(pullRequest: PullRequest, target: PullRequestTarget): string | null {
-  const latest = latestConformingGateComment(pullRequest.comments, { pullRequestNumber: target.number });
-  if (!latest || latest.headSha !== pullRequest.headRefOid.toLowerCase()) return null;
-  const comment = commentForGate(pullRequest.comments, latest);
-  return comment ? identityKey(verdictRecordIdentity(comment, latest.headSha)) : null;
+  const current = currentGateVerdict(pullRequest, target);
+  return current ? identityKey(verdictRecordIdentity(current.source, current.verdict.headSha)) : null;
 }
 
 function currentActor(): string {
@@ -215,17 +198,16 @@ function main(argv: string[] = process.argv.slice(2)): void {
     }
     reviewerLogins();
     const pullRequest = readPullRequest(target.owner, target.repository, target.number);
-    const gate = latestConformingGateComment(pullRequest.comments, { pullRequestNumber: target.number });
-    const currentGate = gate?.headSha === pullRequest.headRefOid.toLowerCase() ? gate : null;
+    const current = currentGateVerdict(pullRequest, target);
     let evidenceUrl: string | null = null;
     if (afterPrBodyFix) {
-      const previousVerdict = commentForGate(pullRequest.comments, gate);
-      const targets = previousVerdict ? parseGateReviewMetadata(previousVerdict.body)?.blockingTargets : null;
-      if (!currentGate || currentGate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
+      const targets = current ? parseGateReviewMetadata(current.source.body)?.blockingTargets : null;
+      if (!current || current.verdict.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
         throw new Error("--after-pr-body-fix requires a trusted current-head needs-fix verdict whose sole blocker is PR body");
       }
-      if (!gate || !previousVerdict?.url) throw new Error("The prior trusted verdict has no permalink");
-      const priorVerdictIdentity = identityKey(verdictRecordIdentity(previousVerdict, gate.headSha));
+      const previousVerdict = current.source;
+      if (!previousVerdict.url) throw new Error("The prior trusted verdict has no permalink");
+      const priorVerdictIdentity = identityKey(verdictRecordIdentity(previousVerdict, current.verdict.headSha));
       const actor = currentActor();
       const beforeBody = readFileSync(beforeBodyFile!, "utf8");
       if (beforeBody === pullRequest.body) throw new Error("The saved PR body is unchanged; no correction evidence was recorded");
@@ -236,17 +218,17 @@ function main(argv: string[] = process.argv.slice(2)): void {
     }
 
     if (rebaselineReason !== null) {
-      if (!currentGate) throw new Error("--rebaseline requires a trusted conforming verdict for the current head to override");
-      const priorVerdict = commentForGate(pullRequest.comments, gate);
-      if (!gate || !priorVerdict?.url) throw new Error("The current trusted verdict has no permalink");
-      const priorVerdictIdentity = identityKey(verdictRecordIdentity(priorVerdict, gate.headSha));
+      if (!current) throw new Error("--rebaseline requires a trusted conforming verdict for the current head to override");
+      const priorVerdict = current.source;
+      if (!priorVerdict.url) throw new Error("The current trusted verdict has no permalink");
+      const priorVerdictIdentity = identityKey(verdictRecordIdentity(priorVerdict, current.verdict.headSha));
       const actor = currentActor();
       evidenceUrl = publishRecord(target, `<!-- review-gate-rebaseline:${pullRequest.headRefOid}:${priorVerdictIdentity}:${createHash("sha256").update(rebaselineReason).digest("hex")} -->\n## Operator Review Gate rebaseline request\n\n- Overridden trusted verdict: ${priorVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Record author: ${actor}\n- Required verdict field: \`rebaseline-reason: ${rebaselineReason}\`\n\nReason: ${rebaselineReason}`, pullRequest, priorVerdictIdentity, actor);
       process.stdout.write(`Operator rebaseline reason recorded: ${rebaselineReason}\n`);
       process.stdout.write(`Rebaseline request record: ${evidenceUrl}\n`);
-    } else if (currentGate && !afterPrBodyFix) {
-      process.stdout.write(`Current Review Gate verdict: ${currentGate.verdict}\n`);
-      process.stdout.write(`Next action: ${nextActionFor(pullRequest.comments, currentGate)}\n`);
+    } else if (current && !afterPrBodyFix) {
+      process.stdout.write(`Current Review Gate verdict: ${current.verdict.verdict}\n`);
+      process.stdout.write(`Next action: ${current.verdict.nextAction ?? "not recorded"}\n`);
       return;
     }
 
@@ -273,4 +255,4 @@ function main(argv: string[] = process.argv.slice(2)): void {
 
 if (import.meta.main) main();
 
-export { main, nextActionFor, parsePullRequestUrl };
+export { main, parsePullRequestUrl };
