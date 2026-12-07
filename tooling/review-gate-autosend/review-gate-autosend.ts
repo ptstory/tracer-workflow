@@ -91,7 +91,7 @@ function latestVerdictIdentity(pullRequest: PullRequest, target: PullRequestTarg
 
 function currentActor(): string {
   const output = execFileSync("gh", ["api", "user", "--jq", ".login"], { encoding: "utf8" }).trim();
-  if (!/^[\\w.-]+$/.test(output)) throw new Error("GitHub returned an invalid authenticated commenter login");
+  if (!/^[\w.-]+$/.test(output)) throw new Error("GitHub returned an invalid authenticated commenter login");
   return output.toLowerCase();
 }
 
@@ -224,20 +224,24 @@ function main(argv: string[] = process.argv.slice(2)): void {
       if (!currentGate || currentGate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
         throw new Error("--after-pr-body-fix requires a trusted current-head needs-fix verdict whose sole blocker is PR body");
       }
-      if (!previousVerdict?.url) throw new Error("The prior trusted verdict has no permalink");
+      if (!gate || !previousVerdict?.url) throw new Error("The prior trusted verdict has no permalink");
+      const priorVerdictIdentity = identityKey(verdictRecordIdentity(previousVerdict, gate.headSha));
+      const actor = currentActor();
       const beforeBody = readFileSync(beforeBodyFile!, "utf8");
       if (beforeBody === pullRequest.body) throw new Error("The saved PR body is unchanged; no correction evidence was recorded");
       const beforeHash = createHash("sha256").update(beforeBody).digest("hex");
       const afterHash = createHash("sha256").update(pullRequest.body).digest("hex");
-      evidenceUrl = publishRecord(target, `<!-- review-gate-body-correction:${pullRequest.headRefOid}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${previousVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Previous PR body SHA-256: ${beforeHash}\n- Corrected PR body SHA-256: ${afterHash}\n- Exact changed lines are HTML-escaped below.\n\n${bodyDifference(beforeBody, pullRequest.body)}`, pullRequest);
+      evidenceUrl = publishRecord(target, `<!-- review-gate-body-correction:${pullRequest.headRefOid}:${priorVerdictIdentity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${previousVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Previous PR body SHA-256: ${beforeHash}\n- Corrected PR body SHA-256: ${afterHash}\n- Record author: ${actor}\n- Exact changed lines are HTML-escaped below.\n\n${bodyDifference(beforeBody, pullRequest.body)}`, pullRequest, priorVerdictIdentity, actor);
       process.stdout.write(`Verified PR-body correction evidence: ${evidenceUrl}\n`);
     }
 
     if (rebaselineReason !== null) {
       if (!currentGate) throw new Error("--rebaseline requires a trusted conforming verdict for the current head to override");
       const priorVerdict = commentForGate(pullRequest.comments, gate);
-      if (!priorVerdict?.url) throw new Error("The current trusted verdict has no permalink");
-      evidenceUrl = publishRecord(target, `<!-- review-gate-rebaseline:${pullRequest.headRefOid}:${createHash("sha256").update(rebaselineReason).digest("hex")} -->\n## Operator Review Gate rebaseline request\n\n- Overridden trusted verdict: ${priorVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Required verdict field: \`rebaseline-reason: ${rebaselineReason}\`\n\nReason: ${rebaselineReason}`, pullRequest);
+      if (!gate || !priorVerdict?.url) throw new Error("The current trusted verdict has no permalink");
+      const priorVerdictIdentity = identityKey(verdictRecordIdentity(priorVerdict, gate.headSha));
+      const actor = currentActor();
+      evidenceUrl = publishRecord(target, `<!-- review-gate-rebaseline:${pullRequest.headRefOid}:${priorVerdictIdentity}:${createHash("sha256").update(rebaselineReason).digest("hex")} -->\n## Operator Review Gate rebaseline request\n\n- Overridden trusted verdict: ${priorVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Record author: ${actor}\n- Required verdict field: \`rebaseline-reason: ${rebaselineReason}\`\n\nReason: ${rebaselineReason}`, pullRequest, priorVerdictIdentity, actor);
       process.stdout.write(`Operator rebaseline reason recorded: ${rebaselineReason}\n`);
       process.stdout.write(`Rebaseline request record: ${evidenceUrl}\n`);
     } else if (currentGate && !afterPrBodyFix) {

@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -20,7 +21,7 @@ const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 type CommentFixture = { author: { login: string }; body: string; createdAt: string; url?: string };
 
-type Harness = { root: string; bin: string; openLog: string; targetRoot: string; commentLog: string };
+type Harness = { root: string; bin: string; openLog: string; targetRoot: string; commentLog: string; statePath: string };
 type ExistingRecord = { body: string; author: string; url: string };
 
 function shellQuote(value: string): string {
@@ -33,12 +34,13 @@ function makeHarness(comments: CommentFixture[], headRefOid = currentHead, body 
   const openLog = join(root, "open.log");
   const targetRoot = join(root, "foreign-repo");
   const commentLog = join(root, "posted-comment.md");
+  const statePath = join(root, "pull-request.json");
   const skillsDirectory = join(root, ".agents/skills");
   const payload = JSON.stringify({ number: 12, headRefOid, body, comments: [...comments.map((comment) => ({ ...comment, url: comment.url ?? "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1" })), ...existingRecords.map((record) => ({ author: { login: record.author }, body: record.body, createdAt: "2026-12-07T00:00:00Z", url: record.url }))] });
+  writeFileSync(statePath, payload, "utf8");
   const ghPath = join(bin, "gh");
   const openPath = join(bin, "open");
-  const ghStub = `#!/bin/sh\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n  printf '%s\\n' ${shellQuote(payload)}\nelif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n  printf '%s\\n' '{"login":"operator"}'\nelif [ "$1" = "pr" ] && [ "$2" = "comment" ]; then\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "--body-file" ]; then\n      shift\n      cp "$1" ${shellQuote(commentLog)}\n      break\n    fi\n    shift\n  done\n  printf '%s\\n' 'https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2'\nelse\n  exit 2\nfi\n`;
-  const openStub = `#!/bin/sh\nprintf '%s\\n' "$@" >> ${shellQuote(openLog)}\n`;
+  const ghStub = `#!/bin/sh\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n  node -e 'const fs=require("node:fs");process.stdout.write(fs.readFileSync(process.argv[1],"utf8")+"\\n")' ${shellQuote(statePath)}\nelif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n  printf '%s\\n' 'operator'\nelif [ "$1" = "pr" ] && [ "$2" = "comment" ]; then\n  body_file=''\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "--body-file" ]; then\n      shift\n      body_file="$1"\n      break\n    fi\n    shift\n  done\n  cp "$body_file" ${shellQuote(commentLog)}\n  record_id=$(node -e 'const fs=require("node:fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).comments.length+1))' ${shellQuote(statePath)})\n  record_url="https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-$record_id"\n  node -e 'const fs=require("node:fs");const [statePath,bodyPath,url]=process.argv.slice(1);const state=JSON.parse(fs.readFileSync(statePath,"utf8"));state.comments.push({author:{login:"operator"},body:fs.readFileSync(bodyPath,"utf8"),createdAt:"2026-12-07T00:00:01Z",url});fs.writeFileSync(statePath,JSON.stringify(state))' ${shellQuote(statePath)} "$body_file" "$record_url"\n  printf '%s\\n' "$record_url"\nelse\n  exit 2\nfi\n`;  const openStub = `#!/bin/sh\nprintf '%s\\n' "$@" >> ${shellQuote(openLog)}\n`;
   requireDirectory(bin);
   requireDirectory(targetRoot);
   requireDirectory(skillsDirectory);
@@ -46,7 +48,7 @@ function makeHarness(comments: CommentFixture[], headRefOid = currentHead, body 
   symlinkSync(join(repoRoot, "skills/from-pr-review"), join(skillsDirectory, "from-pr-review"), "dir");
   writeExecutable(ghPath, ghStub);
   writeExecutable(openPath, openStub);
-  return { root, bin, openLog, targetRoot, commentLog };
+  return { root, bin, openLog, targetRoot, commentLog, statePath };
 }
 
 function requireDirectory(path: string): void {
@@ -195,9 +197,86 @@ describe("tooling/review-gate-autosend", () => {
       expect(rebaselineRecord).toContain("Overridden trusted verdict: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1");
       expect(rebaselineRecord).toContain("binding issue scope was materially amended");
       expect(rebaselineRecord).toContain("Record author: operator");
+      const comments = JSON.parse(readFileSync(harness.statePath, "utf8")).comments as CommentFixture[];
+      const verdictIdentity = createHash("sha256").update(JSON.stringify({
+        author: "reviewer",
+        bodyHash: createHash("sha256").update(verdictComment(currentHead).body).digest("hex"),
+        commentedAt: "2026-10-01T00:00:00Z",
+        url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1",
+        headSha: currentHead,
+      })).digest("hex");
+      expect(comments.at(-1)?.body).toStartWith(`<!-- review-gate-rebaseline:${currentHead}:${verdictIdentity}:`);
       const launched = readFileSync(harness.openLog, "utf8");
       expect(launched).toContain("Operator+rebaseline+reason%3A+binding+issue+scope+was+materially+amended");
       expect(launched).toContain("Verified+correction+record%3A+https%3A%2F%2Fgithub.com%2Fptstory%2Ftracer-workflow%2Fpull%2F12%23issuecomment-2");
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("reuses an exact rebaseline record only for its original trusted verdict", () => {
+    const firstVerdict = verdictComment(currentHead, "merge-candidate");
+    const initialHarness = makeHarness([firstVerdict]);
+    let recordBody: string;
+    let originalComments: CommentFixture[];
+    try {
+      const first = runAutosend(initialHarness, "from-issue", { rebaselineReason: "scope amendment" });
+      expect(first.status).toBe(0);
+      recordBody = readFileSync(initialHarness.commentLog, "utf8");
+      originalComments = JSON.parse(readFileSync(initialHarness.statePath, "utf8")).comments as CommentFixture[];
+      const retry = runAutosend(initialHarness, "from-issue", { rebaselineReason: "scope amendment" });
+      expect(retry.status).toBe(0);
+      expect(retry.stdout).toContain("Rebaseline request record: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2");
+      expect((JSON.parse(readFileSync(initialHarness.statePath, "utf8")).comments as CommentFixture[]).length).toBe(originalComments.length);
+    } finally {
+      rmSync(initialHarness.root, { recursive: true, force: true });
+    }
+
+    const comments = [...originalComments!, {
+      ...firstVerdict,
+      body: firstVerdict.body.replace("reviewed-files: 1", "reviewed-files: 2"),
+      createdAt: "2026-12-07T00:00:00Z",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3",
+    }];
+    const changedVerdictHarness = makeHarness(comments, currentHead, "new PR body", [{
+      body: recordBody!,
+      author: "operator",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
+    }]);
+    try {
+      const result = runAutosend(changedVerdictHarness, "from-issue", { rebaselineReason: "scope amendment" });
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Operator rebaseline reason recorded:");
+      const latestRecord = JSON.parse(readFileSync(changedVerdictHarness.statePath, "utf8")).comments.at(-1) as CommentFixture;
+      expect(latestRecord.body).toContain("Overridden trusted verdict: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3");
+      expect(latestRecord.body).not.toBe(recordBody);
+    } finally {
+      rmSync(changedVerdictHarness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a conflicting marker-only rebaseline record", () => {
+    const verdict = verdictComment(currentHead, "merge-candidate");
+    const identity = createHash("sha256").update(JSON.stringify({
+      author: "reviewer",
+      bodyHash: createHash("sha256").update(verdict.body).digest("hex"),
+      commentedAt: verdict.createdAt,
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1",
+      headSha: currentHead,
+    })).digest("hex");
+    const reasonHash = createHash("sha256").update("scope amendment").digest("hex");
+    const conflicting = `<!-- review-gate-rebaseline:${currentHead}:${identity}:${reasonHash} -->\nforged record`;
+    const harness = makeHarness([verdict], currentHead, "new PR body", [{
+      body: conflicting,
+      author: "someone-else",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
+    }]);
+    try {
+      const result = runAutosend(harness, "from-issue", { rebaselineReason: "scope amendment" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("conflicting content or provenance");
+      expect(existsSync(harness.openLog)).toBe(false);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
@@ -212,6 +291,80 @@ describe("tooling/review-gate-autosend", () => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("saved PR body is unchanged");
       expect(existsSync(harness.commentLog)).toBe(false);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("binds PR-body correction evidence to the exact prior trusted verdict", () => {
+    const firstVerdict = verdictComment(currentHead, "needs-fix");
+    const initialHarness = makeHarness([firstVerdict]);
+    let recordBody: string;
+    let originalComments: CommentFixture[];
+    try {
+      const beforeBodyFile = join(initialHarness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "old PR body", "utf8");
+      const first = runAutosend(initialHarness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(first.status).toBe(0);
+      recordBody = readFileSync(initialHarness.commentLog, "utf8");
+      originalComments = JSON.parse(readFileSync(initialHarness.statePath, "utf8")).comments as CommentFixture[];
+      const retry = runAutosend(initialHarness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(retry.status).toBe(0);
+      expect(retry.stdout).toContain("Verified PR-body correction evidence: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2");
+      expect((JSON.parse(readFileSync(initialHarness.statePath, "utf8")).comments as CommentFixture[]).length).toBe(originalComments.length);
+    } finally {
+      rmSync(initialHarness.root, { recursive: true, force: true });
+    }
+
+    const comments = [...originalComments!, {
+      ...firstVerdict,
+      body: firstVerdict.body.replace("reviewed-files: 1", "reviewed-files: 2"),
+      createdAt: "2026-12-07T00:00:00Z",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3",
+    }];
+    const changedVerdictHarness = makeHarness(comments, currentHead, "new PR body", [{
+      body: recordBody!,
+      author: "operator",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
+    }]);
+    try {
+      const beforeBodyFile = join(changedVerdictHarness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "old PR body", "utf8");
+      const result = runAutosend(changedVerdictHarness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      const latestRecord = JSON.parse(readFileSync(changedVerdictHarness.statePath, "utf8")).comments.at(-1) as CommentFixture;
+      expect(latestRecord.body).toContain("Prior trusted verdict: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-3");
+      expect(latestRecord.body).not.toBe(recordBody);
+    } finally {
+      rmSync(changedVerdictHarness.root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a conflicting marker-only PR-body correction record", () => {
+    const verdict = verdictComment(currentHead, "needs-fix");
+    const identity = createHash("sha256").update(JSON.stringify({
+      author: "reviewer",
+      bodyHash: createHash("sha256").update(verdict.body).digest("hex"),
+      commentedAt: verdict.createdAt,
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-1",
+      headSha: currentHead,
+    })).digest("hex");
+    const beforeHash = createHash("sha256").update("old PR body").digest("hex");
+    const afterHash = createHash("sha256").update("new PR body").digest("hex");
+    const conflicting = `<!-- review-gate-body-correction:${currentHead}:${identity}:${beforeHash}:${afterHash} -->\nforged record`;
+    const harness = makeHarness([verdict], currentHead, "new PR body", [{
+      body: conflicting,
+      author: "someone-else",
+      url: "https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2",
+    }]);
+    try {
+      const beforeBodyFile = join(harness.root, "before-body.md");
+      writeFileSync(beforeBodyFile, "old PR body", "utf8");
+      const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("conflicting content or provenance");
+      expect(existsSync(harness.openLog)).toBe(false);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }
