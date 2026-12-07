@@ -32,15 +32,16 @@
   }
 
   const prompt = params.get('q') || '';
-  const match = prompt.match(/^@review-gate https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/);
+  const match = prompt.match(/^(@review-gate https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+))(?:\n\nOperator rebaseline reason: ([^\r\n]{1,500})\nRecord this exact reason in the verdict as `rebaseline-reason: \5`\.)?(?:\n\nVerified correction record: (https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)#issuecomment-\d+))?$/);
   const head = params.get('head') || '';
   const request = params.get('request') || '';
-  if (!match || !ALLOWED_OWNERS.includes(match[1]) || !/^[0-9a-f]{40}$/i.test(head) || !/^[0-9a-f]{64}$/.test(request)) {
+  const correctionRecordMatches = match && match[6] && match[2].toLowerCase() === match[7].toLowerCase() && match[3].toLowerCase() === match[8].toLowerCase() && match[4] === match[9];
+  if (!match || !ALLOWED_OWNERS.includes(match[2]) || (match[5] && !correctionRecordMatches) || (match[5] && !match[6]) || (match[6] && !correctionRecordMatches) || !/^[0-9a-f]{40}$/i.test(head) || !/^[0-9a-f]{64}$/.test(request)) {
     console.warn(TAG, 'refused: prompt does not match the allowed pattern or owner', JSON.stringify(prompt));
     return;
   }
 
-  const sentKey = `review-gate-autosend:sent:${match[1].toLowerCase()}/${match[2].toLowerCase()}#${match[3]}:${head.toLowerCase()}:${request}`;
+  const sentKey = `review-gate-autosend:sent:${match[2].toLowerCase()}/${match[3].toLowerCase()}#${match[4]}:${head.toLowerCase()}:${request}`;
   const storage = window.localStorage;
   if (storage.getItem(sentKey)) {
     console.info(TAG, 'already sent for this PR head and request; doing nothing');

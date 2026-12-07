@@ -15,7 +15,6 @@ const currentHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const reviewPrompt = `@review-gate ${pullRequestUrl}`;
 const reviewQuery = new URLSearchParams({ q: reviewPrompt }).toString();
 const pendingReviewUrl = `https://chatgpt.com/?${reviewQuery}`;
-const autoReviewUrl = `https://chatgpt.com/?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&${reviewQuery}`;
 const oldHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 type CommentFixture = { author: { login: string }; body: string; createdAt: string; url?: string };
@@ -92,6 +91,7 @@ function makeUserscriptHarness(composerText: string, options: { locksAvailable?:
   let sendCount = 0;
   const timers: Array<{ callback: () => void; active: boolean }> = [];
   const storage = new Map<string, string>();
+  const lockNames: string[] = [];
   const composer = { value: composerText, innerText: "" };
   const button = { disabled: false, click: () => { sendCount += 1; } };
   const location = { href: "https://chatgpt.com/", search: "" };
@@ -103,7 +103,10 @@ function makeUserscriptHarness(composerText: string, options: { locksAvailable?:
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => { storage.set(key, value); },
     } },
-    navigator: { locks: options.locksAvailable === false ? undefined : { request: (_name: string, _options: unknown, callback: (lock: object | null) => unknown) => callback(options.lockAvailable === false ? null : {}) } },
+    navigator: { locks: options.locksAvailable === false ? undefined : { request: (name: string, _options: unknown, callback: (lock: object | null) => unknown) => {
+      lockNames.push(name);
+      return callback(options.lockAvailable === false ? null : {});
+    } } },
     document: { querySelector: (selector: string) => selector.includes("button") ? button : composer },
     setInterval: (callback: () => void) => {
       const timer = { callback, active: true };
@@ -116,6 +119,7 @@ function makeUserscriptHarness(composerText: string, options: { locksAvailable?:
   return {
     composer,
     get sendCount() { return sendCount; },
+    get lockNames() { return lockNames; },
     run(search: string) {
       location.search = search;
       runInNewContext(userscriptSource, context);
@@ -260,6 +264,7 @@ describe("tooling/review-gate-autosend", () => {
     harness.tick(250);
     harness.tick(1500);
     expect(harness.sendCount).toBe(1);
+    expect(harness.lockNames).toEqual([`review-gate-autosend:sent:ptstory/tracer-workflow#12:${currentHead}:${"e".repeat(64)}`]);
   });
 
   test.each(["different draft", `@review-gate ${pullRequestUrl} extra`, "@review-gate"]) (
@@ -276,13 +281,48 @@ describe("tooling/review-gate-autosend", () => {
 
   test("sends at most once for a PR head and request across distinct prompts", () => {
     const harness = makeUserscriptHarness(reviewPrompt);
-    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${pullRequestUrl}`)}`);
+    const request = "e".repeat(64);
+    harness.run(`?autosend=1&head=${currentHead}&request=${request}&q=${encodeURIComponent(reviewPrompt)}`);
     harness.tick(250);
     harness.tick(1500);
     expect(harness.sendCount).toBe(1);
     const otherUrl = "https://github.com/ptstory/tracer-workflow/pull/13";
     harness.composer.value = `@review-gate ${otherUrl}`;
-    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(`@review-gate ${otherUrl}`)}`);
+    harness.run(`?autosend=1&head=${currentHead}&request=${request}&q=${encodeURIComponent(`@review-gate ${otherUrl}`)}`);
+    expect(harness.sendCount).toBe(1);
+  });
+
+  test("leaves the prompt for manual send when a cross-tab lock is unavailable", () => {
+    const harness = makeUserscriptHarness(reviewPrompt, { locksAvailable: false });
+    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(reviewPrompt)}`);
+    expect(harness.sendCount).toBe(0);
+    expect(harness.lockNames).toEqual([]);
+  });
+
+  test("does not send when another tab owns the same request lock", () => {
+    const harness = makeUserscriptHarness(reviewPrompt, { lockAvailable: false });
+    harness.run(`?autosend=1&head=${currentHead}&request=${"e".repeat(64)}&q=${encodeURIComponent(reviewPrompt)}`);
+    expect(harness.sendCount).toBe(0);
+    expect(harness.lockNames).toEqual([`review-gate-autosend:sent:ptstory/tracer-workflow#12:${currentHead}:${"e".repeat(64)}`]);
+  });
+
+  test("only accepts an exact PR URL plus valid rebaseline and correction evidence", () => {
+    const request = "e".repeat(64);
+    const unsafePrompts = [
+      `${reviewPrompt}\n\nOperator rebaseline reason: changed scope\nRecord this exact reason in the verdict as \`rebaseline-reason: changed scope\`.`,
+      `${reviewPrompt}\n\nVerified correction record: https://github.com/other/repo/pull/12#issuecomment-2`,
+      `${reviewPrompt}\nextra`,
+    ];
+    for (const prompt of unsafePrompts) {
+      const harness = makeUserscriptHarness(prompt);
+      harness.run(`?autosend=1&head=${currentHead}&request=${request}&q=${encodeURIComponent(prompt)}`);
+      expect(harness.sendCount).toBe(0);
+    }
+    const safePrompt = `${reviewPrompt}\n\nOperator rebaseline reason: amended scope\nRecord this exact reason in the verdict as \`rebaseline-reason: amended scope\`.\n\nVerified correction record: https://github.com/ptstory/tracer-workflow/pull/12#issuecomment-2`;
+    const harness = makeUserscriptHarness(safePrompt);
+    harness.run(`?autosend=1&head=${currentHead}&request=${request}&q=${encodeURIComponent(safePrompt)}`);
+    harness.tick(250);
+    harness.tick(1500);
     expect(harness.sendCount).toBe(1);
   });
 });
