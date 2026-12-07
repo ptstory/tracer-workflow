@@ -180,7 +180,7 @@ function main(argv: string[] = process.argv.slice(2)): void {
     if (afterPrBodyFix) {
       const previousVerdict = commentForGate(pullRequest.comments, gate);
       const targets = previousVerdict ? parseGateReviewMetadata(previousVerdict.body)?.blockingTargets : null;
-      if (!currentGate || gate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
+      if (!currentGate || currentGate.verdict !== "needs-fix" || targets?.length !== 1 || targets[0] !== "PR body") {
         throw new Error("--after-pr-body-fix requires a trusted current-head needs-fix verdict whose sole blocker is PR body");
       }
       if (!previousVerdict?.url) throw new Error("The prior trusted verdict has no permalink");
@@ -200,8 +200,8 @@ function main(argv: string[] = process.argv.slice(2)): void {
       process.stdout.write(`Operator rebaseline reason recorded: ${rebaselineReason}\n`);
       process.stdout.write(`Rebaseline request record: ${evidenceUrl}\n`);
     } else if (currentGate && !afterPrBodyFix) {
-      process.stdout.write(`Current Review Gate verdict: ${gate.verdict}\n`);
-      process.stdout.write(`Next action: ${nextActionFor(pullRequest.comments, gate)}\n`);
+      process.stdout.write(`Current Review Gate verdict: ${currentGate.verdict}\n`);
+      process.stdout.write(`Next action: ${nextActionFor(pullRequest.comments, currentGate)}\n`);
       return;
     }
 
