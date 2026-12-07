@@ -840,7 +840,9 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(normalizedContract).toContain("state, SHA, and permalink");
     expect(normalizedContract).toContain("whose sole blocking target is `PR body`");
     expect(normalizedPrompt).toContain("rebaseline-reason:");
-    expect(normalizedContract).toContain("exact non-empty single-line operator reason, at most 500 characters");
+    expect(normalizedPrompt).toContain("Ordinary round-0 rebaselines after a late-created or materially amended binding issue do not require this operator-only field");
+    expect(normalizedContract).toContain("exact non-empty single-line operator-provided reason, at most 500 characters, required only for an explicit same-head operator override");
+    expect(normalizedContract).toContain("automatic round-0 issue-scope rebaselines");
     expect(requests).toEqual([
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/check-runs?per_page=100`,
       `/repos/${repoOwner}/${corbyRepository}/commits/${reviewedHeadSha}/statuses?per_page=100`,

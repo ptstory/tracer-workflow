@@ -36,17 +36,18 @@ Required fields immediately below the marker:
 
 Conditional marker immediately below the required fields:
 
-- `rebaseline:` — literal `yes` only on the fresh round-0 verdict after a
-  late-created or materially amended binding issue; omitted otherwise; include
-  the next conditional field with it for verdicts emitted on or after
-  2026-12-04
-- `rebaseline-reason:` — required with `rebaseline: yes` on verdicts emitted on
-  or after 2026-12-04; exact non-empty single-line operator reason, at most 500
-  characters; omitted otherwise
+- `rebaseline:` — literal `yes` on a fresh round-0 verdict after a late-created
+  or materially amended binding issue, or on an explicit operator override of a
+  trusted verdict at the same head; omitted otherwise
+- `rebaseline-reason:` — exact non-empty single-line operator-provided reason,
+  at most 500 characters, required only for an explicit same-head operator
+  override and omitted for an ordinary issue-scope rebaseline
 
 A newly emitted comment missing any required field is not a verdict and readers
 ignore it. Historical comments are judged by the schema in effect when they
-were emitted; the new writer requirement does not invalidate prior verdicts.
+were emitted; later schema changes do not invalidate prior verdicts. The
+operator-only reason requirement does not apply to automatic round-0 issue-scope
+rebaselines on either new or unchanged heads.
 
 ## Comment-only, no ref mutation
 
@@ -65,9 +66,11 @@ exceptions are a verified PR-body-only correction, which requires an actual PR
 body change since a trusted current-head `needs-fix` verdict whose sole blocking
 target is `PR body`, and an explicit operator rebaseline request, which requires
 a durable PR record naming the exact reason, current head, and overridden trusted
-verdict. The operator override emits round 0 with `rebaseline: yes` and, on or
-after 2026-12-04, the exact `rebaseline-reason:` field. If the head changes
-during the final re-fetch, publish nothing and restart against the new head.
+verdict. The operator override emits round 0 with `rebaseline: yes` and the
+exact `rebaseline-reason:` field. An automatic rebaseline for a late-created or
+materially amended issue emits round 0 with `rebaseline: yes`, without requiring
+the operator-only reason. If the head changes during the final re-fetch, publish
+nothing and restart against the new head.
 These safeguards do not change the append-only rule for a newly valid verdict
 on a new head.
 
@@ -153,17 +156,16 @@ Derive `review-round` as follows:
   circuit breaker; the schema change alone is not a rebaseline.
 - The first review of a PR therefore emits `review-round: 0`.
 - Comments missing the marker or a field required at the time of emission are
-  not verdicts and do not increment the round. A rebaseline verdict emitted on
-  or after 2026-12-04 also requires its operator-provided
-  `rebaseline-reason:` field.
+  not verdicts and do not increment the round. Only an explicit same-head
+  operator override requires its exact `rebaseline-reason:` field; automatic
+  issue-scope rebaselines remain valid without it.
 - Review responses, disposition comments, and any other PR comment do not
   increment the round.
 - A rebaseline caused by a late-created or materially amended binding issue
   resets the round counter; the next conforming verdict emits `review-round: 0`
   and `rebaseline: yes`. An explicit operator rebaseline override also emits
   round 0 with `rebaseline: yes` only when its durable PR record names the
-  current head, the overridden trusted verdict, and the exact reason. On or
-  after 2026-12-04 it also includes that operator-provided reason in
+  current head, the overridden trusted verdict, and the exact reason in
   `rebaseline-reason:`. The override record is authorization evidence, not a
   substitute for applying the binding issue's current scope.
 - If the count cannot be determined, the reviewer emits `blocked` rather than

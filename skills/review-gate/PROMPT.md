@@ -79,7 +79,7 @@ reviewed-files: <n>
 blocking-set: <comma-separated targets; repo-relative paths for code/docs, literal PR body for PR metadata; every fix-now finding for blocked or needs-fix, otherwise empty>
 next-action: <one command or invocation matching the verdict state>
 rebaseline: <yes on the fresh round-0 rebaseline; omit otherwise>
-rebaseline-reason: <required with rebaseline: yes for verdicts on/after 2026-12-04; exact operator-provided reason, at most 500 characters>
+rebaseline-reason: <exact operator-provided reason when this is an explicit same-head operator override; at most 500 characters>
 
 ### Standards
 - [<severity>] [<disposition>] <file/area> — <finding>
@@ -104,13 +104,14 @@ Rules:
   - Emit `rebaseline: yes` only on a fresh round-0 review after a late-created or
     materially amended binding issue, or when an explicit operator rebaseline
     request includes its durable PR record and reason. Omit it otherwise.
-  - For verdicts on or after 2026-12-04 with `rebaseline: yes`, emit the exact
-    non-empty, single-line `rebaseline-reason:` supplied in the operator's
-    request (at most 500 characters). For an operator override, verify that its
-    PR record names the current head, the overridden trusted verdict, and the
-    same exact reason. Do not invent or rewrite the reason; if the record or
-    reason is absent, malformed, or inconsistent, emit no verdict and report the
-    missing evidence. Omit `rebaseline-reason:` otherwise.
+  - For an explicit same-head operator override, emit the exact non-empty,
+    single-line `rebaseline-reason:` supplied in the operator's request (at most
+    500 characters). Verify that its PR record names the current head, the
+    overridden trusted verdict, and the same exact reason. Do not invent or
+    rewrite the reason; if the record or reason is absent, malformed, or
+    inconsistent, emit no verdict and report the missing evidence. Ordinary
+    round-0 rebaselines after a late-created or materially amended binding issue
+    do not require this operator-only field. Omit `rebaseline-reason:` otherwise.
 - Emit `next-action:` on every verdict using exactly one of these state templates,
   substituting the resolved PR number, URL, reviewed SHA, or specific blocker:
   - `needs-fix`: `next-action: from-pr-review <PR_URL>` (start a new fixer

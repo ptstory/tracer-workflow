@@ -82,7 +82,7 @@ describe("parseGateReviewMetadata", () => {
     expect(parseGateReviewMetadata("review-round: 0\nblocking-set: src/api.ts\nrebaseline: yes\nrebaseline: yes\n")).toBeNull();
   });
 
-  test("preserves historical rebaselines and accepts automatic and recorded override reasons", () => {
+  test("preserves historical and ordinary issue-scope rebaselines without operator reasons", () => {
     const body = "## review-gate: needs-fix\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nrebaseline: yes\nnext-action: from-pr-review https://github.com/acme/repo/pull/98\n";
     const parseAt = (createdAt: string, suffix: string) => parseGateComment([{
       author: { login: "reviewer" },
@@ -91,6 +91,7 @@ describe("parseGateReviewMetadata", () => {
     }], { pullRequestNumber: 98 });
     expect(parseAt("2026-12-03T23:59:59Z", "").kind).toBe("parsed");
     expect(parseAt("2026-12-07T00:00:00Z", "").kind).toBe("parsed");
+    expect(parseAt("2026-12-07T00:00:00Z", "rebaseline-reason: \n").kind).toBe("invalid");
     expect(parseAt("2026-12-07T00:00:00Z", "rebaseline-reason: amended issue scope\n")).toMatchObject({
       kind: "parsed",
       verdict: { rebaselineReason: "amended issue scope" },
