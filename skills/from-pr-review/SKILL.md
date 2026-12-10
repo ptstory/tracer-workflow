@@ -122,7 +122,12 @@ against actual check-run state, and hand back.
 8. **Commit, push, and refresh the PR body.** One commit per coherent group,
    message referencing the thread(s) it resolves. Push to the same head branch,
    capture the **new** head SHA, regenerate the complete Evidence bundle for that
-   SHA, and update the PR body before checking readiness.
+   SHA, and update the PR body before checking readiness. Draft state follows
+   WORKFLOW.md rule 5 (draft means stopped): if the fix pass completes, a PR
+   left as a draft by an earlier stop condition is marked ready with
+   `gh pr ready <N>`; if the run ends at a stop condition with pushed partial
+   work, the PR is or stays a draft and exactly one PR comment names the stop
+   condition and the single next action.
 
 9. **Verify against real check-runs (the gate).** For the new head SHA, poll
    actual check-run state — `gh pr checks <N>` or the GitHub checks API — every

@@ -2,6 +2,8 @@
 
 Source: `mattpocock/skills/skills/in-progress/pr/SKILL.md` at commit `c55ee46073ed923f86ce59a5eb3b6d895095d1b7` (fetched from `raw.githubusercontent.com`). Adapted for Tracer's issue-backed evidence and review gate.
 
+Draft state is governed by WORKFLOW.md rule 5 (draft means stopped): a finished PR is opened ready for review, and a stopped one stays a draft with one PR comment naming the stop condition and the single next action. If a target repo's contributing rules require drafts, note that exception in the PR body.
+
 Use this exact section order for the PR body, with no preamble before the closing reference:
 
 ```markdown

@@ -39,7 +39,8 @@ artifact is the execution input.
 
 ## Contract
 
-- Invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its draft PR. Never ask for commit or push authorization and never use the question tool to confirm it. Force-push, pushing to any other branch, and merging still require explicit user instruction.
+- Invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its PR (ready for review on normal completion, draft only at a stop condition). Never ask for commit or push authorization and never use the question tool to confirm it. Force-push, pushing to any other branch, and merging still require explicit user instruction.
+- Draft state follows WORKFLOW.md rule 5 (draft means stopped): a normally completed run opens the PR ready for review, never as a draft; a run ending at a stop condition with pushed partial work leaves the PR a draft plus one PR comment naming the stop condition and the single next action. If the target repo's contributing rules require drafts, follow the repo and note it in the PR body.
 - Resume the existing issue/worktree if it already exists.
 - Treat a validated issue brief, pasted implementation handoff, or pasted
   durable agent brief as valid execution input; do not require chat memory.
@@ -126,8 +127,12 @@ artifact is the execution input.
    claims in prose.
 10. Commit and push the implementation, capture the new head SHA, regenerate the
    complete Evidence bundle for that SHA, and update the PR body before checking
-   readiness. Create or update the draft PR with the closing issue reference.
-   Use `references/pr-body-contract.md` when creating or updating the PR body.
+   readiness. Create or update the PR with the closing issue reference, ready
+   for review (never `--draft`): normal completion means acceptance criteria
+   addressed, verification run, and the current-head CI result recorded, and
+   the resulting PR is non-draft. If it was opened as a draft earlier, run
+   `gh pr ready <N>`. Use `references/pr-body-contract.md` when creating or
+   updating the PR body.
 11. After pushing the final implementation commit and updating the PR Evidence,
     resolve the helper from this installed Tracer skill location, not the target
     repository:
@@ -146,7 +151,7 @@ artifact is the execution input.
     head suppresses a normal request and prints its verdict and next action.
     Automatic focus safety remains pending operator verification in #319. Stop
     after this request step; review, check-run, and merge remain downstream.
-12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract.
+12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract. If the run ends at a stop condition (blocked, needs a human decision, verification failing, out of scope) with pushed partial work, the PR is or stays a draft: create it with `--draft` or keep an existing draft, and post exactly one PR comment naming the stop condition and the single next action. Do not mark it ready.
 
 ## Do not
 

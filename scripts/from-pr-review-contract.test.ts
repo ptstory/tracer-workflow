@@ -49,6 +49,12 @@ describe("from-pr-review return contract", () => {
     expect(handoff).toMatch(/### Pushed fix with settled green checks[\s\S]*?Next action: review-gate-autosend <PR_URL>/);
   });
 
+  test("a completed pass readies a stop-created draft; a stop condition keeps the draft", () => {
+    expect(skill).toMatch(/Draft state follows\s+WORKFLOW\.md rule 5 \(draft means stopped\)/);
+    expect(skill).toMatch(/if the fix pass completes, a PR\s+left as a draft by an earlier stop condition is marked ready with\s+`gh pr ready <N>`/);
+    expect(skill).toMatch(/if the run ends at a stop condition with pushed partial\s+work, the PR is or stays a draft and exactly one PR comment names the stop\s+condition and the single next action/);
+  });
+
   test("uses canonical readiness semantics and tracks metadata findings in body history", () => {
     expect(skill).toMatch(/PR-metadata findings using the PR body's change history/);
     expect(skill).toMatch(/canonical contract in\s+`skills\/review-gate\/references\/verdict-contract\.md`/);

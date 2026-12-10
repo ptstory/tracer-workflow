@@ -112,12 +112,41 @@ describe("from-issue contract", () => {
     expect(manualLines?.[1]).toBe("from-issue <issue-url>");
   });
 
-  test("from-issue invocation authorizes only its own branch and draft PR", () => {
+  test("from-issue invocation authorizes only its own branch and ready-or-stop-draft PR", () => {
     const contract = normalize(readSection(read("SKILL.md"), "Contract")).toLowerCase();
 
-    expect(contract).toContain("invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its draft pr");
+    expect(contract).toContain("invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its pr (ready for review on normal completion, draft only at a stop condition)");
     expect(contract).toContain("never ask for commit or push authorization");
     expect(contract).toContain("force-push, pushing to any other branch, and merging still require explicit user instruction");
+  });
+
+  test("normal completion opens a non-draft PR", () => {
+    const skillDoc = read("SKILL.md");
+    const steps = normalize(readSection(skillDoc, "Steps")).toLowerCase();
+
+    expect(steps).toContain("ready for review (never `--draft`)");
+    expect(steps).toContain("the resulting pr is non-draft");
+    expect(steps).toContain("`gh pr ready <n>`");
+    expect(normalize(skillDoc).toLowerCase()).not.toContain("create or update the draft pr");
+    expect(normalize(skillDoc).toLowerCase()).not.toContain("creating or updating its draft pr");
+  });
+
+  test("a stop condition with pushed work leaves a draft PR plus one next-action comment", () => {
+    const steps = normalize(readSection(read("SKILL.md"), "Steps")).toLowerCase();
+
+    expect(steps).toContain("ends at a stop condition (blocked, needs a human decision, verification failing, out of scope) with pushed partial work");
+    expect(steps).toContain("the pr is or stays a draft");
+    expect(steps).toContain("post exactly one pr comment naming the stop condition and the single next action");
+    expect(steps).toContain("do not mark it ready");
+  });
+
+  test("draft-means-stopped is stated once in WORKFLOW.md and pointed to by the PR-body contract", () => {
+    const workflow = read("../../WORKFLOW.md");
+    const prBodyContract = read("references/pr-body-contract.md");
+
+    expect(workflow).toContain("**5. Draft means stopped.**");
+    expect(workflow).toContain("opens or marks the PR ready");
+    expect(prBodyContract).toContain("WORKFLOW.md rule 5 (draft means stopped)");
   });
 
   test("runtime documents the Crush prompt exception without embedding it in workflow or skill", () => {
