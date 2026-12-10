@@ -548,12 +548,16 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
 
   test("a newer malformed trusted comment does not supersede an older valid verdict", () => {
     process.env.TRACER_REVIEWER_LOGINS = "reviewer";
+    const newerMalformedBody = currentReviewGateComment.body
+      .replace("merge-candidate", "needs-human")
+      .replace("blocking-set:\n", "")
+      .replace(/next-action: [^\n]+/, `next-action: ${nextActionByVerdict["needs-human"]}`);
     const { result, ghLog, commentLog } = runWorkflow({
       eventName: "workflow_call", prNumber: 98,
       pullJson: { head: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, body: "Closes #97", labels: [] },
       commentsJson: [
         currentReviewGateComment,
-        { ...currentReviewGateComment, body: currentReviewGateComment.body.replace("blocking-set:\n", ""), created_at: "2026-01-02T00:00:00Z" },
+        { ...currentReviewGateComment, body: newerMalformedBody, created_at: "2026-09-27T00:00:00Z" },
       ],
       checkRunsJson: [], statusesJson: [{ context: "ci", state: "success", created_at: "2026-01-03T00:00:00Z" }],
     });
@@ -561,8 +565,10 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(commentLog).toContain("- latest marker parse: valid");
     expect(commentLog).toContain("- review gate verdict: merge-candidate");
+    expect(commentLog).not.toContain("- review gate verdict: needs-human");
     expect(commentLog).toContain("- readiness: true");
     expect(ghLog).toContain('"labels[]=gate:merge-candidate"');
+    expect(ghLog).not.toContain('"labels[]=gate:needs-human"');
   });
 
   test.each([

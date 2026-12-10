@@ -173,7 +173,7 @@ jobs:
             def field_values($body; $field):
               [$body | scan("(?m)^" + $field + ":[ \\t]*[^\\n]*$")];
             def field_value($body; $field):
-              try ($body | capture("(?m)^" + $field + ":[ \\t]*(?<value>[^\\n]*)$").value) catch null;
+              (([$body | capture("(?m)^" + $field + ":[ \\t]*(?<value>[^\\n]*)$").value] | first) // null);
             def valid_next_action($verdict; $action; $head_sha):
               if $verdict == "needs-fix" then
                 ($action | capture("^from-pr-review https://github\\.com/[^/\\s]+/[^/\\s]+/pull/(?<number>[0-9]+)$")? | .number == $pr_number)
