@@ -112,13 +112,12 @@ line above stays exactly as templated.
 - routing rationale: <one line>
 ```
 
-Apply the operator routing source for the repository; for ptstory that source
-is `OPERATOR.md` in the operator-profile repository. This contract references that
-source, it does not reproduce it: no routing table, threshold, or default
-model is copied into this repository. If the routing source cannot be read,
-say `routing: unavailable` in the block, name the missing source, and do not
-guess a model or effort; the remaining fields are still filled in where they
-do not depend on routing.
+Apply the adopter's authoritative runtime-routing source for each repository.
+This contract references that source without reproducing its values: no routing
+table, threshold, harness, model, or default effort is copied into this
+repository. If the adopter's routing source cannot be read, say
+`routing: unavailable` in the block, identify the missing source, and do not
+guess a harness, model, or effort; fill in independent fields where possible.
 
 The failed-head count is issue-wide across every PR for the issue: the number
 of distinct heads with substantive failed verdicts in the trusted verdict

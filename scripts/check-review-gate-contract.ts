@@ -28,8 +28,8 @@ function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string
     },
     {
       field: "fixer handoff routing source",
-      snippet: "`OPERATOR.md` in the operator-profile repository",
-      message: "missing routing-source reference",
+      snippet: "adopter's authoritative runtime-routing source",
+      message: "missing adopter-specific routing-source boundary",
     },
     {
       field: "fixer handoff routing unavailable",
@@ -659,8 +659,8 @@ function main(): void {
         },
         {
           field: "fixer handoff routing source",
-          snippet: "`OPERATOR.md` in the operator-profile repository",
-          message: "missing routing-source reference",
+          snippet: "adopter's authoritative runtime-routing source",
+          message: "missing adopter-specific routing-source boundary",
         },
         {
           field: "fixer handoff routing unavailable",

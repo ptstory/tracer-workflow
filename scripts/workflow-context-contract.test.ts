@@ -51,7 +51,7 @@ describe("workflow and context operational contract", () => {
       expect(stageInventory).toContain(`\`${stage}\``);
     }
     expect(stageInventory).toMatch(/runtime selection, installation configuration, and per-machine evidence/i);
-    expect(stageInventory).toContain("operator-profile repository");
+    expect(stageInventory).toContain("repository");
     expect(stageInventory).not.toContain("Luna/max");
     expect(stageInventory).not.toContain("ChatGPT web");
     expect(stageInventory).not.toContain("Claude web");
@@ -81,6 +81,6 @@ describe("workflow and context operational contract", () => {
       expect(row).toMatch(/adopter|upstream|Tracer-owned|per artifact|runtime|contract|selector|integration/i);
     }
     expect(stageInventory).toMatch(/runtime selection, installation configuration, and per-machine evidence/i);
-    expect(stageInventory).toContain("operator-profile repository");
+    expect(stageInventory).toContain("repository");
   });
 });

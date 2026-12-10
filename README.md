@@ -37,9 +37,9 @@ Tracer's custom skills live in `skills/`. Configure the runtime you choose to lo
 
 The versioned Review Gate integration package is under [`actions/review-gate-gpt/`](./actions/review-gate-gpt/). Runtime integrations and setup diagnostics are optional and do not replace the workflow contracts or GitHub's durable state.
 
-## What runs it today
+## Repository commands
 
-Planning, implementation, and review tools are selected by each adopter; issues may be filed directly or through an optional upstream planning method. GitHub issues, pull requests, comments, commits, and check runs hold durable workflow state. Review surfaces and local integrations apply the contracts but do not replace that authority. See [RUNTIME.md](./RUNTIME.md) for portable integration boundaries.
+Run `bun test` for the repository suite and `bun run typecheck` for the TypeScript check. Optional integrations and their adopter-specific setup are documented beside the relevant tooling. See [RUNTIME.md](./RUNTIME.md) for portable integration boundaries.
 
 ## Reference
 
