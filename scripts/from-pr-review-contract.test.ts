@@ -49,10 +49,16 @@ describe("from-pr-review return contract", () => {
     expect(handoff).toMatch(/### Pushed fix with settled green checks[\s\S]*?Next action: review-gate-autosend <PR_URL>/);
   });
 
-  test("a completed pass readies a stop-created draft; a stop condition keeps the draft", () => {
+  test("a completed pass readies a stop-created draft only after the check gate; a stop condition converts to draft", () => {
     expect(skill).toMatch(/Draft state follows\s+WORKFLOW\.md rule 5 \(draft means stopped\)/);
-    expect(skill).toMatch(/if the fix pass completes, a PR\s+left as a draft by an earlier stop condition is marked ready with\s+`gh pr ready <N>`/);
-    expect(skill).toMatch(/if the run ends at a stop condition with pushed partial\s+work, the PR is or stays a draft and exactly one PR comment names the stop\s+condition and the single next action/);
+    expect(skill).toMatch(/conditional\s+on the repo's own contributing rules \(if they require drafts, follow the\s+repo and note the exception in the PR body\)/);
+    expect(skill).toMatch(/Do not transition\s+draft state in this step/);
+    expect(skill).toMatch(/a completed fix pass is\s+established in step 9, not here\. Only then, if the PR was left a draft by\s+an earlier stop condition, mark it ready with `gh pr ready <N>` and verify\s+the non-draft state/);
+    expect(skill).toMatch(/if the run ends at a stop condition with pushed\s+partial work, including a stop discovered in step 9 \(checks pending at the\s+poll limit, or an external\/unremediable failed check reported as the\s+blocker\), the PR is or becomes a draft: keep an existing draft or convert\s+an existing non-draft PR with `gh pr ready --undo <N>`; verify the draft\s+state; and post exactly one PR comment names the stop condition and the\s+single next action|and post exactly one PR comment naming the stop condition and the\s+single next action/);
+    expect(skill).toMatch(/Terminal failure retains the draft; a ready transition never precedes the\s+step 9 gate/);
+    expect(skill).toMatch(/Completion for the step 8 draft rule is\s+decided here: only settled green applicable checks at the current head\s+\(with the readiness evidence path recorded\) complete the pass and allow\s+the `gh pr ready <N>` transition/);
+    expect(skill).toMatch(/pending-at-limit or unremediable red\s+checks are stop conditions routed through step 8's terminal draft path\s+\(convert with `gh pr ready --undo <N>` if non-draft, verify draft, one\s+comment\)/);
+    expect(skill).toMatch(/A blocked handoff from step 9's pending or\s+unremediable-red outcome first completes step 8's terminal draft path\s+\(convert with `gh pr ready --undo <N>` if non-draft, verify draft state,\s+exactly one stop\/next-action comment\)/);
   });
 
   test("uses canonical readiness semantics and tracks metadata findings in body history", () => {

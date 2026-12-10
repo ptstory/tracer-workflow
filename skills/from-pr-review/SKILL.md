@@ -122,12 +122,23 @@ against actual check-run state, and hand back.
 8. **Commit, push, and refresh the PR body.** One commit per coherent group,
    message referencing the thread(s) it resolves. Push to the same head branch,
    capture the **new** head SHA, regenerate the complete Evidence bundle for that
-   SHA, and update the PR body before checking readiness. Draft state follows
-   WORKFLOW.md rule 5 (draft means stopped): if the fix pass completes, a PR
-   left as a draft by an earlier stop condition is marked ready with
-   `gh pr ready <N>`; if the run ends at a stop condition with pushed partial
-   work, the PR is or stays a draft and exactly one PR comment names the stop
-   condition and the single next action.
+   SHA, and update the PR body before checking readiness. Do not transition
+   draft state in this step. Draft transitions happen only at the terminal
+   outcomes below, after step 9's check gate decides completion.
+   Draft state follows WORKFLOW.md rule 5 (draft means stopped), conditional
+   on the repo's own contributing rules (if they require drafts, follow the
+   repo and note the exception in the PR body): a completed fix pass is
+   established in step 9, not here. Only then, if the PR was left a draft by
+   an earlier stop condition, mark it ready with `gh pr ready <N>` and verify
+   the non-draft state. If the run ends at a stop condition with pushed
+   partial work, including a stop discovered in step 9 (checks pending at the
+   poll limit, or an external/unremediable failed check reported as the
+   blocker), the PR is or becomes a draft: keep an existing draft or convert
+   an existing non-draft PR with `gh pr ready --undo <N>`; verify the draft
+   state; and post exactly one PR comment naming the stop condition and the
+   single next action. That one comment is the durable record for this stop.
+   Terminal failure retains the draft; a ready transition never precedes the
+   step 9 gate.
 
 9. **Verify against real check-runs (the gate).** For the new head SHA, poll
    actual check-run state — `gh pr checks <N>` or the GitHub checks API — every
@@ -148,7 +159,14 @@ against actual check-run state, and hand back.
    required checks (if any) and `pr-body` must pass at the current head, and
    Review Gate review must be clean at that head. Any mixed PR retains ordinary
    changed-path coverage. A green local run in step 7 does not satisfy this; a
-   reported "tests pass" never does.
+   reported "tests pass" never does. Completion for the step 8 draft rule is
+   decided here: only settled green applicable checks at the current head
+   (with the readiness evidence path recorded) complete the pass and allow
+   the `gh pr ready <N>` transition; pending-at-limit or unremediable red
+   checks are stop conditions routed through step 8's terminal draft path
+   (convert with `gh pr ready --undo <N>` if non-draft, verify draft, one
+   comment) before the handoff in step 11. In-scope failures are repaired
+   and this step restarts, as above, rather than routed to draft.
 
 10. **Reply to review threads.** For each ledger row, post a threaded reply that
     states what was done (commit SHA) or the returned disposition and its issue
@@ -168,7 +186,12 @@ against actual check-run state, and hand back.
     unremediable red check → its concrete repair or inspection action; only after
     a pushed fix has settled green checks for the current head → fresh-session
     Review Gate through the helper below. Never launch review while current-head
-    checks are pending or red. If no push occurred because all findings received
+    checks are pending or red. A blocked handoff from step 9's pending or
+    unremediable-red outcome first completes step 8's terminal draft path
+    (convert with `gh pr ready --undo <N>` if non-draft, verify draft state,
+    exactly one stop/next-action comment) unless the repo's contributing
+    rules require drafts, in which case the PR is a draft already; the one
+    comment is the durable stop record. If no push occurred because all findings received
     non-`fix-now` dispositions, keep readiness blocked by the current same-head
     `needs-fix` verdict and name the actual outstanding follow-up or human action:
     use `gh issue view <M> --web` for a created follow-up issue or

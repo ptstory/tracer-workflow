@@ -127,13 +127,22 @@ artifact is the execution input.
    claims in prose.
 10. Commit and push the implementation, capture the new head SHA, regenerate the
    complete Evidence bundle for that SHA, and update the PR body before checking
-   readiness. Create or update the PR with the closing issue reference, ready
-   for review (never `--draft`): normal completion means acceptance criteria
-   addressed, verification run, and the current-head CI result recorded, and
-   the resulting PR is non-draft. If it was opened as a draft earlier, run
-   `gh pr ready <N>`. Use `references/pr-body-contract.md` when creating or
-   updating the PR body.
-11. After pushing the final implementation commit and updating the PR Evidence,
+   readiness. Create or update the PR with the closing issue reference. Draft
+   state follows WORKFLOW.md rule 5, conditional on the repo's own contributing
+   rules: unless those rules require drafts (then follow the repo and note the
+   exception in the PR body), a normally completed run opens the PR ready for
+   review (never `--draft`). Initial PR creation to trigger CI is not lane
+   completion. Normal completion means acceptance criteria addressed,
+   verification run, and the current-head CI result recorded from actual
+   check-run state for the pushed head SHA; only after that applicable
+   verification condition holds is the ready transition performed, so the
+   resulting PR is non-draft. If a PR needed for CI was opened as a draft, or
+   was left a draft by an earlier stop condition, mark it ready only at that
+   point with `gh pr ready <N>` and verify the non-draft state. Record the
+   current-head check result before readying. Use
+   `references/pr-body-contract.md` when creating or updating the PR body.
+11. After the ready transition above (or, when the repo requires drafts, after
+   pushing the final implementation commit) and updating the PR Evidence,
     resolve the helper from this installed Tracer skill location, not the target
     repository:
 
@@ -150,8 +159,10 @@ artifact is the execution input.
     and submit `@review-gate <PR_URL>` yourself. A trusted verdict for the current
     head suppresses a normal request and prints its verdict and next action.
     Automatic focus safety remains pending operator verification in #319. Stop
-    after this request step; review, check-run, and merge remain downstream.
-12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract. If the run ends at a stop condition (blocked, needs a human decision, verification failing, out of scope) with pushed partial work, the PR is or stays a draft: create it with `--draft` or keep an existing draft, and post exactly one PR comment naming the stop condition and the single next action. Do not mark it ready.
+    after this request step; review and merge remain downstream. Check-run
+    verification in step 10 precedes this request and the ready transition;
+    it is not left downstream of them.
+12. If blocked or a verified failure cannot be recovered locally, first persist the exact blocker or recovery state durably in the linked GitHub issue or PR comment, then stop with a blocker handoff that names the blocker, the recovery attempted, why it failed, and the next required recovery contract. Terminal stop path: if the run ends at a stop condition (blocked, needs a human decision, verification failing, out of scope) with pushed partial work, including a stop discovered after push or while recording current-head CI in step 10, the PR is or becomes a draft: create it with `--draft`, keep an existing draft, or convert an existing non-draft PR with `gh pr ready --undo <N>`; verify the draft state; and post exactly one PR comment naming the stop condition and the single next action. That one comment is the durable blocker record for this stop; do not post a duplicate blocker comment for it. Do not mark it ready. If the repo's contributing rules require drafts, this draft outcome applies regardless; otherwise follow this step.
 
 ## Do not
 

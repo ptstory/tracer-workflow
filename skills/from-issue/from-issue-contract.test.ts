@@ -120,13 +120,20 @@ describe("from-issue contract", () => {
     expect(contract).toContain("force-push, pushing to any other branch, and merging still require explicit user instruction");
   });
 
-  test("normal completion opens a non-draft PR", () => {
+  test("normal completion opens a non-draft PR only after recorded current-head checks", () => {
     const skillDoc = read("SKILL.md");
     const steps = normalize(readSection(skillDoc, "Steps")).toLowerCase();
 
     expect(steps).toContain("ready for review (never `--draft`)");
     expect(steps).toContain("the resulting pr is non-draft");
     expect(steps).toContain("`gh pr ready <n>`");
+    expect(steps).toContain("initial pr creation to trigger ci is not lane completion");
+    expect(steps).toContain("normal completion means acceptance criteria addressed, verification run, and the current-head ci result recorded from actual check-run state for the pushed head sha");
+    expect(steps).toContain("only after that applicable verification condition holds is the ready transition performed");
+    expect(steps).toContain("record the current-head check result before readying");
+    expect(steps).toContain("verify the non-draft state");
+    expect(steps).not.toContain("check-run, and merge remain downstream");
+    expect(steps).toContain("check-run verification in step 10 precedes this request and the ready transition");
     expect(normalize(skillDoc).toLowerCase()).not.toContain("create or update the draft pr");
     expect(normalize(skillDoc).toLowerCase()).not.toContain("creating or updating its draft pr");
   });
@@ -135,9 +142,20 @@ describe("from-issue contract", () => {
     const steps = normalize(readSection(read("SKILL.md"), "Steps")).toLowerCase();
 
     expect(steps).toContain("ends at a stop condition (blocked, needs a human decision, verification failing, out of scope) with pushed partial work");
-    expect(steps).toContain("the pr is or stays a draft");
+    expect(steps).toContain("the pr is or becomes a draft");
+    expect(steps).toContain("convert an existing non-draft pr with `gh pr ready --undo <n>`");
+    expect(steps).toContain("verify the draft state");
+    expect(steps).toContain("including a stop discovered after push or while recording current-head ci in step 10");
     expect(steps).toContain("post exactly one pr comment naming the stop condition and the single next action");
+    expect(steps).toContain("that one comment is the durable blocker record for this stop");
     expect(steps).toContain("do not mark it ready");
+  });
+
+  test("draft transitions are conditional on the repo contributing-rule exception", () => {
+    const skillDoc = normalize(read("SKILL.md")).toLowerCase();
+
+    expect(skillDoc).toContain("unless those rules require drafts (then follow the repo and note the exception in the pr body)");
+    expect(skillDoc).toContain("draft state follows workflow.md rule 5, conditional on the repo's own contributing rules");
   });
 
   test("draft-means-stopped is stated once in WORKFLOW.md and pointed to by the PR-body contract", () => {
