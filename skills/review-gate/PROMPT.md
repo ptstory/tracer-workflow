@@ -148,7 +148,12 @@ Rules:
   issue-wide substantive failed-head count (distinct heads with substantive
   failed verdicts across every PR for the issue, excluding unchanged-head
   reruns, infrastructure/reviewer-execution failures, and verdicts whose
-  `blocking-set` is exactly `PR body`), and a one-line routing rationale. If
+  `blocking-set` is exactly `PR body`), including the verdict being
+  emitted, computed prospectively as prior eligible distinct heads + 1 for
+  this head when this verdict is an eligible substantive failure (first
+  substantive failed head: 1; second: 2, never 1, so escalation is not
+  delayed a round; a `PR body`-only verdict adds 0),
+  and a one-line routing rationale. If
   the routing source cannot be read, write `routing: unavailable` in the
   block, name the missing source, and do not guess a model or effort.
 - Derive `review-round` as the number of prior conforming verdict comments for

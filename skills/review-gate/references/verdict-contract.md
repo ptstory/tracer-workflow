@@ -122,10 +122,17 @@ do not depend on routing.
 
 The failed-head count is issue-wide across every PR for the issue: the number
 of distinct heads with substantive failed verdicts in the trusted verdict
-history. It excludes reruns of unchanged heads, infrastructure and
+history, **including the verdict being emitted**. The handoff is written
+before this verdict exists in that history, so compute the count
+prospectively: take the prior eligible distinct heads and add this head
+once if this verdict is an eligible substantive failure, giving
+`prior eligible distinct heads + 1` (a first substantive failed head
+counts 1; a second counts 2, never 1, so escalation is not delayed a
+round). It excludes reruns of unchanged heads, infrastructure and
 reviewer-execution failures, and verdicts whose `blocking-set` is exactly
-`PR body`. State the count and a one-line routing rationale that names the
-rule the routing source supplied for this round.
+`PR body`; a PR-body-only verdict being emitted adds 0. State the count
+and a one-line routing rationale that names the rule the routing source
+supplied for this round.
 
 ## Verdict comments are append-only
 

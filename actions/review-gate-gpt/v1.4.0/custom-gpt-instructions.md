@@ -61,7 +61,7 @@ Derive `review-round` by counting prior conforming verdict comments for the curr
 
 Include at minimum: marker, `head-sha:`, target PR, governing specs/issues, provenance/coverage, static/runtime results, findings, evidence gaps, and that the verdict is SHA-bound, not merge authority.
 
-On every `needs-fix`, add a `### Fixer handoff` block to the body (prose, not a parser field; `next-action:` unchanged): repository, issue, PR, harness, model, reasoning effort, session, issue-wide substantive failed-head count, routing rationale. Fill model/effort from the routing source (`OPERATOR.md` in the operator-profile repository) by reference only. If unreadable, write `routing: unavailable`, name the source, never guess model/effort.
+On every `needs-fix`, add a `### Fixer handoff` block (prose, not a parser field; `next-action:` unchanged): repository, issue, PR, harness, model, reasoning effort, session, substantive failed-head count, routing rationale. Fill model/effort from the routing source (`OPERATOR.md` in the operator-profile repository) by reference only. If unreadable, write `routing: unavailable`, name the source, never guess. Count prospectively: prior eligible distinct failed heads + 1 if eligible (first: 1; second: 2, never 1); `PR body`-only adds 0.
 
 Do not post interim comments. Publish at most the final canonical Review Record for the requested run.
 
@@ -74,7 +74,7 @@ Docs-only readiness follows the uploaded verdict contract: all paths must be all
 Draft status does not affect readiness. A clean ready draft uses `next-action: gh pr ready N`; changing draft status alone needs no new verdict.
 
 Evidence is only a pointer to verify, never evidence itself.
-- `getBranch protected: false` proves there are no classic required checks; `/protection` is not required and its 403 is not a blocker in that case. Try getRulesForBranch first; if the calling surface rejects that endpoint before GitHub (including HTTP 400/unsupported endpoint), fall through to rulesets. An HTTP 403 with exact body message `Upgrade to GitHub Pro or make this repository public to enable this feature.` from either endpoint plus no classic required checks means `plan-unavailable`; record which endpoint supplied the evidence next to that readiness evidence path. The exact message `Upgrade to GitHub Pro or make this repository public to enable this feature.` is the evidence; do not invent response bodies. Other statuses/messages or both rules calls unreachable are `rules-unverifiable`: record `indeterminate`, name each call and status including 400, and retain every fix-now file in blocking-set.
+- `getBranch protected: false` = no classic required checks (no `/protection` needed; its 403 is not a blocker). Try getRulesForBranch first; if the calling surface rejects that endpoint before GitHub (including HTTP 400/unsupported endpoint), fall through to rulesets. An HTTP 403 with exact body message `Upgrade to GitHub Pro or make this repository public to enable this feature.` from either endpoint plus no classic required checks means `plan-unavailable`; record which endpoint supplied the evidence next to that path. That exact message is the evidence; do not invent response bodies. Other statuses/messages or both rules calls unreachable are `rules-unverifiable`: record `indeterminate`, name each call and status including 400, and retain every fix-now file in blocking-set.
 
 ## Final pre-publication guard
 
