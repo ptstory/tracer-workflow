@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { readFileSync } from "node:fs";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
@@ -17,6 +17,175 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const contractPath = resolve(repoRoot, "skills/review-gate/references/verdict-contract.md");
 const examplesPath = resolve(repoRoot, "skills/review-gate/references/verdict-examples.md");
 const promptPath = resolve(repoRoot, "skills/review-gate/PROMPT.md");
+const gptPackagesRoot = resolve(repoRoot, "actions/review-gate-gpt");
+
+function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string; snippet: string; message: string }> {
+  return [
+    {
+      field: "fixer handoff",
+      snippet: "### Fixer handoff",
+      message: "missing needs-fix fixer handoff requirement",
+    },
+    {
+      field: "fixer handoff routing source",
+      snippet: "`OPERATOR.md` in the operator-profile repository",
+      message: "missing routing-source reference",
+    },
+    {
+      field: "fixer handoff routing unavailable",
+      snippet: routeUnavailableSnippet,
+      message: "missing routing-unavailable fallback",
+    },
+    {
+      field: "fixer handoff failed-head count",
+      snippet: "distinct heads with substantive failed verdicts",
+      message: "missing failed-head count definition",
+    },
+    {
+      field: "fixer handoff failed-head count includes current verdict",
+      snippet: "including the verdict being emitted",
+      message: "missing rule that the failed-head count includes the verdict being emitted",
+    },
+    {
+      field: "fixer handoff failed-head count prospective formula",
+      snippet: "prior eligible distinct heads + 1",
+      message: "missing prospective failed-head count formula",
+    },
+  ];
+}
+
+const HANDOFF_SNIPPETS = handoffSnippets("`routing: unavailable`");
+const PROMPT_HANDOFF_SNIPPETS = handoffSnippets("write `routing: unavailable`");
+const CONTRACT_HANDOFF_ASSOCIATION = [
+  "Every `needs-fix` verdict comment also carries, in its human-readable body, a handoff block",
+  "including the verdict being emitted",
+  "prior eligible distinct heads + 1",
+];
+const PROMPT_HANDOFF_ASSOCIATION = [
+  "On every `needs-fix` verdict, add the `### Fixer handoff` block",
+  "computed prospectively as prior eligible distinct heads + 1 for this head when this verdict is an eligible substantive failure",
+];
+const GPT_HANDOFF_ASSOCIATION = [
+  "On every `needs-fix`, add a `### Fixer handoff` block",
+  "Count prospectively: prior eligible distinct failed heads + 1 if eligible",
+];
+
+const HANDOFF_FIELDS = [
+  "repository:",
+  "issue:",
+  "PR:",
+  "harness:",
+  "model:",
+  "reasoning effort:",
+  "session:",
+  "substantive failed heads:",
+  "routing rationale:",
+] as const;
+
+function handoffBlocks(blocks: string[]): string[] {
+  return blocks.filter((block) => block.includes("### Fixer handoff"));
+}
+
+function validateHandoffAssociation(file: string, text: string, snippets: string[]): Issue[] {
+  const issues: Issue[] = [];
+  const normalizedText = normalizeWhitespace(text);
+  for (const snippet of snippets) {
+    if (!normalizedText.includes(normalizeWhitespace(snippet))) {
+      issues.push({
+        file,
+        field: "fixer handoff",
+        message: `missing needs-fix fixer handoff requirement: ${snippet}`,
+      });
+    }
+  }
+  return issues;
+}
+
+function validateHandoffExamples(blocks: string[], contractText: string, promptText: string): Issue[] {
+  const issues: Issue[] = [];
+  const file = "skills/review-gate/references/verdict-examples.md";
+  const needsFixBlocks = blocks.filter((block) => block.startsWith("## review-gate: needs-fix"));
+  const handoffs = handoffBlocks(needsFixBlocks);
+
+  for (const [index, block] of needsFixBlocks.entries()) {
+    const hasHandoff = handoffs.includes(block);
+    const unavailable = block.includes("- routing: unavailable");
+    const complete = HANDOFF_FIELDS.every((field) => block.includes(`- ${field}`));
+    if (!hasHandoff || (!complete && !unavailable)) {
+      issues.push({
+        file,
+        field: "fixer handoff",
+        message: `needs-fix example ${index + 1}: missing complete fixer handoff or routing: unavailable fallback`,
+      });
+    }
+    if (unavailable && !block.includes("- routing rationale:")) {
+      issues.push({
+        file,
+        field: "fixer handoff",
+        message: `needs-fix example ${index + 1}: routing: unavailable block missing routing rationale`,
+      });
+    }
+    const closesMatch = block.match(/confirm Closes #(\d+) closed the issue/);
+    const handoffIssueMatch = block.match(/-\s+issue:\s+#(\d+)\s+https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/(\d+)/);
+    if (closesMatch?.[1] !== handoffIssueMatch?.[1] || closesMatch?.[1] !== handoffIssueMatch?.[2]) {
+      issues.push({
+        file,
+        field: "fixer handoff",
+        message: `needs-fix example ${index + 1}: handoff issue reference inconsistent with Closes reference`,
+      });
+    }
+  }
+
+  if (!needsFixBlocks.some((block) => HANDOFF_FIELDS.every((field) => block.includes(`- ${field}`)))) {
+    issues.push({ file, field: "fixer handoff", message: "missing complete needs-fix fixer handoff example" });
+  }
+  if (!needsFixBlocks.some((block) => block.includes("- routing: unavailable"))) {
+    issues.push({ file, field: "fixer handoff", message: "missing routing: unavailable example" });
+  }
+
+  issues.push(
+    ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, HANDOFF_SNIPPETS),
+  );
+  issues.push(
+    ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, PROMPT_HANDOFF_SNIPPETS),
+  );
+  issues.push(...validateHandoffAssociation("skills/review-gate/references/verdict-contract.md", contractText, CONTRACT_HANDOFF_ASSOCIATION));
+  issues.push(...validateHandoffAssociation("skills/review-gate/PROMPT.md", promptText, PROMPT_HANDOFF_ASSOCIATION));
+
+  return issues;
+}
+
+function comparePackageVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, "").split(".").map(Number);
+  const pb = b.replace(/^v/, "").split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function extractGptInstructionsPath(readme: string): string | null {
+  for (const line of readme.split("\n")) {
+    if (!line.startsWith("|") || !line.includes("Instructions")) continue;
+    for (const match of line.matchAll(/`([^`]+)`/g)) {
+      if (match[1].endsWith("custom-gpt-instructions.md")) return match[1];
+    }
+  }
+  return null;
+}
+
+function currentGptInstructionsText(): { path: string; text: string } | null {
+  const versions = readdirSync(gptPackagesRoot)
+    .filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
+    .sort(comparePackageVersions);
+  const latest = versions.at(-1);
+  if (!latest) return null;
+  const readmePath = join(gptPackagesRoot, latest, "README.md");
+  const instructionsRel = extractGptInstructionsPath(readText(readmePath));
+  if (!instructionsRel) return null;
+  return { path: instructionsRel, text: readText(resolve(repoRoot, instructionsRel)) };
+}
 
 function readText(path: string): string {
   return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
@@ -471,6 +640,37 @@ function main(): void {
   });
 
   issues.push(...validateReadinessExamples(blocks, contractText, promptText));
+  issues.push(...validateHandoffExamples(blocks, contractText, promptText));
+
+  const gptInstructions = currentGptInstructionsText();
+  if (!gptInstructions) {
+    issues.push({
+      file: "actions/review-gate-gpt",
+      field: "fixer handoff",
+      message: "missing current GPT instructions package",
+    });
+  } else {
+    issues.push(
+      ...validateTextSnippets(gptInstructions.path, gptInstructions.text, [
+        {
+          field: "fixer handoff",
+          snippet: "### Fixer handoff",
+          message: "missing needs-fix fixer handoff requirement",
+        },
+        {
+          field: "fixer handoff routing source",
+          snippet: "`OPERATOR.md` in the operator-profile repository",
+          message: "missing routing-source reference",
+        },
+        {
+          field: "fixer handoff routing unavailable",
+          snippet: "`routing: unavailable`",
+          message: "missing routing-unavailable fallback",
+        },
+      ]),
+    );
+    issues.push(...validateHandoffAssociation(gptInstructions.path, gptInstructions.text, GPT_HANDOFF_ASSOCIATION));
+  }
 
   if (issues.length > 0) {
     report(issues);

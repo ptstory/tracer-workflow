@@ -273,8 +273,8 @@ describe("verdict examples", () => {
   const blocks = extractVerdictBlocks(verdictExamples);
   const mergeCandidateBlocks = blocks.filter((block) => /^## review-gate:\s*merge-candidate\s*$/m.test(block));
 
-  test("contains fourteen conforming verdict blocks", () => {
-    expect(blocks).toHaveLength(14);
+  test("contains fifteen conforming verdict blocks", () => {
+    expect(blocks).toHaveLength(15);
   });
 
   test("covers verdict precedence for draft, human stops, and blockers", () => {
