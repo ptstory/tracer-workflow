@@ -29,14 +29,13 @@ do not establish workflow policy.
 | Review Gate poller | `tooling/review-gate-poller/` | Optional legacy automation; runtime decoupling is tracked by #184. | Parked integration, not a workflow authority or required deployment. |
 | Adopted upstream skills | Their upstream sources | Used only where a Tracer consumer explicitly names the dependency. Includes `gh-triage-queue`, `to-issues`, `requesting-code-review`, and `receiving-code-review` when separately adopted. | Tracer does not claim upstream deployment state or vendor upstream semantics. |
 
-## Personal policy and deployment observations
+## Adopter-specific deployment boundary
 
-Operator preferences, model selection, account details, installed paths,
-credentials, and single-machine or single-session evidence are outside this
-repository's public workflow contract. The private operator-profile repository
-is the separate home for operator-specific records. This reference identifies
-a placement boundary; it makes no claim about the records' current revision or
-a particular runtime's loading state.
+Model selection, account details, installed paths, credentials, and
+single-machine or single-session evidence are outside this public workflow
+contract. Each adopter keeps those records with its own runtime configuration.
+This inventory makes no claim about a particular deployment's current revision
+or loading state.
 
 ## Verification and ownership rules
 
