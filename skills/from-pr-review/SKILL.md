@@ -67,6 +67,25 @@ against actual check-run state, and hand back.
    A mismatch means stop without modifying files and report the observed and
    expected SHAs.
 
+   **Worktree relocation (never switch the launch directory's branch).** The
+   SHA check above applies to the PR worktree, not the directory the skill was
+   launched from. If the launch directory's `git rev-parse HEAD` differs from
+   the PR head SHA, do not switch branches there and do not run
+   `gh pr checkout` there: find the existing worktree on the PR head branch
+   with `git worktree list`, and continue the run from that path. If none
+   exists, create `~/.herdr/worktrees/<repo>/pr-<N>` from a local clone of the
+   repo and run `gh pr checkout <N>` inside the new worktree, then run every
+   later step with that path as the working directory. A launch-directory
+   mismatch alone posts no mismatch comment. Post a mismatch comment only
+   when the PR head itself differs from the SHA the run expected (for example
+   the trusted verdict's `head-sha`), not for a launch-directory mismatch.
+   If the launch toplevel is `~/.config/crush`, treat it the same way and
+   never operate inside it: relocate to the PR worktree without checking out
+   or modifying anything under `~/.config/crush`, which is the live Crush
+   config and never a usable clone for this skill. If no local clone of the
+   repo can be found (launch clone, `~/.herdr/worktrees/<repo>/`, or
+   `~/Code/<repo>`), post the blocker on the PR and stop.
+
 3. **Build the review-thread ledger.** Pull every unresolved review thread and
    review comment via `gh pr view <N> --json reviews,comments` plus the
    review-thread GraphQL query (REST does not expose thread resolution state —

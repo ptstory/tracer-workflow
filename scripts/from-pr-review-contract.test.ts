@@ -19,6 +19,14 @@ describe("from-pr-review return contract", () => {
     expect(skill).toMatch(/matches the trusted verdict's `head-sha` before editing/);
   });
 
+  test("relocates to the PR worktree instead of stopping on a launch-directory mismatch", () => {
+    expect(skill).toMatch(/If the launch directory's `git rev-parse HEAD` differs from\s+the PR head SHA, do not switch branches there and do not run\s+`gh pr checkout` there: find the existing worktree on the PR head branch\s+with `git worktree list`/);
+    expect(skill).toMatch(/continue the run from that path[\s\S]*?create `~\/\.herdr\/worktrees\/<repo>\/pr-<N>` from a local clone[\s\S]*?run `gh pr checkout <N>` inside the new worktree, then run every\s+later step with that path as the working directory/);
+    expect(skill).toMatch(/A launch-directory\s+mismatch alone posts no mismatch comment\. Post a mismatch comment only\s+when the PR head itself differs from the SHA the run expected/);
+    expect(skill).toMatch(/If the launch toplevel is `~\/\.config\/crush`, treat it the same way and\s+never operate inside it: relocate to the PR worktree without checking out\s+or modifying anything under `~\/\.config\/crush`/);
+    expect(skill).toMatch(/If no local clone of the\s+repo can be found \(launch clone, `~\/\.herdr\/worktrees\/<repo>\/`, or\s+`~\/Code\/<repo>`\), post the blocker on the PR and stop/);
+  });
+
   test("runs the authorized fix pass even when the next corrective round reaches the breaker", () => {
     expect(skill).toMatch(/Do not refuse a current `needs-fix`\s+pass because the next corrective review is expected to trip the circuit breaker;\s+execute its authorized `fix-now` rows and state that the subsequent review is\s+expected to return `needs-human`/);
   });
