@@ -571,6 +571,25 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(ghLog).not.toContain('"labels[]=gate:needs-human"');
   });
 
+  test("a pre-cutoff trusted verdict missing blocking-set parses as valid", () => {
+    const { result, ghLog, commentLog } = runWorkflow({
+      eventName: "workflow_call", prNumber: 98,
+      pullJson: { head: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, body: "Closes #97", labels: [] },
+      commentsJson: [{
+        ...currentReviewGateComment,
+        body: currentReviewGateComment.body.replace("blocking-set:\n", ""),
+        created_at: "2026-01-02T00:00:00Z",
+      }],
+      checkRunsJson: [], statusesJson: [{ context: "ci", state: "success", created_at: "2026-01-03T00:00:00Z" }],
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(commentLog).toContain("- latest marker parse: valid");
+    expect(commentLog).toContain("- review gate verdict: merge-candidate");
+    expect(commentLog).toContain("- readiness: true");
+    expect(ghLog).toContain('"labels[]=gate:merge-candidate"');
+  });
+
   test.each([
     ["invalid next action", currentReviewGateComment.body.replace(/next-action: [^\n]+/, "next-action: nonsense")],
     ["empty needs-fix blocking set", currentReviewGateComment.body.replace("merge-candidate", "needs-fix").replace("next-action: gh pr merge 98 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", `next-action: ${nextActionByVerdict["needs-fix"]}`)],
