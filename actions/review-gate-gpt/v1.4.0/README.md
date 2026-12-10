@@ -21,8 +21,8 @@ Builder fields: `../v1.2.0/builder.md`.
 - Every `needs-fix` verdict carries a `### Fixer handoff` block in the
   human-readable body (repository, issue, PR, harness, model, reasoning
   effort, session, substantive failed-head count, routing rationale), filled
-  from the operator routing source (`OPERATOR.md` in
-  `ptstory/operator-profile`) by reference only, per
+  from the operator routing source (`OPERATOR.md` in the
+  operator-profile repository) by reference only, per
   `skills/review-gate/references/verdict-contract.md`. The block is prose,
   not a parser field; `next-action:` is unchanged. If the routing source
   cannot be read, the block says `routing: unavailable` and names the

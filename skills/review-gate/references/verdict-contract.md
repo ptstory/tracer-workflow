@@ -113,7 +113,7 @@ line above stays exactly as templated.
 ```
 
 Apply the operator routing source for the repository; for ptstory that source
-is `OPERATOR.md` in `ptstory/operator-profile`. This contract references that
+is `OPERATOR.md` in the operator-profile repository. This contract references that
 source, it does not reproduce it: no routing table, threshold, or default
 model is copied into this repository. If the routing source cannot be read,
 say `routing: unavailable` in the block, name the missing source, and do not

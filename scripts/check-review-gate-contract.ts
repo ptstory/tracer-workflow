@@ -28,7 +28,7 @@ function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string
     },
     {
       field: "fixer handoff routing source",
-      snippet: "`OPERATOR.md` in `ptstory/operator-profile`",
+      snippet: "`OPERATOR.md` in the operator-profile repository",
       message: "missing routing-source reference",
     },
     {
@@ -594,7 +594,7 @@ function main(): void {
         },
         {
           field: "fixer handoff routing source",
-          snippet: "`OPERATOR.md` in `ptstory/operator-profile`",
+          snippet: "`OPERATOR.md` in the operator-profile repository",
           message: "missing routing-source reference",
         },
         {

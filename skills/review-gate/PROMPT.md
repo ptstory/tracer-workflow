@@ -142,7 +142,7 @@ Rules:
   comment format above to the human-readable body. It is descriptive prose,
   not a parser field, and never replaces or alters the `next-action:` line.
   Fill it from the operator routing source for the repository (for ptstory:
-  `OPERATOR.md` in `ptstory/operator-profile`); reference that source, do not
+  `OPERATOR.md` in the operator-profile repository); reference that source, do not
   reproduce its routing table here. The block carries repository, issue, PR,
   harness, model, reasoning effort, session (fresh or resumed), the
   issue-wide substantive failed-head count (distinct heads with substantive

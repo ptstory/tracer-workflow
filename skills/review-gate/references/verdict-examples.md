@@ -165,7 +165,7 @@ rebaseline: yes
 - reasoning effort: High
 - session: fresh
 - substantive failed heads: 1
-- routing rationale: default executor for the first substantive failed head on this issue, per OPERATOR.md in ptstory/operator-profile
+- routing rationale: default executor for the first substantive failed head on this issue, per OPERATOR.md in the operator-profile repository
 ```
 
 ## needs-fix (routing source unavailable)
@@ -197,7 +197,7 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/457
 - repository: ptstory/tracer-workflow
 - issue: #313 https://github.com/ptstory/tracer-workflow/issues/313
 - PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
-- routing: unavailable (OPERATOR.md in ptstory/operator-profile could not be read; model and effort not guessed)
+- routing: unavailable (OPERATOR.md in the operator-profile repository could not be read; model and effort not guessed)
 - session: fresh
 - substantive failed heads: 2
 ```
