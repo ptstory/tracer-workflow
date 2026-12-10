@@ -57,34 +57,45 @@ against actual check-run state, and hand back.
 1. **Identify the PR.** Resolve URL/number to `owner/repo#N`, the head branch, and
    the current head SHA. Record the base branch.
 
-2. **Checkout the branch.** Use the project's worktree convention (see the repo's
-   `AGENTS.md`; default to a worktree, not a raw checkout, if the repo says so).
-   If the repository defines no worktree convention and the PR branch is not
-   checked out, run `gh pr checkout <N> --repo <OWNER/REPO>`. Confirm the working
-   tree is clean before touching anything, then verify `git rev-parse HEAD`
-   exactly matches the PR's current head SHA captured in step 1. In step 3, also
-   verify that this SHA matches the trusted verdict's `head-sha` before editing.
-   A mismatch means stop without modifying files and report the observed and
-   expected SHAs.
-
-   **Worktree relocation (never switch the launch directory's branch).** The
-   SHA check above applies to the PR worktree, not the directory the skill was
-   launched from. If the launch directory's `git rev-parse HEAD` differs from
-   the PR head SHA, do not switch branches there and do not run
-   `gh pr checkout` there: find the existing worktree on the PR head branch
-   with `git worktree list`, and continue the run from that path. If none
-   exists, create `~/.herdr/worktrees/<repo>/pr-<N>` from a local clone of the
-   repo and run `gh pr checkout <N>` inside the new worktree, then run every
-   later step with that path as the working directory. A launch-directory
-   mismatch alone posts no mismatch comment. Post a mismatch comment only
-   when the PR head itself differs from the SHA the run expected (for example
-   the trusted verdict's `head-sha`), not for a launch-directory mismatch.
-   If the launch toplevel is `~/.config/crush`, treat it the same way and
-   never operate inside it: relocate to the PR worktree without checking out
-   or modifying anything under `~/.config/crush`, which is the live Crush
-   config and never a usable clone for this skill. If no local clone of the
-   repo can be found (launch clone, `~/.herdr/worktrees/<repo>/`, or
-   `~/Code/<repo>`), post the blocker on the PR and stop.
+2. **Resolve the target repo and PR worktree, then verify the head SHA there.**
+   Resolve the target repository and a safe PR worktree *before* any checkout,
+   branch switch, or mismatch-stop decision; never run `gh pr checkout` in the
+   launch checkout while resolving. In order:
+   (a) Take the target repo from the PR (`<OWNER/REPO>`), not from the launch
+   directory. If the launch toplevel is `~/.config/crush`, exclude it before
+   any checkout or edit and never operate inside it: it is the live Crush
+   config and never a usable clone for this skill. Relocate without checking
+   out or modifying anything under `~/.config/crush`.
+   (b) Find an existing worktree on the PR head branch via `git worktree list`
+   run in a clone of the target repo (excluding `~/.config/crush`), using the
+   project's worktree convention in its `AGENTS.md` when one is defined. If the
+   launch directory's `git rev-parse HEAD` differs from the PR head SHA, do not
+   switch branches there and do not run `gh pr checkout` there: continue the
+   run from the existing worktree on the PR head branch found this way.
+   (c) If none exists, a local clone of the target repo is required (launch
+   clone, `~/.herdr/worktrees/<repo>/`, or `~/Code/<repo>`). If no local clone
+   of the repo can be found, post the blocker on the PR and stop. Otherwise
+   create `~/.herdr/worktrees/<repo>/pr-<N>` from that local clone (or the
+   project-convention path) with `git worktree add`, and run
+   `gh pr checkout <N> --repo <OWNER/REPO>` inside the new worktree only if it
+   is not already on the PR head branch, then run every later step with that
+   path as the working directory.
+   (d) Only in the selected worktree: confirm the working tree is clean and
+   the repo/branch identity is the target PR's, then verify `git rev-parse HEAD`
+   exactly matches the PR's current head SHA captured in step 1. A selected
+   worktree that is on the PR branch but behind the captured remote head is
+   stale local state, not a remote mismatch: if it is clean and fast-forwardable,
+   refresh it in place (`git fetch origin <head-branch>` then
+   `git merge --ff-only origin/<head-branch>`) without overwriting local
+   changes or force-moving branches, and re-verify. If it is dirty or diverged,
+   stop without modifying files and report the observed and expected SHAs.
+   (e) In step 3, also verify that this SHA matches the trusted verdict's
+   `head-sha` before editing; a mismatch means stop without modifying files and
+   report the observed and expected SHAs. A launch-directory mismatch alone, or
+   a stale local worktree refreshed in (d), posts no mismatch comment. Post a
+   mismatch comment only when the PR head itself differs from the SHA the run
+   expected (for example the trusted verdict's `head-sha`).
+   The launch checkout's branch is never switched.
 
 3. **Build the review-thread ledger.** Pull every unresolved review thread and
    review comment via `gh pr view <N> --json reviews,comments` plus the

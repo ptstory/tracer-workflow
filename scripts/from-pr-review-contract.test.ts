@@ -16,15 +16,33 @@ describe("from-pr-review return contract", () => {
   test("checks out only the resolved PR head and trusted verdict SHA", () => {
     expect(skill).toMatch(/gh pr checkout <N> --repo <OWNER\/REPO>/);
     expect(skill).toMatch(/git rev-parse HEAD/);
-    expect(skill).toMatch(/matches the trusted verdict's `head-sha` before editing/);
+    expect(skill).toMatch(/matches the trusted verdict's\s+`head-sha` before editing/);
   });
 
   test("relocates to the PR worktree instead of stopping on a launch-directory mismatch", () => {
-    expect(skill).toMatch(/If the launch directory's `git rev-parse HEAD` differs from\s+the PR head SHA, do not switch branches there and do not run\s+`gh pr checkout` there: find the existing worktree on the PR head branch\s+with `git worktree list`/);
-    expect(skill).toMatch(/continue the run from that path[\s\S]*?create `~\/\.herdr\/worktrees\/<repo>\/pr-<N>` from a local clone[\s\S]*?run `gh pr checkout <N>` inside the new worktree, then run every\s+later step with that path as the working directory/);
-    expect(skill).toMatch(/A launch-directory\s+mismatch alone posts no mismatch comment\. Post a mismatch comment only\s+when the PR head itself differs from the SHA the run expected/);
-    expect(skill).toMatch(/If the launch toplevel is `~\/\.config\/crush`, treat it the same way and\s+never operate inside it: relocate to the PR worktree without checking out\s+or modifying anything under `~\/\.config\/crush`/);
-    expect(skill).toMatch(/If no local clone of the\s+repo can be found \(launch clone, `~\/\.herdr\/worktrees\/<repo>\/`, or\s+`~\/Code\/<repo>`\), post the blocker on the PR and stop/);
+    // One ordered procedure: resolution (a)-(c) precedes any checkout, and the
+    // only executable checkout is inside the newly created worktree.
+    const step2 = skill.slice(skill.indexOf("Resolve the target repo"), skill.indexOf("\n3. **Build"));
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(/If the launch toplevel is `~\/\.config\/crush`, exclude it before\s+any checkout or edit and never operate inside it[\s\S]*?without checking\s+out or modifying anything under `~\/\.config\/crush`/);
+    expect(step2).toMatch(/Find an existing worktree on the PR head branch via `git worktree list`[\s\S]*?If the\s+launch directory's `git rev-parse HEAD` differs from the PR head SHA, do not\s+switch branches there and do not run `gh pr checkout` there: continue the\s+run from the existing worktree on the PR head branch/);
+    expect(step2).toMatch(/If none exists[\s\S]*?If no local clone\s+of the repo can be found, post the blocker on the PR and stop[\s\S]*?create `~\/\.herdr\/worktrees\/<repo>\/pr-<N>` from that local clone[\s\S]*?run\s+`gh pr checkout <N> --repo <OWNER\/REPO>` inside the new worktree only if it\s+is not already on the PR head branch, then run every\s+later step with that\s+path as the working directory/);
+    // Stale local worktree is refreshed in place; dirty/diverged stops.
+    expect(step2).toMatch(/stale local state, not a remote mismatch: if it is clean and fast-forwardable,\s+refresh it in place \(`git fetch origin <head-branch>` then\s+`git merge --ff-only origin\/<head-branch>`\) without overwriting local\s+changes or force-moving branches, and re-verify\. If it is dirty or diverged,\s+stop without modifying files/);
+    expect(step2).toMatch(/A launch-directory mismatch alone, or\s+a stale local worktree refreshed in \(d\), posts no mismatch comment\. Post a\s+mismatch comment only\s+when the PR head itself differs from the SHA the run\s+expected/);
+    expect(step2).toMatch(/The launch checkout's branch is never switched/);
+    // Ordering guard: protected-config exclusion and worktree resolution come
+    // before the sole executable checkout; no unscoped fallback precedes them.
+    const configAt = step2.indexOf("exclude it before");
+    const listAt = step2.indexOf("git worktree list");
+    const checkoutAt = step2.indexOf("gh pr checkout <N> --repo");
+    expect(configAt).toBeGreaterThan(-1);
+    expect(listAt).toBeGreaterThan(configAt);
+    expect(checkoutAt).toBeGreaterThan(listAt);
+    // The old stop-on-mismatch checkout sequence must not survive anywhere in
+    // step 2 ahead of relocation (the appended-paragraph failure mode).
+    expect(step2).not.toMatch(/PR branch is not\s+checked out, run `gh pr checkout/);
+    expect(skill).not.toMatch(/default to a worktree, not a raw checkout[\s\S]{0,400}run `gh pr checkout <N> --repo <OWNER\/REPO>`/);
   });
 
   test("runs the authorized fix pass even when the next corrective round reaches the breaker", () => {
