@@ -36,7 +36,15 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Test
-        run: bun test
+        run: bun test --reporter=junit --reporter-outfile=test-results.xml
+      - name: Upload Bun test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bun-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results.xml
+          if-no-files-found: error
+          retention-days: 7
 
   typecheck:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
