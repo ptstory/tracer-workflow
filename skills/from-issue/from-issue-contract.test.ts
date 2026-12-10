@@ -167,14 +167,14 @@ describe("from-issue contract", () => {
     expect(prBodyContract).toContain("WORKFLOW.md rule 5 (draft means stopped)");
   });
 
-  test("runtime documents the Crush prompt exception without embedding it in workflow or skill", () => {
+  test("runtime contract keeps deployment choices outside Tracer workflow policy", () => {
     const runtime = read("../../RUNTIME.md");
     const workflow = read("../../WORKFLOW.md");
     const skillDoc = read("SKILL.md");
 
-    expect(runtime).toContain("internal/agent/templates/coder.md.tpl");
-    expect(runtime).toContain("critical rules 6 and 11");
-    expect(runtime).toContain("permission or sandbox configuration");
+    expect(runtime).toContain("portable runtime constraints");
+    expect(runtime).toContain("Adopter-selected tools and interactive sessions");
+    expect(runtime).toContain("Keep machine paths, account details, model routing, and installed-runtime observations outside this portable contract.");
     expect(workflow).not.toContain("coder.md.tpl");
     expect(skillDoc).not.toContain("coder.md.tpl");
   });
@@ -214,15 +214,14 @@ describe("from-issue contract", () => {
     expect(steps).toContain("when the budget denies, stop per step 12");
   });
 
-  test("records upstream diagnosis ownership, consumers, install path, and observed SHA-1", () => {
+  test("keeps upstream diagnosis semantics outside Tracer ownership", () => {
     const inventory = read("../../docs/architecture/WORKFLOW-STAGE-INVENTORY.md");
-    const row = inventory.split("\n").filter((line) => line.includes("| Adopted upstream diagnosis: `diagnosing-bugs` |"));
+    const row = inventory.split("\n").filter((line) => line.includes("| Adopted upstream skills |"));
 
     expect(row).toHaveLength(1);
-    expect(row[0]).toContain("Upstream `mattpocock/skills` owns the skill semantics");
-    expect(row[0]).toContain("Tracer `from-issue` and the crush-config verify-budget hook");
-    expect(row[0]).toContain("`~/.agents/skills/diagnosing-bugs/SKILL.md`");
-    expect(row[0]).toContain("2662d9110da86d5325959fc6246781d0fa87fdca");
+    expect(row[0]).toContain("Their upstream sources");
+    expect(row[0]).toContain("explicitly names the dependency");
+    expect(row[0]).toContain("does not claim upstream deployment state");
   });
 
   test("regression case 1 asserts the execution transition into the documented Steps", () => {
