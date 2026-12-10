@@ -2,7 +2,7 @@
 
 Tracer is a GitHub issue-to-PR workflow for AI-assisted coding, with evidence and review bound to the pull request's head commit.
 
-This is a personal workflow, deliberately heavier than a small change warrants, for work that spans sessions, needs review, or is expensive to misremember.
+The repository defines reusable workflow stages, skills, contracts, and tooling. Runtime and deployment choices belong to each adopter.
 
 ## The chain
 
@@ -22,33 +22,28 @@ This is a personal workflow, deliberately heavier than a small change warrants, 
 
 | Path | What it is | Status |
 |---|---|---|
-| [`skills/from-issue/`](./skills/from-issue/) | Issue execution contract | Active; implementation runs in Crush |
-| [`skills/from-pr-review/`](./skills/from-pr-review/) | Review-fix return contract | Active; fix passes run in Crush |
-| [`skills/review-gate/`](./skills/review-gate/) | Canonical review-gate contract | Active; applied by the `@review-gate` plugin |
-| [`actions/review-gate-gpt/`](./actions/review-gate-gpt/) | Custom GPT package | Available, but inactive as the review entry point |
-| [`tooling/review-gate-poller/`](./tooling/review-gate-poller/) | Legacy review-gate poller | Parked, not in use |
-| [`tooling/launch-lanes/`](./tooling/launch-lanes/) | Explicit-issue Crush lane launcher | Operator-run; dry-run supported; first prompt uses pane input only for a fresh lane (Herdr [#4732](https://github.com/herdrdev/herdr/issues/4732)) |
+| [`skills/from-issue/`](./skills/from-issue/) | Issue execution contract | Reusable; runtime selected by adopter |
+| [`skills/from-pr-review/`](./skills/from-pr-review/) | Review-fix return contract | Reusable; runtime selected by adopter |
+| [`skills/review-gate/`](./skills/review-gate/) | Canonical review-gate contract | Applied by an adopter-selected review surface |
+| [`actions/review-gate-gpt/`](./actions/review-gate-gpt/) | Versioned integration package | Optional; deployment is adopter-owned |
+| [`tooling/review-gate-poller/`](./tooling/review-gate-poller/) | Legacy review-gate poller integration | Optional; runtime decoupling is tracked in #184 |
+| [`tooling/launch-lanes/`](./tooling/launch-lanes/) | Explicit-issue lane launcher | Optional runtime integration; not part of workflow authority |
 | [`skills/next/`](./skills/next/) | Future next-work selector | Stub until #30 |
-| [`docs/architecture/WORKFLOW-STAGE-INVENTORY.md`](./docs/architecture/WORKFLOW-STAGE-INVENTORY.md) | Canonical stage sources, consumers, deployments, and observed drift | Read-only inventory; #81 owns mechanical checks |
+| [`docs/architecture/WORKFLOW-STAGE-INVENTORY.md`](./docs/architecture/WORKFLOW-STAGE-INVENTORY.md) | Repository-owned stage authorities and consumers | Read-only source map; deployment observations are adopter-specific |
 
 ## Using a piece of it
 
-Tracer's custom skills live in `skills/`. From the repository root, link an individual skill into the runtime skills directory (here, `from-issue`):
+Tracer's custom skills live in `skills/`. Configure the runtime you choose to load the relevant skill directories; installation locations and mechanisms vary by adopter. Keep the repository source authoritative when linking or copying skills.
 
-```sh
-mkdir -p "$HOME/.agents/skills"
-ln -s "$PWD/skills/from-issue" "$HOME/.agents/skills/from-issue"
-```
-
-The Custom GPT package is under [`actions/review-gate-gpt/`](./actions/review-gate-gpt/). The active `@review-gate` plugin implementation is not checked into this repository; `actions/review-gate-plugin/` does not exist, and issue [#195](https://github.com/ptstory/tracer-workflow/issues/195) tracks the plugin source. For local setup diagnostics, see [`tooling/doctor/`](./tooling/doctor/).
+The versioned Review Gate integration package is under [`actions/review-gate-gpt/`](./actions/review-gate-gpt/). Runtime integrations and setup diagnostics are optional and do not replace the workflow contracts or GitHub's durable state.
 
 ## What runs it today
 
-Planning and interactive review use ChatGPT web or Claude web; `to-tickets` is an optional upstream planning method and issues can also be filed directly. Crush runs implementation and fix passes. GitHub issues, pull requests, comments, commits, and check runs hold durable workflow state. The active review gate is the `@review-gate` ChatGPT plugin in a fresh conversation. See [RUNTIME.md](./RUNTIME.md) for current bindings; the review-gate poller is parked.
+Planning, implementation, and review tools are selected by each adopter; issues may be filed directly or through an optional upstream planning method. GitHub issues, pull requests, comments, commits, and check runs hold durable workflow state. Review surfaces and local integrations apply the contracts but do not replace that authority. See [RUNTIME.md](./RUNTIME.md) for portable integration boundaries.
 
 ## Reference
 
 - [Workflow contract](./WORKFLOW.md)
-- [Workflow-stage authority and deployment inventory](./docs/architecture/WORKFLOW-STAGE-INVENTORY.md)
+- [Workflow-stage authority and source inventory](./docs/architecture/WORKFLOW-STAGE-INVENTORY.md)
 - [Context and vocabulary](./CONTEXT.md)
 - [Review-gate verdict contract](./skills/review-gate/references/verdict-contract.md)

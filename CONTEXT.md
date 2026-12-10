@@ -10,7 +10,8 @@ means; the repository determines which labels exist.
 
 Where a stage runs. There are three planes: the **planning plane**, **execution
 plane**, and **coordination plane**. Their responsibilities are stable even when
-the tools implementing them change; current tool bindings live in `RUNTIME.md`.
+the tools implementing them change; portable runtime boundaries live in
+`RUNTIME.md`, while each adopter selects its own bindings.
 Only the coordination plane is durable. A stage may move between the other two
 without changing the workflow because every stage reads and writes GitHub
 artifacts instead of session state.

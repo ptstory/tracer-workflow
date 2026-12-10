@@ -501,10 +501,10 @@ function validateReadinessExamples(blocks: string[], contractText: string, promp
     }
   }
   const docsOnlyContractSnippets = [
-    "`RADAR.md` is excluded because its append-only contract is checked separately.",
     "`CONTEXT.md`, `WORKFLOW.md`, `AGENTS.md`, `.agents/repo-context.md` (delegated operational and safety policy), `skills/**`, `actions/**`, `prompts/**`, workflow and Review Gate contract files, and all other paths are not allowlisted.",
     "Any non-allowlisted path, including a mixed PR, uses the ordinary path-coverage rules below.",
     "The `pr-body` check must pass even when it is not a branch-required check.",
+    "These paths remain allowlisted only while they contain portable adopter-neutral documentation.",
   ];
   for (const snippet of docsOnlyContractSnippets) {
     if (!normalizedContract.includes(normalizeWhitespace(snippet))) {

@@ -34,12 +34,13 @@ describe("workflow and context operational contract", () => {
       "`README.md`, `RUNTIME.md`, `STACK.md`, and `docs/**`.",
     );
     expect(verdictContract.match(/^- Docs-only allowlist:/gm)).toHaveLength(1);
+    expect(verdictContract).toMatch(/These paths remain allowlisted only while they contain portable adopter-neutral\s+documentation\./);
     expect(verdictContract).toMatch(/`CONTEXT\.md`, `WORKFLOW\.md`, `AGENTS\.md`,/);
     expect(verdictContract).toMatch(/Any non-allowlisted path, including a mixed PR, uses the\s+ordinary path-coverage rules below\./);
     expect(verdictContract).toMatch(/and at least one applicable required check exercises the changed paths\./);
   });
 
-  test("covers every stage declared in the workflow table", () => {
+  test("covers every stage declared in the workflow table and states adopter boundaries", () => {
     const declaredStages = Array.from(workflow.matchAll(/^\| `([^`]+)` \|/gm), (match) => match[1]);
 
     expect(declaredStages.length).toBeGreaterThan(0);
@@ -49,6 +50,14 @@ describe("workflow and context operational contract", () => {
     for (const stage of ["gh-triage-queue", "to-issues", "requesting-code-review", "receiving-code-review"]) {
       expect(stageInventory).toContain(`\`${stage}\``);
     }
+    expect(stageInventory).toMatch(/runtime selection, installation configuration, and per-machine evidence/i);
+    expect(stageInventory).toContain("operator-profile repository");
+    expect(stageInventory).not.toContain("Luna/max");
+    expect(stageInventory).not.toContain("ChatGPT web");
+    expect(stageInventory).not.toContain("Claude web");
+    expect(stageInventory).not.toContain("OpenCode");
+    expect(stageInventory).not.toContain("/Users/");
+    expect(stageInventory).not.toContain(".local/state");
   });
 
   test("routes substantive planning through continuity preflight and preserves exemptions", () => {
@@ -62,14 +71,16 @@ describe("workflow and context operational contract", () => {
     expect(agentBrief).toMatch(/Do not repeat it for execution of an\s+existing issue with a complete contract or routine CI\/review\/status handling\./);
   });
 
-  test("gives every canonical inventory row an evidence and drift status", () => {
-    const inventoryTable = stageInventory.split("## Canonical stage inventory")[1]?.split("## Personal policy boundary")[0] ?? "";
+  test("keeps inventory rows limited to authority, consumer, and adopter-specific deployment status", () => {
+    const inventoryTable = stageInventory.split("## Canonical stage inventory")[1]?.split("## Personal policy and deployment observations")[0] ?? "";
     const inventoryRows = inventoryTable.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| Stage / policy"));
 
     expect(inventoryRows.length).toBeGreaterThan(0);
     for (const row of inventoryRows) {
-      expect(row.split("|")).toHaveLength(9);
-      expect(row).toMatch(/\*\*(clean|drift|unverifiable)\*\*/);
+      expect(row.split("|")).toHaveLength(6);
+      expect(row).toMatch(/adopter|upstream|Tracer-owned|per artifact|runtime|contract|selector|integration/i);
     }
+    expect(stageInventory).toMatch(/runtime selection, installation configuration, and per-machine evidence/i);
+    expect(stageInventory).toContain("operator-profile repository");
   });
 });
