@@ -12,8 +12,9 @@ transcripts are disposable.
 
 If you're reading this because you forgot what the workflow was: the chain is
 below, the skills are in `skills/`, the plain reusable prompts are in `prompts/`,
-and the four repo-owned rules are the evidence-bundle contract, the slice-contract
-rule, the check-run gate, and durable blocker / verified-failure recovery.
+and the five repo-owned rules are the evidence-bundle contract, the slice-contract
+rule, the check-run gate, durable blocker / verified-failure recovery, and
+draft-means-stopped.
 `from-issue` is the execution stage for a `ready-for-agent` issue, or for a
 validated pasted implementation handoff / durable agent brief that has been
 accepted as equivalent execution input; it resumes the same issue/worktree when
@@ -104,7 +105,7 @@ or a validated pasted durable agent brief are all execution inputs once
 validated; the later review stages are separate contracts, not nested inside
 `from-issue`.
 
-## The four repo-owned rules
+## The five repo-owned rules
 
 Tracer adds these rules because the adopted skills trust reported command output.
 That creates a narrated-confidence failure mode.
@@ -134,6 +135,17 @@ ambiguous, stale, or weaker than needed, stop planning or implementation and
 request the contract first.
 
 **4. Durable blocker / verified-failure recovery.** If a blocker is durable or a failure is verified and cannot be recovered in the current worktree, `from-issue` stops with a blocker handoff that names the blocker, the failure, and the next recovery contract. It does not flatten that recovery into review, check-run, or merge. The terminal outcomes are limited to: PR opened with closing issue reference + evidence bundle; existing PR/worktree resumed and advanced; explicit durable blocker naming the exact missing prerequisite or decision; verified failure with the exact recovery state persisted.
+
+**5. Draft means stopped.** A PR's draft state means exactly one thing: the
+implementing agent did not finish. A normally completed run (`from-issue`
+acceptance criteria addressed, verification run, current-head CI result
+recorded; a completed `from-pr-review` fix pass) opens or marks the PR ready
+for review, never as a draft. A run that ends at a stop condition with pushed
+partial work (blocked, needs a human decision, verification failing, out of
+scope) leaves the PR a draft and posts one PR comment naming the stop
+condition and the single next action. If a target repo's own contributing
+rules require drafts, follow the repo and note it in the PR body. This is the
+only statement of the rule; skills and the PR-body contract point here.
 
 > Case study: Issue 6 / PR 8 failed because the downstream slice was allowed to
 > proceed before the upstream contract it depended on was made explicit.
