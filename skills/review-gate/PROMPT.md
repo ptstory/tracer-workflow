@@ -94,6 +94,17 @@ rebaseline-reason: <exact operator-provided reason when this is an explicit same
 ### Post-merge
 - confirm Closes #<n> closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff (needs-fix only)
+- repository: <owner/name>
+- issue: #<n> <issue URL>
+- PR: #<n> <PR URL>
+- harness: <per routing source>
+- model: <per routing source>
+- reasoning effort: <per routing source>
+- session: <fresh | resumed>
+- substantive failed heads: <count>
+- routing rationale: <one line>
 ```
 
 Rules:
@@ -127,6 +138,19 @@ Rules:
   - `needs-human`: `next-action: gh pr view N --web` for a human to inspect
     and decide the named policy, scope, or circuit-breaker question; never
     launch an automated fix pass.
+- On every `needs-fix` verdict, add the `### Fixer handoff` block shown in the
+  comment format above to the human-readable body. It is descriptive prose,
+  not a parser field, and never replaces or alters the `next-action:` line.
+  Fill it from the operator routing source for the repository (for ptstory:
+  `OPERATOR.md` in `ptstory/operator-profile`); reference that source, do not
+  reproduce its routing table here. The block carries repository, issue, PR,
+  harness, model, reasoning effort, session (fresh or resumed), the
+  issue-wide substantive failed-head count (distinct heads with substantive
+  failed verdicts across every PR for the issue, excluding unchanged-head
+  reruns, infrastructure/reviewer-execution failures, and verdicts whose
+  `blocking-set` is exactly `PR body`), and a one-line routing rationale. If
+  the routing source cannot be read, write `routing: unavailable` in the
+  block, name the missing source, and do not guess a model or effort.
 - Derive `review-round` as the number of prior conforming verdict comments for
   the current spec baseline. For historical comments emitted before this
   `next-action:` requirement, count a trusted comment with the marker and the

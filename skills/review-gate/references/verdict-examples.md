@@ -155,6 +155,51 @@ rebaseline: yes
 ### Post-merge
 - confirm Closes #456 closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #312 https://github.com/ptstory/tracer-workflow/issues/312
+- PR: #456 https://github.com/ptstory/tracer-workflow/pull/456
+- harness: Crush
+- model: Example Model X
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 1
+- routing rationale: default executor for the first substantive failed head on this issue, per OPERATOR.md in ptstory/operator-profile
+```
+
+## needs-fix (routing source unavailable)
+
+```verdict
+## review-gate: needs-fix
+
+head-sha: cd0123456789abcdef0123456789abcdef012345
+review-round: 1
+reviewed-files: 5
+blocking-set: src/config.ts
+next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/457
+
+### Standards
+- [high] [fix-now] src/config.ts — missing validation on the write path.
+
+### Spec
+- No blocking findings.
+
+### Merge preconditions
+- head is still cd0123456789abcdef0123456789abcdef012345
+- fix-now findings resolved
+
+### Post-merge
+- confirm Closes #313 closed the issue
+- next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #313 https://github.com/ptstory/tracer-workflow/issues/313
+- PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
+- routing: unavailable (OPERATOR.md in ptstory/operator-profile could not be read; model and effort not guessed)
+- session: fresh
+- substantive failed heads: 2
 ```
 
 ## needs-fix (draft PR with PR-body contract violation)

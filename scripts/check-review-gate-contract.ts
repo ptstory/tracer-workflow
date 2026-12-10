@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { readFileSync } from "node:fs";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
@@ -17,6 +17,110 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const contractPath = resolve(repoRoot, "skills/review-gate/references/verdict-contract.md");
 const examplesPath = resolve(repoRoot, "skills/review-gate/references/verdict-examples.md");
 const promptPath = resolve(repoRoot, "skills/review-gate/PROMPT.md");
+const gptPackagesRoot = resolve(repoRoot, "actions/review-gate-gpt");
+
+function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string; snippet: string; message: string }> {
+  return [
+    {
+      field: "fixer handoff",
+      snippet: "### Fixer handoff",
+      message: "missing needs-fix fixer handoff requirement",
+    },
+    {
+      field: "fixer handoff routing source",
+      snippet: "`OPERATOR.md` in `ptstory/operator-profile`",
+      message: "missing routing-source reference",
+    },
+    {
+      field: "fixer handoff routing unavailable",
+      snippet: routeUnavailableSnippet,
+      message: "missing routing-unavailable fallback",
+    },
+    {
+      field: "fixer handoff failed-head count",
+      snippet: "distinct heads with substantive failed verdicts",
+      message: "missing failed-head count definition",
+    },
+  ];
+}
+
+const HANDOFF_SNIPPETS = handoffSnippets("`routing: unavailable`");
+const PROMPT_HANDOFF_SNIPPETS = handoffSnippets("write `routing: unavailable`");
+
+const HANDOFF_FIELDS = [
+  "repository:",
+  "issue:",
+  "PR:",
+  "harness:",
+  "model:",
+  "reasoning effort:",
+  "session:",
+  "substantive failed heads:",
+  "routing rationale:",
+] as const;
+
+function handoffBlocks(blocks: string[]): string[] {
+  return blocks.filter((block) => block.includes("### Fixer handoff"));
+}
+
+function validateHandoffExamples(blocks: string[], contractText: string, promptText: string): Issue[] {
+  const issues: Issue[] = [];
+  const file = "skills/review-gate/references/verdict-examples.md";
+  const needsFixBlocks = blocks.filter((block) => block.startsWith("## review-gate: needs-fix"));
+
+  const complete = needsFixBlocks.some((block) =>
+    HANDOFF_FIELDS.every((field) => block.includes(`- ${field}`)),
+  );
+  if (!complete) {
+    issues.push({ file, field: "fixer handoff", message: "missing complete needs-fix fixer handoff example" });
+  }
+
+  const unavailable = needsFixBlocks.some((block) => block.includes("- routing: unavailable"));
+  if (!unavailable) {
+    issues.push({ file, field: "fixer handoff", message: "missing routing: unavailable example" });
+  }
+
+  issues.push(
+    ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, HANDOFF_SNIPPETS),
+  );
+  issues.push(
+    ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, PROMPT_HANDOFF_SNIPPETS),
+  );
+
+  return issues;
+}
+
+function comparePackageVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, "").split(".").map(Number);
+  const pb = b.replace(/^v/, "").split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function extractGptInstructionsPath(readme: string): string | null {
+  for (const line of readme.split("\n")) {
+    if (!line.startsWith("|") || !line.includes("Instructions")) continue;
+    for (const match of line.matchAll(/`([^`]+)`/g)) {
+      if (match[1].endsWith("custom-gpt-instructions.md")) return match[1];
+    }
+  }
+  return null;
+}
+
+function currentGptInstructionsText(): { path: string; text: string } | null {
+  const versions = readdirSync(gptPackagesRoot)
+    .filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
+    .sort(comparePackageVersions);
+  const latest = versions.at(-1);
+  if (!latest) return null;
+  const readmePath = join(gptPackagesRoot, latest, "README.md");
+  const instructionsRel = extractGptInstructionsPath(readText(readmePath));
+  if (!instructionsRel) return null;
+  return { path: instructionsRel, text: readText(resolve(repoRoot, instructionsRel)) };
+}
 
 function readText(path: string): string {
   return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
@@ -471,6 +575,36 @@ function main(): void {
   });
 
   issues.push(...validateReadinessExamples(blocks, contractText, promptText));
+  issues.push(...validateHandoffExamples(blocks, contractText, promptText));
+
+  const gptInstructions = currentGptInstructionsText();
+  if (!gptInstructions) {
+    issues.push({
+      file: "actions/review-gate-gpt",
+      field: "fixer handoff",
+      message: "missing current GPT instructions package",
+    });
+  } else {
+    issues.push(
+      ...validateTextSnippets(gptInstructions.path, gptInstructions.text, [
+        {
+          field: "fixer handoff",
+          snippet: "### Fixer handoff",
+          message: "missing needs-fix fixer handoff requirement",
+        },
+        {
+          field: "fixer handoff routing source",
+          snippet: "`OPERATOR.md` in `ptstory/operator-profile`",
+          message: "missing routing-source reference",
+        },
+        {
+          field: "fixer handoff routing unavailable",
+          snippet: "`routing: unavailable`",
+          message: "missing routing-unavailable fallback",
+        },
+      ]),
+    );
+  }
 
   if (issues.length > 0) {
     report(issues);

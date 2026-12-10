@@ -91,6 +91,42 @@ references and the reviewed SHA substituted:
 - `needs-human`: `next-action: gh pr view N --web` so a human can make the
   named decision. Never send an automated fixer to this state.
 
+### Fixer handoff (`needs-fix` only)
+
+Every `needs-fix` verdict comment also carries, in its human-readable body, a
+handoff block the operator can launch the fixer from without looking anything
+up. This block is descriptive prose, not a parser field: it adds no required
+field below the marker, and readers ignore its contents. The `next-action:`
+line above stays exactly as templated.
+
+```
+### Fixer handoff
+- repository: <owner/name>
+- issue: #<n> <issue URL>
+- PR: #<n> <PR URL>
+- harness: <harness that should run the fixer, per the routing source>
+- model: <executor model, per the routing source>
+- reasoning effort: <effort, per the routing source>
+- session: <fresh | resumed>
+- substantive failed heads: <count>
+- routing rationale: <one line>
+```
+
+Apply the operator routing source for the repository; for ptstory that source
+is `OPERATOR.md` in `ptstory/operator-profile`. This contract references that
+source, it does not reproduce it: no routing table, threshold, or default
+model is copied into this repository. If the routing source cannot be read,
+say `routing: unavailable` in the block, name the missing source, and do not
+guess a model or effort; the remaining fields are still filled in where they
+do not depend on routing.
+
+The failed-head count is issue-wide across every PR for the issue: the number
+of distinct heads with substantive failed verdicts in the trusted verdict
+history. It excludes reruns of unchanged heads, infrastructure and
+reviewer-execution failures, and verdicts whose `blocking-set` is exactly
+`PR body`. State the count and a one-line routing rationale that names the
+rule the routing source supplied for this round.
+
 ## Verdict comments are append-only
 
 Verdict comments are append-only. Do not edit a prior gate comment in place,
