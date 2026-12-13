@@ -39,32 +39,33 @@ Do this:
    Gate Readiness reporter's comment as a substitute for this review's evidence.
    Record whether current-head evidence is absent, pending, failed/cancelled, or
    passed; do not count results from another SHA.
-4. If this is round `0`, run a full review with two independent axes —
+4. For tracer-workflow, current-head runner-generated test reports are the source for changed test node IDs when available. Select the report associated with the latest applicable test check per app/name; validate its run ID, attempt, head, base, tested commit, and tested tree against GitHub metadata. Do not fall back to a superseded, missing, expired, or mismatched report. A report whose provenance does not match the latest check is not passing-node evidence. Preserve changed-node/diff coupling: only exact changed test IDs with a passing result in a valid current-head report substantiate changed coverage.
+5. If this is round `0`, run a full review with two independent axes —
    Standards and Spec — preserving each axis's own order, without reranking or
    merging findings across axes. Within those axes, cover severity-tagged
    findings, a security pass where the diff touches
    auth/input/endpoints/secrets/crypto/infra, spec alignment against the
    issue's acceptance criteria, and coverage gaps.
-5. If this is round `N > 0`, treat the labeled prior blocking set and labeled
+6. If this is round `N > 0`, treat the labeled prior blocking set and labeled
    diff as the primary review material. You may consult the full tree only to
    verify a finding derived from those labeled inputs, never to discover a new
    finding outside them. Within that constraint, review regressions introduced
    by the labeled diff and anything in the binding contract that the labeled
    diff newly violates.
-6. If this is round `N > 0`, compare the current evidence bundle against the
+7. If this is round `N > 0`, compare the current evidence bundle against the
    prior round's evidence bundle. For any claim of added or changed coverage,
    require new or modified test node IDs in the diff since the previously
-   reviewed SHA, and verify those exact IDs are present in runner-generated
-   output showing they passed at the current head. A changed test ID with a
+   reviewed SHA, and verify those exact IDs are present in the latest applicable,
+   provenance-validated runner-generated output showing they passed at the current head. A changed test ID with a
    green current-head result is consistent even when the aggregate test count is
    unchanged, including when an invalid test was replaced. If a coverage claim
    lacks matching changed test IDs or current-head green runner output, emit it
    as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve `blocked`
    for missing or incomplete current-head CI/readiness evidence needed to
    determine the check-run gate.
-7. Classify findings only with the contract dispositions: `fix-now`,
+8. Classify findings only with the contract dispositions: `fix-now`,
    `follow-up-issue`, `defer`, `reject`, `needs-human`.
-8. Post the result as a PR comment in the exact format below. Do not attempt a
+9. Post the result as a PR comment in the exact format below. Do not attempt a
    formal REQUEST_CHANGES review — GitHub blocks that on self-authored PRs; the
    verdict lives in the comment body.
 

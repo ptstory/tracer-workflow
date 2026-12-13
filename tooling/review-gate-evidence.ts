@@ -6,10 +6,13 @@ type CheckRun = {
   name?: string;
   app?: { slug?: string };
   run_number?: number;
-  run_attempt?: number;
+  run_attempt?: number | null;
   run_started_at?: string;
   started_at?: string;
   created_at?: string;
+  details_url?: string;
+  external_id?: string;
+  check_suite?: { id?: number };
   status?: string;
   conclusion?: string | null;
   event?: string;
@@ -26,11 +29,34 @@ type EvidenceState = "absent" | "pending" | "failed/cancelled" | "passed";
 
 type EvidencePages = (endpoint: string) => Promise<unknown[]>;
 
+export type TestReportProvenance = {
+  repository: string;
+  event: string;
+  workflow: string;
+  run_id: number;
+  run_number: number;
+  run_attempt: number;
+  head_sha: string;
+  base_sha: string;
+  head_tree_sha: string;
+  base_tree_sha: string;
+  tested_sha: string;
+  tested_tree_sha: string;
+};
+
 export type ReviewGateEvidence = {
   head_sha: string;
   state: EvidenceState;
   check_runs: CheckRun[];
   statuses: CommitStatus[];
+};
+
+export type TestReportSelection = {
+  state: "valid" | "absent" | "invalid";
+  check_run?: CheckRun;
+  artifact_name: string;
+  provenance?: TestReportProvenance;
+  reason?: string;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -59,15 +85,22 @@ function collectStatuses(pages: unknown[]): CommitStatus[] {
   });
 }
 
+function checkRunAssociation(checkRun: CheckRun): { runId: number; attempt: number; jobId: number } {
+  const match = checkRun.details_url?.match(/\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?\/job\/(\d+)/);
+  return { runId: Number(match?.[1] ?? 0), attempt: Number(match?.[2] ?? 0), jobId: Number(match?.[3] ?? 0) };
+}
+
 function selectLatestCheckRuns(checkRuns: CheckRun[]): CheckRun[] {
   const latestByCheck = new Map<string, CheckRun>();
   const sortedCheckRuns = [...checkRuns].sort((left, right) => {
     const leftRunStarted = left.run_started_at ?? left.started_at ?? left.created_at ?? "";
     const rightRunStarted = right.run_started_at ?? right.started_at ?? right.created_at ?? "";
+    const leftAssociation = checkRunAssociation(left);
+    const rightAssociation = checkRunAssociation(right);
     return (left.app?.slug ?? "").localeCompare(right.app?.slug ?? "")
       || (left.name ?? "").localeCompare(right.name ?? "")
-      || (left.run_number ?? 0) - (right.run_number ?? 0)
-      || (left.run_attempt ?? 0) - (right.run_attempt ?? 0)
+      || (left.run_number ?? leftAssociation.runId) - (right.run_number ?? rightAssociation.runId)
+      || (left.run_attempt ?? leftAssociation.attempt) - (right.run_attempt ?? rightAssociation.attempt)
       || leftRunStarted.localeCompare(rightRunStarted)
       || (left.id ?? 0) - (right.id ?? 0);
   });
@@ -117,6 +150,86 @@ export async function acquireReviewGateEvidence(
     statuses,
   };
 }
+
+export type TestReportArtifact = {
+  id: number;
+  name: string;
+  expired: boolean;
+  workflow_run?: { id: number; head_sha: string };
+};
+
+export type AssociatedWorkflowRun = {
+  id: number;
+  run_number: number;
+  run_attempt: number;
+  head_sha: string;
+  event: string;
+  pull_requests?: Array<{ head: { sha: string }; base: { sha: string } }>;
+  test_job_id?: number;
+};
+
+export type TestedCommit = {
+  sha: string;
+  tree: { sha: string };
+  parents: Array<{ sha: string }>;
+};
+
+export function validateLatestTestReport(
+  checkRuns: CheckRun[],
+  artifacts: TestReportArtifact[],
+  workflowRun: AssociatedWorkflowRun,
+  provenance: TestReportProvenance | undefined,
+  testedCommit: TestedCommit | undefined,
+  headCommit: Pick<TestedCommit, "sha" | "tree"> | undefined,
+  baseCommit: Pick<TestedCommit, "sha" | "tree"> | undefined,
+  expected: { owner: string; repo: string; headSha: string },
+): TestReportSelection {
+  const latestTestCheck = selectLatestCheckRuns(checkRuns).find((checkRun) => checkRun.name === "test" && checkRun.app?.slug === "github-actions");
+  if (!latestTestCheck) {
+    return { state: "absent", artifact_name: "", reason: "No GitHub Actions test check exists for this head" };
+  }
+  const runIdMatch = latestTestCheck.details_url?.match(/\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?\/job\/(\d+)/);
+  if (!runIdMatch || Number(runIdMatch[1]) !== workflowRun.id || Number(runIdMatch[3]) !== workflowRun.test_job_id
+    || latestTestCheck.id !== workflowRun.test_job_id
+    || (runIdMatch[2] !== undefined && Number(runIdMatch[2]) !== workflowRun.run_attempt)
+    || (latestTestCheck.run_attempt != null && latestTestCheck.run_attempt !== workflowRun.run_attempt)) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: "", reason: "The latest test check is not associated with the supplied workflow run attempt" };
+  }
+  const artifactName = `bun-test-results-${workflowRun.id}-${workflowRun.run_attempt}`;
+  const matchingArtifacts = artifacts.filter((artifact) => artifact.name === artifactName && artifact.workflow_run?.id === workflowRun.id);
+  if (matchingArtifacts.length !== 1 || matchingArtifacts[0].expired) {
+    return { state: "absent", check_run: latestTestCheck, artifact_name: artifactName, reason: "The latest test attempt has no unique, unexpired report artifact" };
+  }
+  const artifact = matchingArtifacts[0];
+  if (artifact.workflow_run?.head_sha !== expected.headSha || latestTestCheck.head_sha !== expected.headSha
+    || workflowRun.head_sha !== expected.headSha || workflowRun.pull_requests?.[0]?.head.sha !== expected.headSha) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: artifactName, reason: "The selected check, run, or artifact belongs to a different PR head" };
+  }
+  if (workflowRun.event !== "pull_request" || workflowRun.pull_requests?.length !== 1) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: artifactName, reason: "The workflow run is not associated with exactly one pull request" };
+  }
+  const pullRequest = workflowRun.pull_requests[0];
+  const expectedRepository = `${expected.owner}/${expected.repo}`;
+  if (!provenance || !testedCommit || !headCommit || !baseCommit) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: artifactName, reason: "The report provenance or commit metadata is unavailable" };
+  }
+  if (provenance.repository !== expectedRepository || provenance.event !== workflowRun.event || provenance.workflow !== "CI"
+    || provenance.run_id !== workflowRun.id || provenance.run_number !== workflowRun.run_number
+    || provenance.run_attempt !== workflowRun.run_attempt || provenance.head_sha !== expected.headSha
+    || provenance.base_sha !== pullRequest.base.sha || provenance.tested_sha !== testedCommit.sha
+    || provenance.tested_tree_sha !== testedCommit.tree.sha || provenance.head_tree_sha !== headCommit.tree.sha
+    || provenance.base_tree_sha !== baseCommit.tree.sha
+    || headCommit.sha !== expected.headSha || baseCommit.sha !== pullRequest.base.sha
+    || !/^[0-9a-f]{40}$/.test(provenance.tested_tree_sha)) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: artifactName, provenance, reason: "The report provenance does not match the selected check, workflow run, PR, or commit trees" };
+  }
+  const parentShas = testedCommit.parents.map((parent) => parent.sha);
+  if (parentShas.length !== 2 || parentShas[0] !== baseCommit.sha || parentShas[1] !== headCommit.sha) {
+    return { state: "invalid", check_run: latestTestCheck, artifact_name: artifactName, provenance, reason: "The checked-out commit is not the PR merge tree for the recorded base and head" };
+  }
+  return { state: "valid", check_run: latestTestCheck, artifact_name: artifactName, provenance };
+}
+
 
 function getPagesWithGh(endpoint: string): Promise<unknown[]> {
   const result = spawnSync("gh", ["api", "--paginate", "--slurp", endpoint], { encoding: "utf8" });
