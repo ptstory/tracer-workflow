@@ -112,13 +112,12 @@ line above stays exactly as templated.
 - routing rationale: <one line>
 ```
 
-Apply the operator routing source for the repository; for ptstory that source
-is `OPERATOR.md` in the operator-profile repository. This contract references that
-source, it does not reproduce it: no routing table, threshold, or default
-model is copied into this repository. If the routing source cannot be read,
-say `routing: unavailable` in the block, name the missing source, and do not
-guess a model or effort; the remaining fields are still filled in where they
-do not depend on routing.
+Apply the adopter's authoritative runtime-routing source for each repository.
+This contract references that source without reproducing its values: no routing
+table, threshold, harness, model, or default effort is copied into this
+repository. If the adopter's routing source cannot be read, say
+`routing: unavailable` in the block, identify the missing source, and do not
+guess a harness, model, or effort; fill in independent fields where possible.
 
 The failed-head count is issue-wide across every PR for the issue: the number
 of distinct heads with substantive failed verdicts in the trusted verdict
@@ -297,11 +296,11 @@ itself.
 configuration.
 
 - Docs-only allowlist: `README.md`, `RUNTIME.md`, `STACK.md`, and `docs/**`.
-  `RADAR.md` is excluded because its append-only contract is checked separately.
-  `CONTEXT.md`, `WORKFLOW.md`, `AGENTS.md`, `.agents/repo-context.md` (delegated
-  operational and safety policy), `skills/**`, `actions/**`, `prompts/**`, workflow
-  and Review Gate contract files, and all other paths are not allowlisted. File
-  extensions do not grant an exception.
+  These paths remain allowlisted only while they contain portable adopter-neutral
+  documentation. `CONTEXT.md`, `WORKFLOW.md`, `AGENTS.md`, `.agents/repo-context.md`
+  (delegated operational and safety policy), `skills/**`, `actions/**`, `prompts/**`,
+  workflow and Review Gate contract files, and all other paths are not allowlisted.
+  File extensions do not grant an exception.
 - Docs-only path: when every changed path matches the docs-only allowlist, replace
   changed-path exercise with all applicable required checks green at the current
   head (when configured), a passing `pr-body` check at the current head, and a

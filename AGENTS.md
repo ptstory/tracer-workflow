@@ -3,8 +3,8 @@
 This repo uses an issue-backed, PR-mediated, evidence-first workflow.
 Planning/review and execution are separate worker responsibilities. GitHub issues,
 PRs, commits, comments, and check runs are the durable coordination layer.
-Current product/runtime bindings live in `RUNTIME.md`; they do not redefine the
-workflow contract.
+Portable runtime integration boundaries live in `RUNTIME.md`; adopters select
+their own product bindings, which do not redefine the workflow contract.
 
 ## Issue tracker
 

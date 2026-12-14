@@ -13,7 +13,8 @@ unbacked-work monitoring.
 
 - `WORKFLOW.md` — canonical workflow, evidence-bundle contract, slice-contract
   rule, check-run gate, HITL/AFK rules, and stage responsibilities.
-- `RUNTIME.md` — non-normative current tool/runtime bindings.
+- `RUNTIME.md` — portable runtime integration boundaries; adopters select their
+  own product bindings.
 - `README.md` — repository overview, workflow diagram, skills, and tooling map.
 - `skills/` — canonical source for Tracer custom runtime skills.
 - `prompts/` — canonical plain reusable prompts.
@@ -49,7 +50,7 @@ bun test
 # Run the repository's TypeScript check.
 bun run typecheck
 
-# Review-gate poller smoke run (currently disabled; see RUNTIME.md).
+# Optional legacy review-gate poller smoke run; see its own README for status.
 cd tooling/review-gate-poller
 TRACER_REVIEWER_LOGINS=<comma-separated-logins> RG_REPO=<owner/repo> RG_WORKDIR=<repo-working-dir> bun poller.ts
 
@@ -69,8 +70,8 @@ lint or build commands here if the repository introduces them.
 - Bun is inferred from `#!/usr/bin/env bun`, `bun:test` imports, and tooling
   READMEs; TODO: confirm the supported Bun version.
 - Baseline repository CLIs are `bun`, authenticated `gh`, and `git`.
-  Runtime-specific worker CLIs are recorded in `RUNTIME.md`; tooling that has
-  not yet been decoupled is tracked separately.
+  Adopter-specific worker CLIs and runtime configuration are not defined by
+  this repository; tooling that has not yet been decoupled is tracked separately.
 - The repository targets macOS launchd for documented background jobs; TODO:
   confirm supported operating systems beyond macOS.
 - `package.json` and `bun.lock` are present; CI installs dependencies with
@@ -170,7 +171,7 @@ lint or build commands here if the repository introduces them.
 - Prefer draft PRs unless the workflow or maintainer says otherwise.
 - Merge is manual by default; the current check-run gate is authoritative.
 - `.github/workflows/ci.yml` (`CI`) runs the `test`, `typecheck`,
-  `review-gate-contract`, `pr-body`, `gpt-openapi-importer`, `radar`, and
+  `review-gate-contract`, `pr-body`, `gpt-openapi-importer`, and
   `public-disclosure` jobs. `.github/workflows/gate-readiness.yml` evaluates
   pull-request readiness and can be called by other workflows;
   `.github/workflows/gate-readiness-reevaluate.yml` reevaluates readiness after

@@ -160,12 +160,12 @@ rebaseline: yes
 - repository: ptstory/tracer-workflow
 - issue: #312 https://github.com/ptstory/tracer-workflow/issues/312
 - PR: #456 https://github.com/ptstory/tracer-workflow/pull/456
-- harness: Crush
-- model: Example Model X
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
 - substantive failed heads: 1
-- routing rationale: default executor for the first substantive failed head on this issue, per OPERATOR.md in the operator-profile repository
+- routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
 ```
 
 ## needs-fix (routing source unavailable)
@@ -197,10 +197,10 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/457
 - repository: ptstory/tracer-workflow
 - issue: #313 https://github.com/ptstory/tracer-workflow/issues/313
 - PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
-- routing: unavailable (OPERATOR.md in the operator-profile repository could not be read; model and effort not guessed)
+- routing: unavailable (the reviewer's authoritative adopter-specific routing source could not be read; harness, model, and effort not guessed)
 - session: fresh
 - substantive failed heads: 2
-- routing rationale: routing source unreadable; prospective count is prior eligible distinct heads + 1, including this verdict
+- routing rationale: authoritative routing source unreadable; prospective count is prior eligible distinct heads + 1, including this verdict
 ```
 
 ## needs-fix (draft PR with PR-body contract violation)
@@ -232,12 +232,12 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/124
 - repository: ptstory/tracer-workflow
 - issue: #123 https://github.com/ptstory/tracer-workflow/issues/123
 - PR: #124 https://github.com/ptstory/tracer-workflow/pull/124
-- harness: Crush
-- model: Example Model X
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
 - substantive failed heads: 0
-- routing rationale: PR-body-only verdict adds 0 to the prospective count; routing per OPERATOR.md in the operator-profile repository
+- routing rationale: PR-body-only verdict adds 0 to the prospective count; source is the reviewer's adopter-specific routing configuration
 ```
 
 ## needs-human (one-way door, otherwise clean)
@@ -295,12 +295,12 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/789
 - repository: ptstory/tracer-workflow
 - issue: #789 https://github.com/ptstory/tracer-workflow/issues/789
 - PR: #789 https://github.com/ptstory/tracer-workflow/pull/789
-- harness: Crush
-- model: Example Model X
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
 - substantive failed heads: 1
-- routing rationale: default executor for the first substantive failed head, per OPERATOR.md in the operator-profile repository
+- routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
 
 ## blocked (stale head)
@@ -407,12 +407,12 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/101
 - repository: ptstory/tracer-workflow
 - issue: #101 https://github.com/ptstory/tracer-workflow/issues/101
 - PR: #101 https://github.com/ptstory/tracer-workflow/pull/101
-- harness: Crush
-- model: Example Model X
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
 - substantive failed heads: 1
-- routing rationale: default executor for the first substantive failed head, per OPERATOR.md in the operator-profile repository
+- routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
 
 ## needs-human (agent-unremediable browser evidence)

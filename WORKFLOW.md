@@ -7,8 +7,9 @@ value, slice contract, HITL/AFK, and plane.
 
 **Planes.** Planning/review and execution are worker responsibilities; GitHub
 issues, PRs, commits, comments, and check runs form the durable coordination
-layer and source of truth. Current tool bindings live in `RUNTIME.md`. Session
-transcripts are disposable.
+layer and source of truth. Portable runtime integration boundaries live in
+`RUNTIME.md`; each adopter selects its own bindings. Session transcripts are
+disposable.
 
 If you're reading this because you forgot what the workflow was: the chain is
 below, the skills are in `skills/`, the plain reusable prompts are in `prompts/`,
@@ -157,7 +158,7 @@ comment, or check-run state, then writes its output as another GitHub artifact.
 No stage requires session memory from a previous stage. The workflow can resume
 from any stage in any tool by pointing that stage at the relevant GitHub
 artifact. The same property keeps it tool-agnostic across runtime
-implementations; current bindings are recorded in `RUNTIME.md`.
+implementations; portable integration boundaries are recorded in `RUNTIME.md`.
 
 Reviewer: fresh session every round. Fixer: a new session for every needs-fix
 round, never the session that implemented the PR. Round state lives on GitHub

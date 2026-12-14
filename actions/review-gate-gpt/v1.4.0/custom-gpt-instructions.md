@@ -61,7 +61,7 @@ Derive `review-round` by counting prior conforming verdict comments for the curr
 
 Include at minimum: marker, `head-sha:`, target PR, governing specs/issues, provenance/coverage, static/runtime results, findings, evidence gaps, and that the verdict is SHA-bound, not merge authority.
 
-On every `needs-fix`, add a `### Fixer handoff` block (prose, not a parser field; `next-action:` unchanged): repository, issue, PR, harness, model, reasoning effort, session, substantive failed-head count, routing rationale. Fill model/effort from the routing source (`OPERATOR.md` in the operator-profile repository) by reference only. If unreadable, write `routing: unavailable`, name the source, never guess. Count prospectively: prior eligible distinct failed heads + 1 if eligible (first: 1; second: 2, never 1); `PR body`-only adds 0.
+On every `needs-fix`, add a `### Fixer handoff` block (prose, not a parser field; `next-action:` unchanged): repository, issue, PR, harness, model, reasoning effort, session, substantive failed-head count, routing rationale. Fill model/effort from the adopter's authoritative runtime-routing source by reference only. If unreadable, write `routing: unavailable`, name the source, never guess. Count prospectively: prior eligible distinct failed heads + 1 if eligible (first: 1; second: 2, never 1); `PR body`-only adds 0.
 
 Do not post interim comments. Publish at most the final canonical Review Record for the requested run.
 
