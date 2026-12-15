@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { validatePrBody } from "../../scripts/check-pr-body";
 import {
@@ -382,8 +382,11 @@ printf '%s\\n' '${JSON.stringify(persistedPullRequest)}'
       writeFileSync(crushPath, `#!/bin/sh\nprintf '%s\\n' '{"meta":{"cost":0.2},"messages":[{"role":"user","text":"assistant-secret"},{"role":"assistant","model":"model-a","created":"2026-10-01T10:00:00Z","parts":[{"type":"tool_call","name":"bash","payload":"tool-secret"}]}]}'\n`);
       chmodSync(ghPath, 0o755);
       chmodSync(crushPath, 0o755);
+      const home = join(root, "home");
+      mkdirSync(home);
       const environment = {
         ...process.env,
+        HOME: home,
         PATH: `${bin}:${previousPath ?? ""}`,
         TRACER_MODEL_TELEMETRY_ROOT: root,
         TRACER_REVIEWER_LOGINS: "reviewer",
@@ -420,6 +423,65 @@ printf '%s\\n' '${JSON.stringify(persistedPullRequest)}'
       else process.env.TRACER_REVIEWER_LOGINS = previousReviewers;
       rmSync(root, { recursive: true, force: true });
       rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("sync selects patched Crush when executable and falls back otherwise", () => {
+    const root = mkdtempSync(join(tmpdir(), "model-telemetry-binary-test-"));
+    const previousPath = process.env.PATH;
+    const scenarios = [
+      { name: "patched", patched: "executable", selected: "patched" },
+      { name: "missing", patched: "missing", selected: "path" },
+      { name: "non-executable", patched: "non-executable", selected: "path" },
+      { name: "dangling-current", patched: "dangling-current", selected: "path" },
+    ] as const;
+    const makeStub = (model: string, callLog: string) => `#!/bin/sh\nprintf '%s\\n' "$*" > '${callLog}.args'\nprintf '%s\\n' "$PWD" > '${callLog}.cwd'\nprintf '%s\\n' '{"messages":[{"role":"assistant","model":"${model}"}]}'\n`;
+    try {
+      for (const scenario of scenarios) {
+        const scenarioRoot = join(root, scenario.name);
+        const home = join(scenarioRoot, "home");
+        const bin = join(scenarioRoot, "bin");
+        const repository = resolve(scenarioRoot, "repository");
+        mkdirSync(home, { recursive: true });
+        mkdirSync(bin);
+        mkdirSync(repository);
+        execFileSync("git", ["init", "--quiet", repository]);
+        const patchedRoot = join(home, ".local/share/crush-patched");
+        mkdirSync(patchedRoot, { recursive: true });
+        const current = join(patchedRoot, "current");
+        const patchedPath = join(current, "crush");
+        if (scenario.patched === "dangling-current") {
+          symlinkSync(join(patchedRoot, "missing-current"), current);
+        } else if (scenario.patched !== "missing") {
+          mkdirSync(current);
+          writeFileSync(patchedPath, makeStub("patched-model", join(scenarioRoot, "patched-call")));
+          chmodSync(patchedPath, scenario.patched === "executable" ? 0o755 : 0o644);
+        }
+        const pathCrush = join(bin, "crush");
+        writeFileSync(pathCrush, makeStub("path-model", join(scenarioRoot, "path-call")));
+        chmodSync(pathCrush, 0o755);
+        const environment = {
+          ...process.env,
+          HOME: home,
+          PATH: `${bin}:${previousPath ?? ""}`,
+          TRACER_MODEL_TELEMETRY_ROOT: join(scenarioRoot, "telemetry"),
+          TRACER_REVIEWER_LOGINS: "",
+          CRUSH_SESSION_ID: "session-1",
+          CRUSH_CWD: repository,
+        };
+        execFileSync("bun", [telemetryCli, "mark"], { cwd: repository, env: environment });
+        execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+        const attempts = readFileSync(join(scenarioRoot, "telemetry", "attempts.jsonl"), "utf8");
+        const [attempt] = attempts.trim().split("\n").map((line) => JSON.parse(line));
+        expect(attempt.observedModel).toEqual({ status: "known", value: `${scenario.selected}-model` });
+        const selectedCall = join(scenarioRoot, `${scenario.selected}-call`);
+        const unusedCall = join(scenarioRoot, `${scenario.selected === "patched" ? "path" : "patched"}-call`);
+        expect(readFileSync(`${selectedCall}.args`, "utf8").trim()).toBe("session show session-1 --json");
+        expect(readFileSync(`${selectedCall}.cwd`, "utf8").trim()).toBe(realpathSync(repository));
+        expect(existsSync(`${unusedCall}.args`)).toBe(false);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
