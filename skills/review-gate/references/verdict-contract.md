@@ -23,11 +23,15 @@ Required fields immediately below the marker:
 - `head-sha:` — full 40-character commit SHA
 - `review-round:` — integer, 0-based
 - `reviewed-files:` — integer
-- `blocking-set:` — comma-separated targets for every `fix-now` finding; use
-  repo-relative file paths for code/document findings and the literal `PR body`
-  for PR-body contract violations, which are fixed in PR metadata rather than a
-  repository file. Required for `blocked` and `needs-fix` when such findings
-  exist, and empty only when there are no `fix-now` findings.
+- `blocking-set:` — comma-separated distinct targets for every `fix-now`
+  finding; use repo-relative file paths for code/document findings and the literal
+  `PR body` for PR-body contract violations, which are fixed in PR metadata rather
+  than a repository file. A repository-relative target may name a file that does
+  not exist at the reviewed head; for a missing directory, name at least one
+  intended tracked file path inside it (for example `.impeccable/config.json` for
+  a missing `.impeccable/` directory), never a bare directory or trailing-slash
+  path. Required for `blocked` and `needs-fix` when such findings exist, and
+  empty only when there are no `fix-now` findings.
 - `next-action:` — one concrete copy-pasteable command or invocation for the
   verdict state; never empty on newly emitted verdicts. Historical verdicts
   emitted before this field was required remain valid without it for round
@@ -237,6 +241,13 @@ Each finding carries a disposition. The disposition vocabulary is exactly:
 
 `scope-creep` is **not** a disposition in this contract. Scope-excluded findings
 are `follow-up-issue`.
+
+Each finding row names its actionable target(s) in `<file/area>` exactly as the
+target token(s) appear in `blocking-set`; multiple distinct findings may share
+one target, and a finding's identity within a verdict is its 1-based order among
+the finding rows in `### Standards` then `### Spec`. A `fix-now` finding whose
+target is missing, ambiguous, a bare directory, or absent from `blocking-set`
+is not actionable; non-`fix-now` findings cannot authorize edits.
 
 ## Stale-finding rule
 

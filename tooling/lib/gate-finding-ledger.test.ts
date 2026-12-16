@@ -1,0 +1,220 @@
+import { describe, expect, test } from "bun:test";
+
+import { buildGateFindingLedger } from "./gate-finding-ledger";
+
+const HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_HEAD = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const PERMALINK = "https://github.com/acme/repo/pull/98#issuecomment-777";
+const LOGINS = ["reviewer"];
+
+function verdictBody(
+  state: string,
+  blockingSet: string,
+  findings: { standards?: string[]; spec?: string[] } = {},
+  options: { head?: string; nextAction?: string } = {},
+): string {
+  const standards = (findings.standards ?? ["- No blocking findings."]).join("\n");
+  const spec = (findings.spec ?? ["- No blocking findings."]).join("\n");
+  return [
+    `## review-gate: ${state}`,
+    `head-sha: ${options.head ?? HEAD}`,
+    "review-round: 0",
+    "reviewed-files: 2",
+    `blocking-set:${blockingSet === "" ? "" : ` ${blockingSet}`}`,
+    `next-action: ${options.nextAction ?? "from-pr-review https://github.com/acme/repo/pull/98"}`,
+    "",
+    "### Standards",
+    standards,
+    "",
+    "### Spec",
+    spec,
+    "",
+  ].join("\n");
+}
+
+function build(body: string, overrides: Partial<Parameters<typeof buildGateFindingLedger>[0]> = {}) {
+  return buildGateFindingLedger({
+    body,
+    permalink: PERMALINK,
+    authorLogin: "reviewer",
+    trustedReviewerLogins: LOGINS,
+    prHeadSha: HEAD,
+    ...overrides,
+  });
+}
+
+describe("buildGateFindingLedger", () => {
+  test("replays a gate-only file finding with no inline thread into a ledger row", () => {
+    const result = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard on the write path."],
+    }));
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.rows).toEqual([{
+      sourceId: `gate ${PERMALINK}#finding-1`,
+      findingNumber: 1,
+      section: "Standards",
+      severity: "high",
+      originalDisposition: "fix-now",
+      location: "src/api.ts",
+      targets: ["src/api.ts"],
+      finding: "missing auth guard on the write path.",
+      candidate: true,
+    }]);
+    expect(result.rows[0]).not.toHaveProperty("threadId");
+  });
+
+  test("accepts a missing-directory creation target that does not exist at the reviewed head", () => {
+    const result = build(verdictBody("needs-fix", ".impeccable/config.json", {
+      spec: ["- [high] [fix-now] .impeccable/config.json — create the missing .impeccable directory with this tracked file."],
+    }));
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.blockingTargets).toEqual([".impeccable/config.json"]);
+    expect(result.rows[0]?.targets).toEqual([".impeccable/config.json"]);
+    expect(result.rows[0]?.candidate).toBe(true);
+  });
+
+  test("surfaces a bare directory target or directory-like finding location instead of authorizing it", () => {
+    const bareTarget = build(verdictBody("needs-fix", ".impeccable/", {
+      spec: ["- [high] [fix-now] .impeccable/ — create the missing directory."],
+    }));
+    expect(bareTarget.kind).toBe("unresolved");
+    if (bareTarget.kind === "unresolved") {
+      expect(bareTarget.issues.some((issue) => issue.code === "invalid-target" && issue.target === ".impeccable/")).toBe(true);
+    }
+
+    const directoryLocation = build(verdictBody("needs-fix", ".impeccable/config.json", {
+      spec: ["- [high] [fix-now] .impeccable/ — create the missing directory."],
+    }));
+    expect(directoryLocation.kind).toBe("unresolved");
+    if (directoryLocation.kind === "unresolved") {
+      expect(directoryLocation.issues.some((issue) => issue.code === "ambiguous-target")).toBe(true);
+      expect(directoryLocation.issues.some((issue) => issue.code === "unmatched-blocking-target")).toBe(true);
+    }
+  });
+
+  test("maps a PR-body-only evidence finding to the literal PR body target", () => {
+    const result = build(verdictBody("needs-fix", "PR body", {
+      spec: ["- [high] [fix-now] PR body — the evidence SHA in the PR body is stale."],
+    }));
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.rows[0]?.targets).toEqual(["PR body"]);
+    expect(result.rows[0]?.sourceId).toBe(`gate ${PERMALINK}#finding-1`);
+    expect(result.rows[0]?.candidate).toBe(true);
+  });
+
+  test("preserves mixed file and PR-body targets and dispositions", () => {
+    const result = build(verdictBody("needs-fix", "src/api.ts, PR body", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard."],
+      spec: ["- [medium] [fix-now] PR body — evidence SHA is stale.", "- [low] [defer] src/metrics.ts — optional dashboard work."],
+    }));
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.rows.map((row) => ({
+      sourceId: row.sourceId,
+      targets: row.targets,
+      originalDisposition: row.originalDisposition,
+      candidate: row.candidate,
+    }))).toEqual([
+      { sourceId: `gate ${PERMALINK}#finding-1`, targets: ["src/api.ts"], originalDisposition: "fix-now", candidate: true },
+      { sourceId: `gate ${PERMALINK}#finding-2`, targets: ["PR body"], originalDisposition: "fix-now", candidate: true },
+      { sourceId: `gate ${PERMALINK}#finding-3`, targets: [], originalDisposition: "defer", candidate: false },
+    ]);
+  });
+
+  test("keeps multiple findings that share one target distinguishable", () => {
+    const result = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: [
+        "- [high] [fix-now] `src/api.ts` (`writeHandler`) — missing auth guard.",
+        "- [medium] [fix-now] src/api.ts — missing input validation.",
+      ],
+    }));
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") return;
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows.map((row) => row.sourceId)).toEqual([
+      `gate ${PERMALINK}#finding-1`,
+      `gate ${PERMALINK}#finding-2`,
+    ]);
+    expect(result.rows.map((row) => row.targets)).toEqual([["src/api.ts"], ["src/api.ts"]]);
+    expect(result.rows.map((row) => row.finding)).toEqual(["missing auth guard.", "missing input validation."]);
+  });
+
+  test("refuses untrusted, stale, wrong-state, and malformed verdicts", () => {
+    const body = verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard."],
+    });
+    expect(build(body, { authorLogin: "stranger" })).toMatchObject({ kind: "not-authorized", reason: "untrusted" });
+    expect(build(body, { trustedReviewerLogins: [] })).toMatchObject({ kind: "not-authorized", reason: "untrusted" });
+    expect(build(body, { authorLogin: null })).toMatchObject({ kind: "not-authorized", reason: "untrusted" });
+    expect(build(body, { prHeadSha: OTHER_HEAD })).toMatchObject({ kind: "not-authorized", reason: "stale" });
+    expect(build(verdictBody("needs-human", "", {}, { nextAction: "gh pr view 98 --web" })))
+      .toMatchObject({ kind: "not-authorized", reason: "state", state: "needs-human" });
+    expect(build(verdictBody("blocked", "", {}, { nextAction: "gh pr checks 98" })))
+      .toMatchObject({ kind: "not-authorized", reason: "state", state: "blocked" });
+    expect(build(verdictBody("merge-candidate", "", {}, { nextAction: `gh pr merge 98 --squash --match-head-commit ${HEAD}` })))
+      .toMatchObject({ kind: "not-authorized", reason: "state", state: "merge-candidate" });
+    expect(build("## review-gate: needs-fix\nhead-sha: bad\n")).toMatchObject({ kind: "not-authorized", reason: "malformed" });
+    expect(build(verdictBody("needs-fix", ""))).toMatchObject({ kind: "not-authorized", reason: "malformed" });
+  });
+
+  test("surfaces missing, ambiguous, malformed, duplicate, and unmatched gate targets", () => {
+    const missing = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] the write endpoint — missing auth guard."],
+    }));
+    expect(missing.kind).toBe("unresolved");
+    if (missing.kind === "unresolved") {
+      expect(missing.issues.some((issue) => issue.code === "missing-target")).toBe(true);
+    }
+
+    const malformedRow = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts requires an auth guard."],
+    }));
+    expect(malformedRow.kind).toBe("unresolved");
+    if (malformedRow.kind === "unresolved") {
+      expect(malformedRow.issues.some((issue) => issue.code === "malformed-finding")).toBe(true);
+    }
+
+    const continuationRow = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard.", "  Additional context on a second line."],
+    }));
+    expect(continuationRow.kind).toBe("unresolved");
+    if (continuationRow.kind === "unresolved") {
+      expect(continuationRow.issues.some((issue) => issue.code === "malformed-finding")).toBe(true);
+    }
+
+    const duplicate = build(verdictBody("needs-fix", "src/api.ts, src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard."],
+    }));
+    expect(duplicate.kind).toBe("unresolved");
+    if (duplicate.kind === "unresolved") {
+      expect(duplicate.issues.some((issue) => issue.code === "duplicate-target")).toBe(true);
+    }
+
+    const unmatched = build(verdictBody("needs-fix", "src/api.ts, src/db.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — missing auth guard."],
+    }));
+    expect(unmatched.kind).toBe("unresolved");
+    if (unmatched.kind === "unresolved") {
+      expect(unmatched.issues.some((issue) => issue.code === "unmatched-blocking-target" && issue.target === "src/db.ts")).toBe(true);
+    }
+  });
+
+  test("non-fix-now findings cannot authorize edits or cover a blocking target", () => {
+    const deferred = build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [defer] src/api.ts — missing auth guard."],
+    }));
+    expect(deferred.kind).toBe("unresolved");
+    if (deferred.kind === "unresolved") {
+      expect(deferred.rows[0]?.candidate).toBe(false);
+      expect(deferred.issues.some((issue) => issue.code === "unmatched-blocking-target")).toBe(true);
+    }
+  });
+});

@@ -110,7 +110,7 @@ rebaseline-reason: <exact operator-provided reason when this is an explicit same
 Rules:
 - The `head-sha`, `review-round`, `reviewed-files`, `blocking-set`, and
   `next-action` lines are mandatory. Emit them exactly in that parser shape.
-- Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. It is empty only when there are no `fix-now` findings.
+- Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target once, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. Name each `fix-now` finding's target in its `<file/area>` exactly as it appears in `blocking-set`; multiple distinct findings may share one target. A repo-relative target may name a file that does not exist at the reviewed head: for a missing directory, name the intended tracked file path inside it (for example `.impeccable/config.json`), never a bare directory or trailing-slash path. It is empty only when there are no `fix-now` findings.
 - Conditional fields are emitted only when applicable:
   - Emit `rebaseline: yes` only on a fresh round-0 review after a late-created or
     materially amended binding issue, or when an explicit operator rebaseline
