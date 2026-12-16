@@ -10,7 +10,7 @@ type GateComment = {
   rebaselineReason?: string;
 };
 
-type Comment = { author: { login: string } | null; body: string; createdAt: string };
+type Comment = { author: { login: string } | null; body: string; createdAt: string; url?: string };
 type ReviewFinding = { target: string; severity: string; finding: string };
 type ParseGateOptions = {
   pullRequestNumber?: number;

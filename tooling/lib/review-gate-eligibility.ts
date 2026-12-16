@@ -1,4 +1,5 @@
-import { parseGateComment, type Comment, type GateComment, type Verdict } from "./verdict";
+import { parseGateBody, parseGateComment, type Comment, type GateComment, type Verdict } from "./verdict";
+import { identityKey, verdictRecordIdentity } from "./review-record-identity";
 
 const MAX_ATTEMPTS = 5;
 const BASE_RETRY_DELAY_MS = 60_000;
@@ -211,19 +212,63 @@ function parseLedgerOutcome(value: string): LedgerOutcome | null {
   return null;
 }
 
+function gateVerdictUrl(source: string): string | null {
+  const gateJoin = " + gate ";
+  const gateSource = source.startsWith("thread ") && source.includes(gateJoin)
+    ? source.slice(source.indexOf(gateJoin) + gateJoin.length).trim()
+    : source;
+  return gateSource.match(/^gate (\S+)#finding-[1-9]\d*$/)?.[1] ?? null;
+}
+
+function prCommentUrl(context: DurableDispositionContext, url: string): boolean {
+  const prefix = `https://github.com/${context.repository}/pull/${context.pullRequestNumber}#issuecomment-`;
+  return url.startsWith(prefix) && /^[1-9]\d*$/.test(url.slice(prefix.length));
+}
+
+function commentKey(comment: Comment): string {
+  return `${comment.createdAt}\u0000${comment.author?.login ?? ""}\u0000${comment.body}`;
+}
+
 function hasVerifiedPrBodyCorrection(
   after: readonly Comment[],
   prior: ReadonlySet<string>,
   context: DurableDispositionContext,
+  correctionUrl: string,
+  priorVerdictUrl: string,
 ): boolean {
-  return after.some((comment) => {
-    const key = `${comment.createdAt}\u0000${comment.author?.login ?? ""}\u0000${comment.body}`;
-    return !prior.has(key) &&
-      comment.author?.login.toLowerCase() === context.authorLogin.toLowerCase() &&
-      comment.body.includes(`<!-- review-gate-body-correction:${context.headSha}:`) &&
-      comment.body.includes("## Verified Review Gate PR-body correction") &&
-      comment.body.includes(`- Reviewed head: ${context.headSha}`);
-  });
+  if (!prCommentUrl(context, correctionUrl) || !prCommentUrl(context, priorVerdictUrl)) return false;
+  const verdictComment = after.find((comment) => comment.url === priorVerdictUrl);
+  if (!verdictComment || !verdictComment.author?.login) return false;
+  const parsedVerdict = parseGateBody(verdictComment.body, verdictComment.createdAt, { pullRequestNumber: context.pullRequestNumber });
+  if (!parsedVerdict || parsedVerdict.verdict !== "needs-fix" || parsedVerdict.headSha !== context.headSha) return false;
+  let expectedIdentity: string;
+  try {
+    expectedIdentity = identityKey(verdictRecordIdentity(verdictComment, context.headSha));
+  } catch {
+    return false;
+  }
+  const correction = after.find((comment) =>
+    comment.url === correctionUrl &&
+    !prior.has(commentKey(comment)) &&
+    comment.author?.login?.toLowerCase() === context.authorLogin.toLowerCase());
+  if (!correction) return false;
+
+  const lines = correction.body.replace(/\r\n/g, "\n").split("\n");
+  const marker = lines[0]?.match(/^<!-- review-gate-body-correction:([0-9a-f]{40}):([0-9a-f]{64}):([0-9a-f]{64}):([0-9a-f]{64}) -->$/);
+  if (!marker) return false;
+  const [, markerHead, markerIdentity, beforeHash, afterHash] = marker;
+  if (markerHead !== context.headSha || markerIdentity !== expectedIdentity || beforeHash === afterHash) return false;
+  const exactLine = (line: string) => lines.filter((candidate) => candidate === line).length === 1;
+  if (!exactLine("## Verified Review Gate PR-body correction") ||
+    !exactLine(`- Prior trusted verdict: ${priorVerdictUrl}`) ||
+    !exactLine(`- Reviewed head: ${context.headSha}`) ||
+    !exactLine(`- Previous PR body SHA-256: ${beforeHash}`) ||
+    !exactLine(`- Corrected PR body SHA-256: ${afterHash}`) ||
+    !exactLine(`- Record author: ${context.authorLogin.toLowerCase()}`) ||
+    !exactLine("- Exact changed lines are HTML-escaped below.")) return false;
+  const diffStart = lines.indexOf("- Exact changed lines are HTML-escaped below.");
+  const diff = lines.slice(diffStart + 1).join("\n");
+  return diff.includes("Before PR body:") && diff.includes("After PR body:");
 }
 
 function hasNewDurableDisposition(
@@ -285,7 +330,10 @@ function hasNewDurableDisposition(
           context.changedFilesSinceHead.includes(finding.target);
       }
       if (row.outcome.kind === "pr-body" && finding.target === "PR body") {
-        if (row.outcome.url !== null) return hasVerifiedPrBodyCorrection(after, prior, context);
+        if (row.outcome.url !== null) {
+          const priorVerdictUrl = gateVerdictUrl(row.source);
+          return priorVerdictUrl !== null && hasVerifiedPrBodyCorrection(after, prior, context, row.outcome.url, priorVerdictUrl);
+        }
         return context.resultingHeadSha !== context.headSha;
       }
       return false;

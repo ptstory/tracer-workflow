@@ -64,7 +64,7 @@ function openPRs(): PR[] {
 }
 
 type PRDetails = { labels: { name: string }[]; headRefOid: string };
-type ReviewComment = { user: { login: string } | null; body: string; created_at: string };
+type ReviewComment = { user: { login: string } | null; body: string; created_at: string; html_url?: string };
 
 function prDetails(n: number, includeComments = false): PRDetails & { comments?: Comment[] } {
   const out = gh([
@@ -86,6 +86,7 @@ function reviewThreadComments(pullRequestNumber: number): Comment[] {
     author: comment.user ? { login: comment.user.login } : null,
     body: comment.body,
     createdAt: comment.created_at,
+    ...(comment.html_url === undefined ? {} : { url: comment.html_url }),
   })));
 }
 
@@ -96,6 +97,7 @@ function inlineReviewComments(pullRequestNumber: number): Comment[] {
     author: comment.user ? { login: comment.user.login } : null,
     body: comment.body,
     createdAt: comment.created_at,
+    ...(comment.html_url === undefined ? {} : { url: comment.html_url }),
   })));
 }
 

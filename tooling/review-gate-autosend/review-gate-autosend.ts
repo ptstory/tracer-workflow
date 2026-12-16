@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { latestConformingGateVerdict, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
+import { identityKey, verdictRecordIdentity } from "../lib/review-record-identity";
 
 const PR_URL_PATTERN = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/;
 
@@ -19,7 +20,6 @@ type PullRequest = {
 };
 
 type PullRequestTarget = { owner: string; repository: string; number: number };
-type VerdictRecordIdentity = { author: string; bodyHash: string; commentedAt: string; url: string; headSha: string };
 
 function parsePullRequestUrl(value: string): { owner: string; repository: string; number: number } {
   const match = value.match(PR_URL_PATTERN);
@@ -50,21 +50,6 @@ function readPullRequest(owner: string, repository: string, number: number): Pul
 function currentGateVerdict(pullRequest: PullRequest, target: PullRequestTarget) {
   const selected = latestConformingGateVerdict(pullRequest.comments, { pullRequestNumber: target.number });
   return selected?.verdict.headSha === pullRequest.headRefOid.toLowerCase() ? selected : null;
-}
-
-function verdictRecordIdentity(comment: ReviewComment, headSha: string): VerdictRecordIdentity {
-  if (!comment.author?.login || !comment.url) throw new Error("The trusted verdict identity is incomplete");
-  return {
-    author: comment.author.login.toLowerCase(),
-    bodyHash: createHash("sha256").update(comment.body).digest("hex"),
-    commentedAt: comment.createdAt,
-    url: comment.url,
-    headSha: headSha.toLowerCase(),
-  };
-}
-
-function identityKey(identity: VerdictRecordIdentity): string {
-  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
 function latestVerdictIdentity(pullRequest: PullRequest, target: PullRequestTarget): string | null {

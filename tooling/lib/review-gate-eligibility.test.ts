@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, test } from "bun:test";
 
 import type { Comment, Verdict } from "./verdict";
@@ -309,7 +311,7 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [makeLedgerComment("gate not-a-finding-identity")], context)).toBe(false);
   });
 
-  test("accepts a verified PR-body metadata correction without a code commit", () => {
+  test("requires correction evidence or a pushed code pass for a PR-body metadata disposition", () => {
     const context = {
       repository: "acme/repo",
       pullRequestNumber,
@@ -324,15 +326,62 @@ describe("evaluateFixPassCompletion", () => {
       createdAt: "2026-12-16T00:00:00Z",
       body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\ngate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body https://github.com/acme/repo/pull/98#issuecomment-999\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
     };
-    const correction: Comment = {
+    expect(hasNewDurableDisposition([], [{ ...handoff, body: handoff.body.replace("done: PR body https://github.com/acme/repo/pull/98#issuecomment-999", "done: PR body") }], context)).toBe(false);
+    const newHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    expect(hasNewDurableDisposition([], [{ ...handoff, body: handoff.body.replace("done: PR body https://github.com/acme/repo/pull/98#issuecomment-999", "done: PR body").replace(`head SHA (before → after): ${headSha} → ${headSha}`, `head SHA (before → after): ${headSha} → ${newHead}`) }], { ...context, resultingHeadSha: newHead })).toBe(true);
+  });
+
+  test("binds a verified PR-body correction record to its comment URL, prior trusted verdict, and body-change record", () => {
+    const verdictUrl = "https://github.com/acme/repo/pull/98#issuecomment-1";
+    const correctionUrl = "https://github.com/acme/repo/pull/98#issuecomment-20";
+    const beforeBody = "Old PR body text";
+    const afterBody = "New PR body text";
+    const beforeHash = createHash("sha256").update(beforeBody).digest("hex");
+    const afterHash = createHash("sha256").update(afterBody).digest("hex");
+    const verdictBody = `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: PR body\nnext-action: from-pr-review https://github.com/acme/repo/pull/98\n\n### Standards\n- No blocking findings.\n\n### Spec\n- [high] [fix-now] PR body — evidence SHA is stale.\n`;
+    const verdictComment: Comment & { url: string } = {
+      author: { login: "reviewer" },
+      createdAt: "2026-12-16T00:00:00Z",
+      url: verdictUrl,
+      body: verdictBody,
+    };
+    const identity = createHash("sha256").update(JSON.stringify({
+      author: "reviewer",
+      bodyHash: createHash("sha256").update(verdictBody).digest("hex"),
+      commentedAt: verdictComment.createdAt,
+      url: verdictUrl,
+      headSha,
+    })).digest("hex");
+    const context = {
+      repository: "acme/repo",
+      pullRequestNumber,
+      authorLogin: "agent",
+      headSha,
+      resultingHeadSha: headSha,
+      changedFilesSinceHead: [],
+      blockingFindings: [{ target: "PR body", severity: "high", finding: "evidence SHA is stale" }],
+    };
+    const makeHandoff = (url = correctionUrl): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:02Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\ngate ${verdictUrl}#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${url}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
+    });
+    const makeCorrection = (overrides: { body?: string; url?: string } = {}): Comment => ({
       author: { login: "agent" },
       createdAt: "2026-12-16T00:00:01Z",
-      body: `<!-- review-gate-body-correction:${headSha}:verdict-identity:before:after -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: https://github.com/acme/repo/pull/98#issuecomment-1\n- Reviewed head: ${headSha}\n`,
-    };
+      url: overrides.url ?? correctionUrl,
+      body: overrides.body ?? `<!-- review-gate-body-correction:${headSha}:${identity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${verdictUrl}\n- Reviewed head: ${headSha}\n- Previous PR body SHA-256: ${beforeHash}\n- Corrected PR body SHA-256: ${afterHash}\n- Record author: agent\n- Exact changed lines are HTML-escaped below.\n\nBefore PR body:\n${beforeBody}\n\nAfter PR body:\n${afterBody}\n`,
+    });
 
-    expect(hasNewDurableDisposition([], [handoff, correction], context)).toBe(true);
-    expect(hasNewDurableDisposition([], [handoff], context)).toBe(false);
-    expect(hasNewDurableDisposition([], [{ ...handoff, body: handoff.body.replace("done: PR body https://github.com/acme/repo/pull/98#issuecomment-999", "done: PR body") }, correction], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection()], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff("https://github.com/acme/repo/pull/98#issuecomment-21"), makeCorrection()], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ url: "https://github.com/acme/repo/pull/98#issuecomment-21" })], context)).toBe(false);
+    const wrongPriorVerdict = makeCorrection().body.replace(`- Prior trusted verdict: ${verdictUrl}`, "- Prior trusted verdict: https://github.com/acme/repo/pull/98#issuecomment-3");
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: wrongPriorVerdict })], context)).toBe(false);
+    const wrongPriorIdentity = makeCorrection().body.replace(`:${identity}:`, `:${"0".repeat(64)}:`);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: wrongPriorIdentity })], context)).toBe(false);
+    const markerOnly = `<!-- review-gate-body-correction:${headSha}:${identity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${verdictUrl}\n- Reviewed head: ${headSha}\n`;
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: markerOnly })], context)).toBe(false);
   });
 
   test("preserves worker failure regardless of progress", () => {
