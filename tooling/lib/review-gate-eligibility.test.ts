@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 
 import type { Comment, Verdict } from "./verdict";
+import { parseGateReviewMetadata } from "./verdict";
 import {
   evaluateFixPassCompletion,
   evaluateReviewGateEligibility,
@@ -240,8 +241,8 @@ describe("evaluateFixPassCompletion", () => {
       resultingHeadSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       changedFilesSinceHead: ["tooling/lib/review-gate-eligibility.ts"],
       blockingFindings: [
-        { target: "tooling/lib/review-gate-eligibility.ts", severity: "high", finding: "eligibility" },
-        { target: "tooling/review-gate-poller/poller.ts", severity: "high", finding: "progress" },
+        { targets: ["tooling/lib/review-gate-eligibility.ts"], severity: "high", finding: "eligibility" },
+        { targets: ["tooling/review-gate-poller/poller.ts"], severity: "high", finding: "progress" },
       ],
     };
     const comment: Comment = {
@@ -266,8 +267,8 @@ describe("evaluateFixPassCompletion", () => {
     const sameFileFindings = {
       ...context,
       blockingFindings: [
-        { target: "tooling/lib/review-gate-eligibility.ts", severity: "high", finding: "eligibility" },
-        { target: "tooling/lib/review-gate-eligibility.ts", severity: "high", finding: "second finding" },
+        { targets: ["tooling/lib/review-gate-eligibility.ts"], severity: "high", finding: "eligibility" },
+        { targets: ["tooling/lib/review-gate-eligibility.ts"], severity: "high", finding: "second finding" },
       ],
     };
     expect(hasNewDurableDisposition([], [comment], sameFileFindings)).toBe(false);
@@ -297,7 +298,7 @@ describe("evaluateFixPassCompletion", () => {
       headSha,
       resultingHeadSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       changedFilesSinceHead: ["src/api.ts"],
-      blockingFindings: [{ target: "src/api.ts", severity: "high", finding: "missing guard" }],
+      blockingFindings: [{ targets: ["src/api.ts"], severity: "high", finding: "missing guard" }],
     };
     const makeLedgerComment = (source: string): Comment => ({
       author: { login: "agent" },
@@ -319,7 +320,7 @@ describe("evaluateFixPassCompletion", () => {
       headSha,
       resultingHeadSha: headSha,
       changedFilesSinceHead: [],
-      blockingFindings: [{ target: "PR body", severity: "high", finding: "evidence SHA is stale" }],
+      blockingFindings: [{ targets: ["PR body"], severity: "high", finding: "evidence SHA is stale" }],
     };
     const handoff: Comment = {
       author: { login: "agent" },
@@ -359,7 +360,7 @@ describe("evaluateFixPassCompletion", () => {
       headSha,
       resultingHeadSha: headSha,
       changedFilesSinceHead: [],
-      blockingFindings: [{ target: "PR body", severity: "high", finding: "evidence SHA is stale" }],
+      blockingFindings: [{ targets: ["PR body"], severity: "high", finding: "evidence SHA is stale" }],
     };
     const makeHandoff = (url = correctionUrl): Comment => ({
       author: { login: "agent" },
@@ -382,6 +383,43 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: wrongPriorIdentity })], context)).toBe(false);
     const markerOnly = `<!-- review-gate-body-correction:${headSha}:${identity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${verdictUrl}\n- Reviewed head: ${headSha}\n`;
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: markerOnly })], context)).toBe(false);
+  });
+
+  test("completes a single multi-target finding from one ledger row and bounded overlapping filenames", () => {
+    const newHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const verdictUrl = "https://github.com/acme/repo/pull/98#issuecomment-1";
+    const makeContext = (blockingSet: string, findings: string, changedFilesSinceHead: string[]) => {
+      const metadata = parseGateReviewMetadata(`blocking-set: ${blockingSet}\n\n### Standards\n${findings}\n`);
+      expect(metadata?.blockingFindingsComplete).toBe(true);
+      return {
+        repository: "acme/repo",
+        pullRequestNumber,
+        authorLogin: "agent",
+        headSha,
+        resultingHeadSha: newHead,
+        changedFilesSinceHead,
+        blockingFindings: metadata?.blockingFindings ?? [],
+      };
+    };
+    const makeLedger = (rows: string): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:01Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${newHead}\n\nDisposition ledger:\n${rows}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
+    });
+
+    const multiContext = makeContext(
+      "src/a.ts, src/b.ts",
+      "- [high] [fix-now] `src/a.ts`, `src/b.ts` — shared guard missing.",
+      ["src/a.ts", "src/b.ts"],
+    );
+    expect(hasNewDurableDisposition([], [makeLedger(`gate ${verdictUrl}#finding-1 | src/a.ts, src/b.ts | finding: shared guard missing. | severity: high | disposition: fix-now | reasoning: shared guard fix | done: ${newHead}`)], multiContext)).toBe(true);
+
+    const overlappingContext = makeContext(
+      "a.ts, data.ts",
+      "- [high] [fix-now] `data.ts` — data guard missing.\n- [high] [fix-now] `a.ts` — a guard missing.",
+      ["a.ts", "data.ts"],
+    );
+    expect(hasNewDurableDisposition([], [makeLedger(`gate ${verdictUrl}#finding-1 | data.ts | finding: data guard missing. | severity: high | disposition: fix-now | reasoning: data guard fix | done: ${newHead}\ngate ${verdictUrl}#finding-2 | a.ts | finding: a guard missing. | severity: high | disposition: fix-now | reasoning: a guard fix | done: ${newHead}`)], overlappingContext)).toBe(true);
   });
 
   test("preserves worker failure regardless of progress", () => {

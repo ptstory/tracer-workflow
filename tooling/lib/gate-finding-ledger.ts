@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 
-import { parseGateBody, parseGateReviewMetadata } from "./verdict";
+import { parseGateBody, parseGateFindingRow, parseGateReviewMetadata, targetNamedInLocation } from "./verdict";
 
 const PR_BODY_TARGET = "PR body";
 const CANONICAL_DISPOSITIONS = new Set([
@@ -67,19 +67,6 @@ function isActionableTarget(target: string): boolean {
   return posix.normalize(target) === target;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function targetNamedInLocation(location: string, target: string): boolean {
-  const normalized = location.replace(/`/g, "");
-  if (target === PR_BODY_TARGET) {
-    return /(?:^|[^A-Za-z0-9_./-])PR body(?=$|[^A-Za-z0-9_./-])/.test(normalized);
-  }
-  const pattern = new RegExp(`(?:^|[^A-Za-z0-9_./-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_./-])`);
-  return pattern.test(normalized);
-}
-
 function rawFindingSections(body: string): Array<{ name: FindingSection; text: string }> {
   const headingMatches = [...body.matchAll(/^### (Standards|Spec)\s*$/gm)];
   const allHeadingIndexes = [...body.matchAll(/^### /gm)].map((match) => match.index ?? -1);
@@ -99,19 +86,17 @@ function parseFindingRows(body: string): { rows: GateFindingLedgerRow[]; issues:
     for (const rawLine of section.text.split("\n")) {
       const line = rawLine.trim();
       if (!line || line === "- No blocking findings.") continue;
-      const match = line.match(/^[-*] (?:\*\*)?\[([^\]]+)\] \[([^\]]+)\] (.+?)(?:\*\*)?\s+—\s+(.+?)\s*$/);
-      if (!match) {
+      const parsedRow = parseGateFindingRow(line);
+      if (!parsedRow) {
         issues.push({
           code: "malformed-finding",
           detail: `unparseable finding row in ${section.name}: ${line}`,
         });
         continue;
       }
-      const severity = match[1].trim();
-      const disposition = match[2].trim();
-      const location = match[3].trim();
-      const finding = match[4].trim();
-      if (!severity || !location || !finding || !CANONICAL_DISPOSITIONS.has(disposition)) {
+      const { severity, location, finding } = parsedRow;
+      const disposition = parsedRow.disposition;
+      if (!CANONICAL_DISPOSITIONS.has(disposition)) {
         issues.push({
           code: "malformed-finding",
           detail: `invalid finding row in ${section.name}: ${line}`,

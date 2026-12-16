@@ -32,13 +32,39 @@ describe("parseGateReviewMetadata", () => {
     expect(metadata).toEqual({
       blockingTargets: ["tooling/lib/review-gate-eligibility.ts"],
       blockingFindings: [{
-        target: "tooling/lib/review-gate-eligibility.ts",
+        targets: ["tooling/lib/review-gate-eligibility.ts"],
         severity: "high",
         finding: "Bind durable evidence to each actual finding.",
       }],
       blockingFindingsComplete: true,
       rebaseline: false,
     });
+  });
+
+  test("keeps one finding with all its targets and matches target tokens with bounded names", () => {
+    const multiTarget = parseGateReviewMetadata(`blocking-set: src/a.ts, src/b.ts
+
+### Standards
+- [high] [fix-now] \`src/a.ts\`, \`src/b.ts\` — shared guard missing.
+`);
+    expect(multiTarget?.blockingFindings).toEqual([{
+      targets: ["src/a.ts", "src/b.ts"],
+      severity: "high",
+      finding: "shared guard missing.",
+    }]);
+    expect(multiTarget?.blockingFindingsComplete).toBe(true);
+
+    const overlapping = parseGateReviewMetadata(`blocking-set: a.ts, data.ts
+
+### Standards
+- [high] [fix-now] \`data.ts\` — guard missing.
+`);
+    expect(overlapping?.blockingFindings).toEqual([{
+      targets: ["data.ts"],
+      severity: "high",
+      finding: "guard missing.",
+    }]);
+    expect(overlapping?.blockingFindingsComplete).toBe(false);
   });
 
   test("marks blocking findings incomplete when a blocked path or same-file finding is unparsed", () => {
@@ -50,7 +76,7 @@ describe("parseGateReviewMetadata", () => {
   Additional context for the finding.
 `);
     expect(acrossPaths?.blockingFindings).toEqual([{
-      target: "src/api.ts",
+      targets: ["src/api.ts"],
       severity: "high",
       finding: "Reject invalid values.",
     }]);
@@ -64,7 +90,7 @@ describe("parseGateReviewMetadata", () => {
   Additional context for the finding.
 `);
     expect(samePath?.blockingFindings).toEqual([{
-      target: "src/api.ts",
+      targets: ["src/api.ts"],
       severity: "high",
       finding: "Reject invalid values.",
     }]);

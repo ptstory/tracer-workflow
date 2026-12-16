@@ -1,4 +1,4 @@
-import { parseGateBody, parseGateComment, type Comment, type GateComment, type Verdict } from "./verdict";
+import { parseGateBody, parseGateComment, type Comment, type GateComment, type ReviewFinding, type Verdict } from "./verdict";
 import { identityKey, verdictRecordIdentity } from "./review-record-identity";
 
 const MAX_ATTEMPTS = 5;
@@ -51,11 +51,7 @@ export type CompletionInput = {
   durableDispositionRecorded: boolean;
 };
 
-export type BlockingFinding = {
-  target: string;
-  severity: string;
-  finding: string;
-};
+export type BlockingFinding = ReviewFinding;
 
 export type DurableDispositionContext = {
   repository: string;
@@ -318,7 +314,8 @@ function hasNewDurableDisposition(
     const unmatchedRows = ledgerRows.filter((row): row is NonNullable<typeof row> => row !== null);
 
     return context.blockingFindings.every((finding) => {
-      const rowIndex = unmatchedRows.findIndex((row) => row.area.includes(finding.target) &&
+      const rowIndex = unmatchedRows.findIndex((row) => finding.targets.length > 0 &&
+        finding.targets.every((target) => row.area.includes(target)) &&
         row.severity === normalizeLedgerText(finding.severity).toLowerCase() &&
         row.finding === normalizeLedgerText(finding.finding));
       if (rowIndex < 0) return false;
@@ -327,9 +324,9 @@ function hasNewDurableDisposition(
       if (row.outcome.kind === "done-sha") {
         return row.outcome.sha === context.resultingHeadSha &&
           row.outcome.sha !== context.headSha &&
-          context.changedFilesSinceHead.includes(finding.target);
+          finding.targets.every((target) => context.changedFilesSinceHead.includes(target));
       }
-      if (row.outcome.kind === "pr-body" && finding.target === "PR body") {
+      if (row.outcome.kind === "pr-body" && finding.targets.length === 1 && finding.targets[0] === "PR body") {
         if (row.outcome.url !== null) {
           const priorVerdictUrl = gateVerdictUrl(row.source);
           return priorVerdictUrl !== null && hasVerifiedPrBodyCorrection(after, prior, context, row.outcome.url, priorVerdictUrl);
