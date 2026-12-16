@@ -177,6 +177,55 @@ function evaluateReviewGateEligibility(input: EligibilityInput): EligibilityDeci
   return attemptDecision(input, verdict);
 }
 
+type LedgerOutcome =
+  | { kind: "done-sha"; sha: string }
+  | { kind: "pr-body"; url: string | null }
+  | { kind: "issue" }
+  | { kind: "left-open" }
+  | { kind: "reply-posted" }
+  | { kind: "handed-back" };
+
+function validLedgerSource(source: string): boolean {
+  const gatePattern = /^gate \S+#finding-[1-9]\d*$/;
+  if (gatePattern.test(source)) return true;
+  if (!source.startsWith("thread ")) return false;
+  const gateJoin = " + gate ";
+  const joinIndex = source.indexOf(gateJoin);
+  const threadId = (joinIndex < 0 ? source.slice("thread ".length) : source.slice("thread ".length, joinIndex)).trim();
+  if (!threadId) return false;
+  if (joinIndex < 0) return true;
+  const gateSource = source.slice(joinIndex + gateJoin.length).trim();
+  return gatePattern.test(`gate ${gateSource}`);
+}
+
+function parseLedgerOutcome(value: string): LedgerOutcome | null {
+  const outcome = value.trim();
+  const doneSha = outcome.match(/^done: ([0-9a-f]{40})$/);
+  if (doneSha) return { kind: "done-sha", sha: doneSha[1] };
+  const prBody = outcome.match(/^done: PR body(?: (https:\/\/\S+))?$/);
+  if (prBody) return { kind: "pr-body", url: prBody[1] ?? null };
+  if (/^issue: #\d+$/.test(outcome)) return { kind: "issue" };
+  if (/^left open: .+$/.test(outcome)) return { kind: "left-open" };
+  if (outcome === "reply posted") return { kind: "reply-posted" };
+  if (outcome === "handed back") return { kind: "handed-back" };
+  return null;
+}
+
+function hasVerifiedPrBodyCorrection(
+  after: readonly Comment[],
+  prior: ReadonlySet<string>,
+  context: DurableDispositionContext,
+): boolean {
+  return after.some((comment) => {
+    const key = `${comment.createdAt}\u0000${comment.author?.login ?? ""}\u0000${comment.body}`;
+    return !prior.has(key) &&
+      comment.author?.login.toLowerCase() === context.authorLogin.toLowerCase() &&
+      comment.body.includes(`<!-- review-gate-body-correction:${context.headSha}:`) &&
+      comment.body.includes("## Verified Review Gate PR-body correction") &&
+      comment.body.includes(`- Reviewed head: ${context.headSha}`);
+  });
+}
+
 function hasNewDurableDisposition(
   before: readonly Comment[],
   after: readonly Comment[],
@@ -207,14 +256,17 @@ function hasNewDurableDisposition(
     if (prIndex !== 0 || shaIndex <= prIndex || shaIndex >= ledgerStart || ledgerBoundary === Infinity || ledgerLines.length === 0) return false;
 
     const ledgerRows = ledgerLines.map((line) => {
-      const match = line.match(/^\s*thread ([^|]+)\| ([^|]+) \| finding: ([^|]+) \| severity: ([^|]+) \| disposition: (fix-now|follow-up-issue|defer|reject|needs-human) \| reasoning: ([^|]+) \| (done: ([0-9a-f]{40})|issue: #\d+|left open: .+|reply posted|handed back)\s*$/);
-      if (!match || !match[1].trim() || !match[2].trim() || !match[3].trim() || !match[4].trim() || !match[6].trim()) return null;
+      const match = line.match(/^\s*(.*?)\s*\| ([^|]+) \| finding: ([^|]+) \| severity: ([^|]+) \| disposition: (fix-now|follow-up-issue|defer|reject|needs-human) \| reasoning: ([^|]+) \| (.+?)\s*$/);
+      if (!match || !validLedgerSource(match[1].trim()) || !match[2].trim() || !match[3].trim() || !match[4].trim() || !match[6].trim()) return null;
+      const outcome = parseLedgerOutcome(match[7]);
+      if (!outcome) return null;
       return {
+        source: match[1].trim(),
         area: match[2].trim().split(/,\s*/),
         finding: normalizeLedgerText(match[3]),
         severity: normalizeLedgerText(match[4]).toLowerCase(),
         disposition: match[5],
-        doneSha: match[7] ? match[8] : null,
+        outcome,
       };
     });
     if (ledgerRows.some((row) => row === null)) return false;
@@ -226,8 +278,17 @@ function hasNewDurableDisposition(
         row.finding === normalizeLedgerText(finding.finding));
       if (rowIndex < 0) return false;
       const [row] = unmatchedRows.splice(rowIndex, 1);
-      return row.disposition !== "fix-now" ||
-        (row.doneSha === context.resultingHeadSha && row.doneSha !== context.headSha && context.changedFilesSinceHead.includes(finding.target));
+      if (row.disposition !== "fix-now") return true;
+      if (row.outcome.kind === "done-sha") {
+        return row.outcome.sha === context.resultingHeadSha &&
+          row.outcome.sha !== context.headSha &&
+          context.changedFilesSinceHead.includes(finding.target);
+      }
+      if (row.outcome.kind === "pr-body" && finding.target === "PR body") {
+        if (row.outcome.url !== null) return hasVerifiedPrBodyCorrection(after, prior, context);
+        return context.resultingHeadSha !== context.headSha;
+      }
+      return false;
     });
   });
 }

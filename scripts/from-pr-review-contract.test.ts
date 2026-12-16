@@ -11,6 +11,10 @@ const verdictContract = readFileSync(
   resolve(import.meta.dir, "../skills/review-gate/references/verdict-contract.md"),
   "utf8",
 );
+const dispositionRules = readFileSync(
+  resolve(import.meta.dir, "../skills/from-pr-review/references/disposition-rules.md"),
+  "utf8",
+);
 
 describe("from-pr-review return contract", () => {
   test("checks out only the resolved PR head and trusted verdict SHA", () => {
@@ -99,5 +103,44 @@ describe("from-pr-review return contract", () => {
     expect(handoff).toMatch(/### PR-body finding history[\s\S]*?evaluate the changed PR-body text, not stale based on the unchanged README\.md anchor/);
     expect(verdictContract).toMatch(/Record the readiness evidence path in the Review Record as `available`, `plan-unavailable`, or `indeterminate`/);
     expect(verdictContract).toMatch(/HTTP 403 with the exact body message[\s\S]*?records `plan-unavailable`/);
+  });
+
+  test("consumes trusted gate findings into actionable ledger rows without fabricated threads", () => {
+    const normalizedSkill = skill.replace(/\s+/g, " ");
+    expect(normalizedSkill).toContain("trusted current-head `needs-fix` verdict comment");
+    expect(normalizedSkill).toContain("untrusted, stale, malformed, `needs-human`, `blocked`, or `merge-candidate` verdict contributes no gate-derived edit candidates");
+    expect(normalizedSkill).toContain("Parse every finding row in the verdict's `### Standards` and `### Spec` sections");
+    expect(normalizedSkill).toContain("`gate <verdict-permalink>#finding-<n>`");
+    expect(normalizedSkill).toContain("A `fix-now` finding becomes a ledger candidate only when its `<file/area>` names an unambiguous actionable target from `blocking-set`");
+    expect(normalizedSkill).toContain("a repo-relative file path (which may not exist yet at the reviewed head when the fix creates a missing directory or new file, for example `.impeccable/config.json` for a missing `.impeccable/` directory) or the literal `PR body`");
+    expect(normalizedSkill).toContain("Surface and stop for clarification or a corrected verdict when any `fix-now` target is missing, ambiguous, a bare or trailing-slash directory, or absent from `blocking-set`");
+    expect(normalizedSkill).toContain("do not silently build an empty or successful authorized batch");
+    expect(normalizedSkill).toContain("Non-`fix-now` findings are recorded for the handoff with their stated disposition but are never fix candidates and cannot authorize edits");
+    expect(normalizedSkill).toContain("multiple distinct findings sharing one target each get a separate row and distinct finding identity");
+    expect(normalizedSkill).toContain("When a gate finding is also represented by an inline review thread with the same target and ask, merge it into that thread's single ledger row carrying both identities as `thread <id> + gate <verdict-permalink>#finding-<n>` so it is judged and executed once while retaining thread traceability");
+    expect(normalizedSkill).toContain("Gate-only rows have no thread id and receive no thread reply or resolution");
+    expect(normalizedSkill).toContain("never reply to or resolve a fabricated thread");
+    expect(normalizedSkill).toContain("For every gate-only row, record the outcome durably on the PR in a non-verdict PR comment");
+    expect(normalizedSkill).toContain("include the gate identity in the durable record and reply in the actual thread");
+    expect(normalizedSkill).toContain("A missing-directory creation target authorizes creating the parent directories and the named intended tracked file path(s), never only an empty directory or an empty commit");
+    expect(normalizedSkill).toContain("A mixed file/`PR body` verdict preserves both targets and dispositions: apply the code fixes and PR metadata correction, push the code, refresh evidence, and verify current-head checks through the normal path; never use the PR-body-only exception for mixed blockers");
+    expect(normalizedSkill).toContain("If the sole blocking target in the trusted current-head `needs-fix` verdict is `PR body` (including a gate-only `PR body` finding with no inline thread)");
+    expect(normalizedSkill).toContain("original gate disposition and target(s)");
+    expect(normalizedSkill).toContain("Keep each change traceable to its ledger row source identity (the thread id and/or gate finding identity it answers), not to a target alone");
+    expect(dispositionRules.replace(/\s+/g, " ")).toContain("A gate finding's original disposition, severity, and target(s) are input to this judgment, not permission to skip it");
+    expect(dispositionRules.replace(/\s+/g, " ")).toContain("For gate-only rows, record that same evidence durably on the PR under the row's gate finding identity; only genuine inline threads receive replies or resolution");
+  });
+
+  test("records gate-only, PR-body, and merged source identities in the durable handoff", () => {
+    const normalizedHandoff = handoff.replace(/\s+/g, " ");
+    expect(normalizedHandoff).toContain("Ledger source identities");
+    expect(normalizedHandoff).toContain("`gate <verdict-permalink>#finding-<n>` for a gate-only finding");
+    expect(normalizedHandoff).toContain("`thread <id> + gate <verdict-permalink>#finding-<n>` when one finding maps to both");
+    expect(normalizedHandoff).toContain("Never fabricate a thread id");
+    expect(normalizedHandoff).toContain("`done: PR body <verified correction record URL>` records the existing verified same-head correction evidence without a code commit");
+    expect(handoff).toContain("### Gate-only finding with no inline thread");
+    expect(handoff).toContain("### Missing-directory creation target");
+    expect(handoff).toContain("### PR-body-only gate finding");
+    expect(handoff).toContain("### Overlapping thread and gate finding");
   });
 });

@@ -287,6 +287,54 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [unrelatedSameFileFinding], sameFileFindings)).toBe(false);
   });
 
+  test("accepts gate-only and merged ledger source identities without fabricating thread ids", () => {
+    const context = {
+      repository: "acme/repo",
+      pullRequestNumber,
+      authorLogin: "agent",
+      headSha,
+      resultingHeadSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      changedFilesSinceHead: ["src/api.ts"],
+      blockingFindings: [{ target: "src/api.ts", severity: "high", finding: "missing guard" }],
+    };
+    const makeLedgerComment = (source: string): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:00Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${context.resultingHeadSha}\n\nDisposition ledger:\n${source} | src/api.ts | finding: missing guard | severity: high | disposition: fix-now | reasoning: valid blocking finding | done: ${context.resultingHeadSha}\n\nNext action: review-gate https://github.com/acme/repo/pull/${pullRequestNumber}`,
+    });
+
+    expect(hasNewDurableDisposition([], [makeLedgerComment("gate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1")], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [makeLedgerComment("thread 7 + gate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1")], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [makeLedgerComment("gate https://github.com/acme/repo/pull/98#issuecomment-1")], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [makeLedgerComment("gate not-a-finding-identity")], context)).toBe(false);
+  });
+
+  test("accepts a verified PR-body metadata correction without a code commit", () => {
+    const context = {
+      repository: "acme/repo",
+      pullRequestNumber,
+      authorLogin: "agent",
+      headSha,
+      resultingHeadSha: headSha,
+      changedFilesSinceHead: [],
+      blockingFindings: [{ target: "PR body", severity: "high", finding: "evidence SHA is stale" }],
+    };
+    const handoff: Comment = {
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:00Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\ngate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body https://github.com/acme/repo/pull/98#issuecomment-999\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
+    };
+    const correction: Comment = {
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:01Z",
+      body: `<!-- review-gate-body-correction:${headSha}:verdict-identity:before:after -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: https://github.com/acme/repo/pull/98#issuecomment-1\n- Reviewed head: ${headSha}\n`,
+    };
+
+    expect(hasNewDurableDisposition([], [handoff, correction], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [handoff], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [{ ...handoff, body: handoff.body.replace("done: PR body https://github.com/acme/repo/pull/98#issuecomment-999", "done: PR body") }, correction], context)).toBe(false);
+  });
+
   test("preserves worker failure regardless of progress", () => {
     expect(evaluateFixPassCompletion({ exitCode: 1, verifiedPrProgress: true, durableDispositionRecorded: true })).toEqual({
       kind: "failed",
