@@ -1,0 +1,511 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { readTracerAdoptionContract } from "../doctor/doctor";
+import type { CommandResult, DoctorFinding } from "../doctor/doctor";
+import {
+  GATE_LABELS,
+  applySetup,
+  expectedLabels,
+  renderAgentsBlock,
+  renderTriageLabelsDoc,
+  renderWorkflowBlock,
+} from "./setup-tracer";
+
+const SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const CONTRACT = readTracerAdoptionContract(SOURCE_ROOT).contract!;
+const CANONICAL_LABELS = CONTRACT.labels.map(({ actual }) => actual);
+const ALL_LABELS = [...new Set([...CANONICAL_LABELS, ...GATE_LABELS.map(({ name }) => name)])];
+const sandboxDirs: string[] = [];
+
+function sandbox(prefix = "setup-tracer-"): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  sandboxDirs.push(directory);
+  return directory;
+}
+
+afterEach(() => {
+  while (sandboxDirs.length > 0) {
+    rmSync(sandboxDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function write(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, "utf8");
+}
+
+function writeExecutable(path: string, content: string): void {
+  write(path, content);
+  chmodSync(path, 0o755);
+}
+
+function makeTarget(): string {
+  return sandbox("setup-tracer-target-");
+}
+
+function makeHome(): string {
+  const directory = sandbox("setup-tracer-home-");
+  mkdirSync(join(directory, ".agents/skills"), { recursive: true });
+  return directory;
+}
+
+type FakeState = {
+  labels: Set<string>;
+  createCalls: string[];
+  gitStatus?: number;
+  failCreate?: string;
+};
+
+function makeFakeCommands(state: FakeState): (command: string, args: string[]) => CommandResult {
+  return (command, args) => {
+    if (command === "git") {
+      if (state.gitStatus !== undefined && state.gitStatus !== 0) {
+        return { status: state.gitStatus, stdout: "", stderr: "no origin" };
+      }
+      return { status: 0, stdout: "git@github.com:acme/example.git\n", stderr: "" };
+    }
+
+    if (command === "gh") {
+      if (args[0] === "label" && args[1] === "list") {
+        return { status: 0, stdout: JSON.stringify([...state.labels].map((name) => ({ name }))), stderr: "" };
+      }
+      if (args[0] === "label" && args[1] === "create") {
+        const name = args[2];
+        state.createCalls.push(name);
+        if (state.failCreate === name) {
+          return { status: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration" };
+        }
+        state.labels.add(name);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "pr" && args[1] === "list") {
+        return { status: 0, stdout: "[]", stderr: "" };
+      }
+    }
+
+    throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+  };
+}
+
+function doctorJson(targetRoot: string, findings: DoctorFinding[] = []): string {
+  return JSON.stringify({
+    repoRoot: SOURCE_ROOT,
+    repoRoots: [SOURCE_ROOT, targetRoot],
+    findings,
+    summary: {
+      errors: findings.filter(({ severity }) => severity === "error").length,
+      warnings: findings.filter(({ severity }) => severity === "warning").length,
+    },
+  });
+}
+
+function cleanDoctor(targetRoot: string) {
+  return () => ({ status: 0, stdout: doctorJson(targetRoot), stderr: "" });
+}
+
+function options(targetRoot: string, state: FakeState, overrides: Record<string, unknown> = {}) {
+  return {
+    targetRoot,
+    sourceRoot: SOURCE_ROOT,
+    home: makeHome(),
+    runCommand: makeFakeCommands(state),
+    runDoctor: cleanDoctor(targetRoot),
+    ...overrides,
+  };
+}
+
+function newState(): FakeState {
+  return { labels: new Set<string>(), createCalls: [] };
+}
+
+function readTarget(targetRoot: string, relativePath: string): string {
+  return readFileSync(join(targetRoot, relativePath), "utf8");
+}
+
+describe("setup-tracer apply", () => {
+  test("clean apply creates the contract, pointers, triage doc, CI workflow, labels, and doctor proof", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "docs/agents/issue-tracker.md"), "# Issue tracker\n\nUse `gh issue create` to file work.\n");
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(0);
+    expect(report.summary.changes).toBeGreaterThan(0);
+    expect(report.doctor?.targetFindings).toEqual([]);
+
+    expect(readTarget(targetRoot, "tracer-adoption:v1")).toBe(readFileSync(join(SOURCE_ROOT, "tracer-adoption:v1"), "utf8"));
+
+    const agents = readTarget(targetRoot, "AGENTS.md");
+    expect(agents).toContain("Label authority: tracer-adoption:v1");
+    expect(agents.toLowerCase()).not.toContain("best practice");
+    expect(agents.toLowerCase()).not.toContain("directory structure");
+    expect(agents.toLowerCase()).not.toContain("dependencies");
+
+    expect(readTarget(targetRoot, "WORKFLOW.md")).toContain("setup-matt-pocock-skills");
+
+    const triage = readTarget(targetRoot, "docs/agents/triage-labels.md");
+    for (const label of ALL_LABELS) expect(triage).toContain(label);
+
+    expect(existsSync(join(targetRoot, ".github/workflows/tracer-adoption.yml"))).toBe(true);
+    expect(state.createCalls.sort()).toEqual([...ALL_LABELS].sort());
+    expect(report.actions.filter(({ kind }) => kind === "create").length).toBeGreaterThanOrEqual(6);
+  });
+
+  test("a second apply is a no-op", () => {
+    const targetRoot = makeTarget();
+    const state = newState();
+    applySetup(options(targetRoot, state));
+
+    state.createCalls = [];
+    const writes: string[] = [];
+    const report = applySetup(options(targetRoot, state, {
+      writeFile: (path: string, content: string) => {
+        writes.push(path);
+        write(path, content);
+      },
+    }));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.changes).toBe(0);
+    expect(state.createCalls).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(report.actions.every(({ kind }) => kind === "unchanged" || kind === "skip")).toBe(true);
+  });
+
+  test("a rerun fills only missing files and labels", () => {
+    const targetRoot = makeTarget();
+    const state = newState();
+    applySetup(options(targetRoot, state));
+
+    rmSync(join(targetRoot, "WORKFLOW.md"));
+    state.labels.delete("gate:blocked");
+    state.createCalls = [];
+
+    const writes: string[] = [];
+    const report = applySetup(options(targetRoot, state, {
+      writeFile: (path: string, content: string) => {
+        writes.push(path);
+        write(path, content);
+      },
+    }));
+
+    expect(report.summary.errors).toBe(0);
+    expect(state.createCalls).toEqual(["gate:blocked"]);
+    expect(writes).toEqual([join(targetRoot, "WORKFLOW.md")]);
+    expect(report.summary.changes).toBe(2);
+  });
+
+  test("a different existing contract fails closed without writes", () => {
+    const targetRoot = makeTarget();
+    const sourceContract = JSON.parse(readFileSync(join(SOURCE_ROOT, "tracer-adoption:v1"), "utf8")) as {
+      labels: Array<{ actual: string }>;
+    };
+    write(join(targetRoot, "tracer-adoption:v1"), JSON.stringify({
+      ...sourceContract,
+      labels: sourceContract.labels.filter(({ actual }) => actual !== "wontfix"),
+    }, null, 2));
+
+    const state = newState();
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:contract" && observed.includes("differs"))).toBe(true);
+    expect(existsSync(join(targetRoot, "AGENTS.md"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a conflicting AGENTS.md pointer fails closed without writes", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "AGENTS.md"), "# AGENTS\n\nLabel authority: tracer-adoption:v2\n");
+
+    const state = newState();
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:agents")).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a conflicting WORKFLOW.md pointer fails closed without writes", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "WORKFLOW.md"), "# Workflow\n\nsetup-project-cockpit\n");
+
+    const state = newState();
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:workflow")).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a missing GitHub origin fails closed before any write", () => {
+    const targetRoot = makeTarget();
+    const state = { ...newState(), gitStatus: 1 };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBe(1);
+    expect(report.findings[0]?.component).toBe("setup-tracer:origin");
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(existsSync(join(targetRoot, "AGENTS.md"))).toBe(false);
+  });
+
+  test("a label create failure reports the error and leaves files unwritten", () => {
+    const targetRoot = makeTarget();
+    const state = { ...newState(), failCreate: "needs-triage" };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:labels")).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("target-scoped doctor findings fail the run after apply", () => {
+    const targetRoot = makeTarget();
+    const state = newState();
+    const targetFinding: DoctorFinding = {
+      component: `repo-contract:${basename(targetRoot)}`,
+      expected: "AGENTS.md points to tracer-adoption:v1",
+      observed: "fail: missing AGENTS.md",
+      severity: "error",
+      action: "Restore the AGENTS.md label contract pointer.",
+    };
+
+    const report = applySetup(options(targetRoot, state, {
+      runDoctor: () => ({ status: 1, stdout: doctorJson(targetRoot, [targetFinding]), stderr: "" }),
+    }));
+
+    expect(report.summary.errors).toBe(1);
+    expect(report.doctor?.targetFindings).toEqual([targetFinding]);
+    expect(existsSync(join(targetRoot, "AGENTS.md"))).toBe(true);
+  });
+
+  test("dry-run plans changes without writing files or creating labels", () => {
+    const targetRoot = makeTarget();
+    const state = newState();
+    const writes: string[] = [];
+
+    const report = applySetup(options(targetRoot, state, {
+      dryRun: true,
+      writeFile: (path: string, content: string) => {
+        writes.push(path);
+        write(path, content);
+      },
+    }));
+
+    expect(report.dryRun).toBe(true);
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.changes).toBeGreaterThan(0);
+    expect(report.doctor).toBeNull();
+    expect(writes).toEqual([]);
+    expect(state.createCalls).toEqual([]);
+    expect(existsSync(join(targetRoot, "AGENTS.md"))).toBe(false);
+  });
+});
+
+describe("setup-tracer Wayfinding and CI", () => {
+  test("an existing current Wayfinding operations section is left unchanged", () => {
+    const targetRoot = makeTarget();
+    const current = readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/references/wayfinding-operations.md"), "utf8");
+    write(
+      join(targetRoot, "docs/agents/issue-tracker.md"),
+      `# Issue tracker\n\nUse \`gh issue create\`.\n\n${current}`,
+    );
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(0);
+    expect(report.actions.find(({ target }) => target === "docs/agents/issue-tracker.md")?.kind).toBe("unchanged");
+  });
+
+  test("an outdated Wayfinding operations section is reported instead of being treated as current", () => {
+    const targetRoot = makeTarget();
+    write(
+      join(targetRoot, "docs/agents/issue-tracker.md"),
+      "# Issue tracker\n\nUse `gh issue create`.\n\n## Wayfinding operations\n\n- **Map**: an old note.\n",
+    );
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    const finding = report.findings.find(({ component }) => component === "setup-tracer:wayfinding");
+    expect(finding?.observed).toContain("outdated");
+    expect(readTarget(targetRoot, "docs/agents/issue-tracker.md")).toContain("an old note");
+  });
+
+  test("a missing tracker doc is reported without failing the run", () => {
+    const targetRoot = makeTarget();
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    const finding = report.findings.find(({ component }) => component === "setup-tracer:wayfinding");
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.action).toContain("setup-matt-pocock-skills");
+  });
+
+  test("a GitHub tracker doc gets the current Wayfinding operations section appended", () => {
+    const targetRoot = makeTarget();
+    const trackerPath = join(targetRoot, "docs/agents/issue-tracker.md");
+    write(trackerPath, "# Issue tracker\n\nUse `gh issue create` to file work.\n");
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(0);
+    const tracker = readTarget(targetRoot, "docs/agents/issue-tracker.md");
+    expect(tracker).toContain("## Wayfinding operations");
+    expect(tracker).toContain("wayfinder:map");
+    expect(report.actions.find(({ target }) => target === "docs/agents/issue-tracker.md")?.kind).toBe("update");
+  });
+
+  test("a non-GitHub tracker doc reports the missing section instead of guessing", () => {
+    const targetRoot = makeTarget();
+    const trackerPath = join(targetRoot, "docs/agents/issue-tracker.md");
+    write(trackerPath, "# Issue tracker\n\nLocal markdown files under `.scratch/`.\n");
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    expect(readTarget(targetRoot, "docs/agents/issue-tracker.md")).not.toContain("## Wayfinding operations");
+  });
+
+  test("an existing CI workflow prevents the minimal adoption workflow from being added", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, ".github/workflows/ci.yml"), "name: CI\n");
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(existsSync(join(targetRoot, ".github/workflows/tracer-adoption.yml"))).toBe(false);
+    expect(report.actions.find(({ target }) => target === ".github/workflows/tracer-adoption.yml")?.kind).toBe("skip");
+  });
+});
+
+describe("setup-tracer doctor integration", () => {
+  test("the real doctor reports a clean target after apply", () => {
+    const targetRoot = makeTarget();
+    const home = makeHome();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    write(labelsFile, JSON.stringify(ALL_LABELS.map((name) => ({ name }))));
+
+    writeExecutable(join(stubBin, "git"), "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' 'git@github.com:acme/example.git'\n");
+    writeExecutable(
+      join(stubBin, "gh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "pr" ]; then
+  printf '%s\\n' '[]'
+else
+  cat ${JSON.stringify(labelsFile)}
+fi
+`,
+    );
+
+    const runDoctor = () => {
+      const result = spawnSync(
+        "bun",
+        [join(SOURCE_ROOT, "tooling/doctor/doctor.ts"), "--json", "--repo-root", targetRoot, "--home", home],
+        {
+          cwd: SOURCE_ROOT,
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${stubBin}:${process.env.PATH ?? ""}` },
+        },
+      );
+      return {
+        status: result.status,
+        stdout: result.stdout ?? "",
+        stderr: result.stderr ?? "",
+      };
+    };
+
+    const report = applySetup({
+      targetRoot,
+      sourceRoot: SOURCE_ROOT,
+      home,
+      runCommand: makeFakeCommands(newState()),
+      runDoctor,
+    });
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.doctor?.targetFindings).toEqual([]);
+    expect(report.doctor?.ignoredSourceFindings).toBeGreaterThan(0);
+  });
+});
+
+describe("setup-tracer contract", () => {
+  test("the skill states the AGENTS.md keep/prune rule and the generated surfaces", () => {
+    const skill = readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/SKILL.md"), "utf8");
+
+    expect(skill).toContain("AGENTS.md keep/prune rule");
+    expect(skill).toContain("non-discoverable");
+    expect(skill).toContain("directory summaries");
+    expect(skill).toContain("dependency lists");
+    expect(skill).toContain("tooling/doctor");
+    expect(skill).toContain("Wayfinding operations");
+  });
+
+  test("the generated AGENTS.md block contains only the pointer and doc links", () => {
+    const agents = renderAgentsBlock();
+
+    expect(agents).toContain("Label authority: tracer-adoption:v1");
+    expect(agents).toContain("WORKFLOW.md");
+    expect(agents).toContain("docs/agents/triage-labels.md");
+    expect(agents.toLowerCase()).not.toContain("best practice");
+    expect(agents.toLowerCase()).not.toContain("directory");
+    expect(agents.toLowerCase()).not.toContain("dependencies");
+  });
+
+  test("the generated WORKFLOW.md and triage docs carry the canonical contract", () => {
+    expect(renderWorkflowBlock()).toContain("setup-matt-pocock-skills");
+
+    const triage = renderTriageLabelsDoc(CONTRACT);
+    for (const { canonical, actual } of CONTRACT.labels) {
+      expect(triage).toContain(canonical);
+      expect(triage).toContain(actual);
+    }
+    for (const { name } of GATE_LABELS) expect(triage).toContain(name);
+  });
+
+  test("the source repository dogfoods the exact pointers the skill writes", () => {
+    expect(readFileSync(join(SOURCE_ROOT, "AGENTS.md"), "utf8")).toMatch(/^Label authority:\s*tracer-adoption:v1$/m);
+    expect(readFileSync(join(SOURCE_ROOT, "WORKFLOW.md"), "utf8")).toMatch(/^setup-matt-pocock-skills$/m);
+  });
+
+  test("the skill is registered in the repository maps", () => {
+    expect(readFileSync(join(SOURCE_ROOT, "README.md"), "utf8")).toContain("skills/setup-tracer");
+    expect(readFileSync(join(SOURCE_ROOT, "WORKFLOW.md"), "utf8")).toContain("setup-tracer");
+    expect(readFileSync(join(SOURCE_ROOT, "docs/architecture/WORKFLOW-STAGE-INVENTORY.md"), "utf8")).toContain("setup-tracer");
+  });
+
+  test("the Wayfinding reference contains the current section", () => {
+    const reference = readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/references/wayfinding-operations.md"), "utf8");
+    expect(reference).toContain("## Wayfinding operations");
+    expect(reference).toContain("wayfinder:map");
+    expect(reference).toContain("gh issue edit <n> --add-assignee @me");
+  });
+
+  test("the canonical and gate label catalogs are complete", () => {
+    const specs = expectedLabels(CONTRACT);
+    expect(specs.map(({ name }) => name).sort()).toEqual([...ALL_LABELS].sort());
+    for (const spec of specs) {
+      expect(spec.color).toMatch(/^[0-9a-f]{6}$/);
+      expect(spec.description.length).toBeLessThanOrEqual(100);
+    }
+  });
+});

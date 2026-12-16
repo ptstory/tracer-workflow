@@ -16,7 +16,9 @@ main
 
 ## Triage label mapping
 
-The root [`tracer-adoption:v1`](tracer-adoption:v1) artifact is the machine-readable source of truth for canonical-to-actual GitHub label mappings. Do not duplicate that mapping here.
+Label authority: tracer-adoption:v1
+
+The root [`tracer-adoption:v1`](tracer-adoption:v1) artifact is the machine-readable source of truth for canonical-to-actual GitHub label mappings. Do not duplicate that mapping here. `skills/setup-tracer` applies the contract to adopter repositories.
 
 ## Workflow contract
 
