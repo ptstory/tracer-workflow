@@ -96,6 +96,34 @@ describe("buildGateFindingLedger", () => {
     }
   });
 
+  test("rejects existing and missing bare directory targets without a slash while preserving extensionless files", () => {
+    const repositoryFiles = [".impeccable/existing.md", "src/api.ts", "tracer-adoption:v1", "tooling/lib/review-gate-eligibility.ts"];
+    const existingDirectory = build(verdictBody("needs-fix", ".impeccable", {
+      spec: ["- [high] [fix-now] .impeccable — create the missing directory."],
+    }), { repositoryFiles });
+    expect(existingDirectory.kind).toBe("unresolved");
+    if (existingDirectory.kind === "unresolved") {
+      expect(existingDirectory.issues.some((issue) => issue.code === "invalid-target" && issue.target === ".impeccable")).toBe(true);
+    }
+
+    const missingDirectory = build(verdictBody("needs-fix", ".impeccable", {
+      spec: ["- [high] [fix-now] .impeccable — create the missing .impeccable directory."],
+    }), { repositoryFiles: ["src/api.ts", "tooling/lib/review-gate-eligibility.ts"] });
+    expect(missingDirectory.kind).toBe("unresolved");
+    if (missingDirectory.kind === "unresolved") {
+      expect(missingDirectory.issues.some((issue) => issue.code === "invalid-target" && issue.target === ".impeccable")).toBe(true);
+    }
+
+    const extensionlessFile = build(verdictBody("needs-fix", "tracer-adoption:v1", {
+      standards: ["- [high] [fix-now] tracer-adoption:v1 — adopt the updated root artifact."],
+    }), { repositoryFiles });
+    expect(extensionlessFile.kind).toBe("ok");
+    if (extensionlessFile.kind === "ok") {
+      expect(extensionlessFile.rows[0]?.targets).toEqual(["tracer-adoption:v1"]);
+      expect(extensionlessFile.rows[0]?.candidate).toBe(true);
+    }
+  });
+
   test("maps a PR-body-only evidence finding to the literal PR body target", () => {
     const result = build(verdictBody("needs-fix", "PR body", {
       spec: ["- [high] [fix-now] PR body — the evidence SHA in the PR body is stale."],

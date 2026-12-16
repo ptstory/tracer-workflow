@@ -50,21 +50,54 @@ type BuildGateFindingLedgerInput = {
   authorLogin: string | null | undefined;
   trustedReviewerLogins: readonly string[];
   prHeadSha: string;
+  repositoryFiles?: readonly string[];
 };
 
 function validTrustedReviewerLogins(logins: readonly string[]): Set<string> {
   return new Set(logins.map((login) => login.trim().toLowerCase()).filter(Boolean));
 }
 
-function isActionableTarget(target: string): boolean {
-  if (target === PR_BODY_TARGET) return true;
-  if (!target || target !== target.trim()) return false;
-  if (target.includes("\\") || target.includes("\0") || /[\r\n]/.test(target)) return false;
-  if (target.startsWith("/") || target.startsWith("~") || target.endsWith("/")) return false;
-  if (target.includes("//") || /[*?[\]{}]/.test(target)) return false;
+function unambiguousFileTarget(target: string): boolean {
+  const name = target.slice(target.lastIndexOf("/") + 1);
+  return name.includes(".", 1);
+}
+
+function actionableTargetIssue(target: string, repositoryFiles?: readonly string[]): string | null {
+  const baseDetail = `blocking-set target ${JSON.stringify(target)} is not an actionable repo-relative file path or PR body`;
+  if (target === PR_BODY_TARGET) return null;
+  if (!target || target !== target.trim()) return baseDetail;
+  if (target.includes("\\") || target.includes("\0") || /[\r\n]/.test(target)) return baseDetail;
+  if (target.startsWith("/") || target.startsWith("~") || target.endsWith("/")) return baseDetail;
+  if (target.includes("//") || /[*?[\]{}]/.test(target)) return baseDetail;
   const parts = target.split("/");
-  if (parts.some((part) => !part || part === "." || part === "..")) return false;
-  return posix.normalize(target) === target;
+  if (parts.some((part) => !part || part === "." || part === "..")) return baseDetail;
+  if (posix.normalize(target) !== target) return baseDetail;
+
+  if (repositoryFiles !== undefined) {
+    const files = new Set<string>();
+    const directories = new Set<string>();
+    for (const entry of repositoryFiles) {
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const isDirectoryEntry = trimmed.endsWith("/");
+      const normalized = posix.normalize(trimmed.replace(/^\.\//, "").replace(/\/+$/, ""));
+      if (!normalized || normalized === "." || normalized.startsWith("../")) continue;
+      if (isDirectoryEntry) {
+        directories.add(normalized);
+      } else {
+        files.add(normalized);
+      }
+      const segments = normalized.split("/");
+      for (let index = 1; index < segments.length; index += 1) directories.add(segments.slice(0, index).join("/"));
+    }
+    if (directories.has(target)) return `${baseDetail}: target names an existing directory`;
+    if (files.has(target)) return null;
+    if (!unambiguousFileTarget(target)) return `${baseDetail}: extensionless target could name a bare directory; name an intended tracked file path`;
+    return null;
+  }
+
+  if (!unambiguousFileTarget(target)) return `${baseDetail}: extensionless target is ambiguous without repository tree evidence`;
+  return null;
 }
 
 function rawFindingSections(body: string): Array<{ name: FindingSection; text: string }> {
@@ -158,13 +191,15 @@ function buildGateFindingLedger(input: BuildGateFindingLedgerInput): GateFinding
   const blockingTargets = metadata.blockingTargets;
   const issues: GateFindingLedgerIssue[] = [];
   const seenTargets = new Set<string>();
+  const repositoryFiles = input.repositoryFiles;
   for (const target of blockingTargets) {
     if (seenTargets.has(target)) {
       issues.push({ code: "duplicate-target", target, detail: `blocking-set lists duplicate target ${target}` });
     }
     seenTargets.add(target);
-    if (!isActionableTarget(target)) {
-      issues.push({ code: "invalid-target", target, detail: `blocking-set target ${JSON.stringify(target)} is not an actionable repo-relative file path or PR body` });
+    const targetIssue = actionableTargetIssue(target, repositoryFiles);
+    if (targetIssue !== null) {
+      issues.push({ code: "invalid-target", target, detail: targetIssue });
     }
   }
 
