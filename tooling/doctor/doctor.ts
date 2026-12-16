@@ -704,7 +704,7 @@ function checkRepoGitHubLabels(repoRoot: string, deps: DoctorDeps = {}): DoctorF
       ];
     }
 
-    const result = (deps.runCommand ?? runCommand)("gh", ["label", "list", "--repo", repoSlug, "--limit", "100", "--json", "name"]);
+    const result = (deps.runCommand ?? runCommand)("gh", ["label", "list", "--repo", repoSlug, "--limit", "1000", "--json", "name"]);
     if (result.status !== 0) {
       const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
       return [

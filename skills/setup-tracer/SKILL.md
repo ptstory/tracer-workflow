@@ -32,9 +32,11 @@ bun tooling/setup-tracer/setup-tracer.ts --repo-root <target> --dry-run
 bun tooling/setup-tracer/setup-tracer.ts --repo-root <target>
 ```
 
-The target must be a Git checkout with a GitHub `origin` remote. The command
-reads the canonical contract from the tracer-workflow source, not from the
-target, so a drifted target cannot redefine its own expected labels.
+The target must be the root of a Git worktree with a GitHub `origin` remote.
+Nested directories, bare repositories, and non-worktree targets are rejected
+before any write or label change. The command reads the canonical contract from
+the tracer-workflow source, not from the target, so a drifted target cannot
+redefine its own expected labels.
 
 ## What it writes
 
@@ -49,10 +51,13 @@ target, so a drifted target cannot redefine its own expected labels.
   review-gate label table. An existing doc is verified, not overwritten.
 - `.github/workflows/tracer-adoption.yml` — only when the target has no workflow
   files. It validates the contract, the two pointers, the triage doc, and the
-  required labels.
+  required labels. The generated file carries a `setup-tracer` ownership marker;
+  only a marked file is refreshed. Any other existing file at that path is
+  preserved and reported as an existing workflow.
 - GitHub labels — every canonical label from the contract plus
-  `gate:merge-candidate`, `gate:needs-fix`, `gate:needs-human`, and
-  `gate:blocked`, using the same colors and descriptions as the gate workflow.
+  `gate:merge-candidate`, `gate:needs-fix`, `gate:needs-human`,
+  `gate:blocked`, and `gate:ready`, using the same colors and descriptions as
+  the gate workflow.
 - `docs/agents/issue-tracker.md` — for a GitHub tracker doc, appends the current
   `## Wayfinding operations` section when it is missing. If the tracker doc is
   missing or non-GitHub, the command reports it as missing instead of guessing.
@@ -89,6 +94,8 @@ findings in the handoff.
 
 ## Stop conditions
 
+- The target is not the root of a Git worktree: stop before any write or label
+  change.
 - The target has no GitHub `origin`: stop before any write.
 - An existing `tracer-adoption:v1`, `AGENTS.md` pointer, or `WORKFLOW.md` pointer
   conflicts with the canonical contract: stop; do not overwrite.

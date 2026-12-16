@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { parseGithubRepoSlug, readTracerAdoptionContract } from "../doctor/doctor";
@@ -64,6 +64,7 @@ const WORKFLOW_FILE = "WORKFLOW.md";
 const TRIAGE_LABELS_FILE = "docs/agents/triage-labels.md";
 const ISSUE_TRACKER_FILE = "docs/agents/issue-tracker.md";
 const CI_WORKFLOW_FILE = ".github/workflows/tracer-adoption.yml";
+const CI_WORKFLOW_MARKER = "# setup-tracer:managed-workflow";
 const WAYFINDING_REFERENCE = "skills/setup-tracer/references/wayfinding-operations.md";
 const LABEL_LIST_LIMIT = "1000";
 
@@ -153,6 +154,12 @@ const GATE_LABELS: LabelSpec[] = [
     color: "b60205",
     description: "Trusted current-head blocked verdict",
     meaning: "Trusted current-head blocked verdict",
+  },
+  {
+    name: "gate:ready",
+    color: "ededed",
+    description: "Trusted current-head pull request readiness",
+    meaning: "Trusted current-head pull request readiness",
   },
 ];
 
@@ -253,6 +260,26 @@ function resolveRepoSlug(targetRoot: string, runCommand: RunCommand): string | n
   return parseGithubRepoSlug(result.stdout);
 }
 
+function verifyTargetWorktreeRoot(targetRoot: string, runCommand: RunCommand): string | null {
+  const result = runCommand("git", ["-C", targetRoot, "rev-parse", "--show-toplevel"]);
+  if (result.status !== 0) {
+    const observed = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("; ");
+    return `target is not a Git worktree: ${observed || `exit status ${result.status ?? "unknown"}`}`;
+  }
+  const reportedRoot = result.stdout.trim();
+  if (!reportedRoot) return "git rev-parse --show-toplevel returned no worktree root";
+  try {
+    const targetReal = realpathSync(targetRoot);
+    const rootReal = realpathSync(reportedRoot);
+    if (targetReal !== rootReal) {
+      return `target is not the Git worktree root: ${targetRoot} resolves to ${targetReal}, but the worktree root is ${rootReal}`;
+    }
+  } catch (error) {
+    return `could not resolve target worktree path: ${(error as Error).message}`;
+  }
+  return null;
+}
+
 function hasExactLine(text: string, line: string): boolean {
   return text.split(/\r?\n/).some((candidate) => candidate === line);
 }
@@ -341,6 +368,7 @@ function renderTriageLabelsDoc(contract: TracerAdoptionContract): string {
 
 function renderCiWorkflow(): string {
   return [
+    CI_WORKFLOW_MARKER,
     "name: Tracer Adoption",
     "",
     "on:",
@@ -369,7 +397,7 @@ function renderCiWorkflow(): string {
     "          GH_TOKEN: ${{ github.token }}",
     "        run: |",
     "          set -euo pipefail",
-    "          expected=\"$(jq -r '.labels[].actual' tracer-adoption:v1; printf '%s\\n' gate:merge-candidate gate:needs-fix gate:needs-human gate:blocked)\"",
+    "          expected=\"$(jq -r '.labels[].actual' tracer-adoption:v1; printf '%s\\n' gate:merge-candidate gate:needs-fix gate:needs-human gate:blocked gate:ready)\"",
     `          observed="$(gh label list --repo \"$GITHUB_REPOSITORY\" --limit ${LABEL_LIST_LIMIT} --json name --jq '.[].name')"`,
     "          missing=\"$(comm -23 <(printf '%s\\n' \"$expected\" | sort -u) <(printf '%s\\n' \"$observed\" | sort -u))\"",
     "          if [ -n \"$missing\" ]; then",
@@ -545,8 +573,20 @@ function planWorkflow(plan: SetupPlan, targetRoot: string): void {
   }
 }
 
+function tableRows(text: string): string[][] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("|") && line.endsWith("|"))
+    .map((line) => line.slice(1, -1).split("|").map((cell) => cell.trim()));
+}
+
 function hasLabelMapping(text: string, canonical: string, actual: string): boolean {
-  return text.split(/\r?\n/).some((line) => line.includes(canonical) && line.includes(actual));
+  return tableRows(text).some((cells) => cells[0] === `\`${canonical}\`` && cells[1] === `\`${actual}\``);
+}
+
+function hasGateLabelRow(text: string, label: LabelSpec): boolean {
+  return tableRows(text).some((cells) => cells[0] === `\`${label.name}\`` && cells[1] === label.meaning);
 }
 
 function planTriageLabels(plan: SetupPlan, targetRoot: string, contract: TracerAdoptionContract): void {
@@ -559,7 +599,7 @@ function planTriageLabels(plan: SetupPlan, targetRoot: string, contract: TracerA
 
   const text = readFileSync(path, "utf8");
   const missingCanonical = contract.labels.filter(({ canonical, actual }) => !hasLabelMapping(text, canonical, actual));
-  const missingGate = GATE_LABELS.filter(({ name }) => !text.includes(name));
+  const missingGate = GATE_LABELS.filter((label) => !hasGateLabelRow(text, label));
   const missing = [
     ...missingCanonical.map(({ canonical, actual }) => `${canonical}=${actual}`),
     ...missingGate.map(({ name }) => name),
@@ -590,8 +630,13 @@ function planCiWorkflow(plan: SetupPlan, targetRoot: string): void {
   const path = join(targetRoot, CI_WORKFLOW_FILE);
   const content = renderCiWorkflow();
   if (existsSync(path)) {
-    if (readFileSync(path, "utf8") === content) {
+    const existing = readFileSync(path, "utf8");
+    if (existing === content) {
       plan.actions.push({ target: CI_WORKFLOW_FILE, kind: "unchanged", detail: "minimal adoption workflow already present" });
+      return;
+    }
+    if (!hasExactLine(existing, CI_WORKFLOW_MARKER)) {
+      plan.actions.push({ target: CI_WORKFLOW_FILE, kind: "skip", detail: `existing workflow: ${basename(CI_WORKFLOW_FILE)}` });
       return;
     }
     plan.actions.push({ target: CI_WORKFLOW_FILE, kind: "update", detail: "refresh the minimal adoption workflow" });
@@ -898,6 +943,27 @@ function applySetup(options: SetupOptions): SetupReport {
     }
     if (!existsSync(join(sourceRoot, CONTRACT_FILE)) || !existsSync(join(sourceRoot, "tooling/doctor/doctor.ts"))) {
       throw new Error(`source checkout is missing ${CONTRACT_FILE} or tooling/doctor/doctor.ts: ${sourceRoot}`);
+    }
+
+    const targetProblem = verifyTargetWorktreeRoot(targetRoot, runCommand);
+    if (targetProblem) {
+      findings.push(finding(
+        "setup-tracer:target",
+        "target is the root of a Git worktree",
+        targetProblem,
+        "error",
+        "Point --repo-root at the root of the Git worktree, then rerun setup-tracer.",
+      ));
+      return {
+        repoRoot: targetRoot,
+        sourceRoot,
+        repoSlug,
+        dryRun,
+        actions,
+        findings,
+        doctor,
+        summary: summarize(actions, findings),
+      };
     }
 
     const { contract, text } = loadSourceContract(sourceRoot);

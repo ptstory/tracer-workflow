@@ -73,13 +73,19 @@ type FakeState = {
   createResponse?: CreateResponse;
 };
 
-function makeFakeCommands(state: FakeState): (command: string, args: string[]) => CommandResult {
+function makeFakeCommands(state: FakeState, targetRoot: string): (command: string, args: string[]) => CommandResult {
   return (command, args) => {
     if (command === "git") {
-      if (state.gitStatus !== undefined && state.gitStatus !== 0) {
-        return { status: state.gitStatus, stdout: "", stderr: "no origin" };
+      if (args[2] === "rev-parse" && args[3] === "--show-toplevel") {
+        return { status: 0, stdout: `${targetRoot}\n`, stderr: "" };
       }
-      return { status: 0, stdout: "git@github.com:acme/example.git\n", stderr: "" };
+      if (args[2] === "config" && args[3] === "--get") {
+        if (state.gitStatus !== undefined && state.gitStatus !== 0) {
+          return { status: state.gitStatus, stdout: "", stderr: "no origin" };
+        }
+        return { status: 0, stdout: "git@github.com:acme/example.git\n", stderr: "" };
+      }
+      throw new Error(`unexpected git command: ${args.join(" ")}`);
     }
 
     if (command === "gh") {
@@ -133,12 +139,38 @@ function cleanDoctor(targetRoot: string) {
   return () => ({ status: 0, stdout: doctorJson(targetRoot), stderr: "" });
 }
 
+function runGit(cwd: string, args: string[]): void {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  }
+}
+
+function initGitRepo(directory: string, remote = "git@github.com:acme/nested.git"): void {
+  mkdirSync(directory, { recursive: true });
+  runGit(directory, ["init"]);
+  runGit(directory, ["config", "user.email", "test@example.com"]);
+  runGit(directory, ["config", "user.name", "Test User"]);
+  runGit(directory, ["remote", "add", "origin", remote]);
+}
+
+function realGitRunCommand(state: FakeState, targetRoot: string): (command: string, args: string[]) => CommandResult {
+  const fake = makeFakeCommands(state, targetRoot);
+  return (command, args) => {
+    if (command === "git") {
+      const result = spawnSync("git", args, { encoding: "utf8" });
+      return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+    }
+    return fake(command, args);
+  };
+}
+
 function options(targetRoot: string, state: FakeState, overrides: Record<string, unknown> = {}) {
   return {
     targetRoot,
     sourceRoot: SOURCE_ROOT,
     home: makeHome(),
-    runCommand: makeFakeCommands(state),
+    runCommand: makeFakeCommands(state, targetRoot),
     runDoctor: cleanDoctor(targetRoot),
     ...overrides,
   };
@@ -436,6 +468,68 @@ describe("setup-tracer apply", () => {
   });
 });
 
+describe("setup-tracer target root", () => {
+  test("a nested directory inside a real Git repository fails before writes or labels", () => {
+    const repoRoot = makeTarget();
+    initGitRepo(repoRoot);
+    const nested = join(repoRoot, "packages/app");
+    mkdirSync(nested, { recursive: true });
+    const state = { ...newState(), labelListLimits: [] as string[] };
+
+    const report = applySetup(options(nested, state, {
+      runCommand: realGitRunCommand(state, nested),
+    }));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:target" && observed.includes("worktree root"))).toBe(true);
+    expect(existsSync(join(repoRoot, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(nested, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(repoRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+    expect(state.labelListLimits).toEqual([]);
+  });
+
+  test("a bare Git repository target fails before writes or labels", () => {
+    const bareRoot = makeTarget();
+    mkdirSync(bareRoot, { recursive: true });
+    runGit(bareRoot, ["init", "--bare"]);
+    runGit(bareRoot, ["remote", "add", "origin", "git@github.com:acme/bare.git"]);
+    const state = { ...newState(), labelListLimits: [] as string[] };
+
+    const report = applySetup(options(bareRoot, state, {
+      runCommand: realGitRunCommand(state, bareRoot),
+    }));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:target")).toBe(true);
+    expect(existsSync(join(bareRoot, "AGENTS.md"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+    expect(state.labelListLimits).toEqual([]);
+  });
+
+  test("a linked Git worktree is accepted and writes only inside that worktree", () => {
+    const mainRoot = makeTarget();
+    initGitRepo(mainRoot, "git@github.com:acme/linked.git");
+    write(join(mainRoot, "README.md"), "# Main\n");
+    runGit(mainRoot, ["add", "README.md"]);
+    runGit(mainRoot, ["commit", "-m", "initial"]);
+    const linkedRoot = join(sandbox("setup-tracer-linked-"), "worktree");
+    runGit(mainRoot, ["worktree", "add", "-b", "linked-worktree", linkedRoot]);
+    const state = newState();
+
+    const report = applySetup(options(linkedRoot, state, {
+      runCommand: realGitRunCommand(state, linkedRoot),
+    }));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.repoSlug).toBe("acme/linked");
+    expect(existsSync(join(linkedRoot, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(linkedRoot, "tracer-adoption:v1"))).toBe(true);
+    expect(existsSync(join(mainRoot, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(mainRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+});
+
 describe("setup-tracer Wayfinding and CI", () => {
   test("an existing current Wayfinding operations section is left unchanged", () => {
     const targetRoot = makeTarget();
@@ -517,6 +611,89 @@ describe("setup-tracer Wayfinding and CI", () => {
     expect(existsSync(join(targetRoot, ".github/workflows/tracer-adoption.yml"))).toBe(false);
     expect(report.actions.find(({ target }) => target === ".github/workflows/tracer-adoption.yml")?.kind).toBe("skip");
   });
+
+  test("the generated CI workflow carries the setup-tracer ownership marker", () => {
+    expect(renderCiWorkflow().split("\n")[0]).toBe("# setup-tracer:managed-workflow");
+  });
+
+  test("an existing tracer-adoption.yml without the ownership marker is preserved and reported as an existing workflow", () => {
+    const targetRoot = makeTarget();
+    const custom = "name: Custom adoption\non: push\njobs:\n  custom:\n    runs-on: ubuntu-latest\n    steps: []\n";
+    const workflowPath = join(targetRoot, ".github/workflows/tracer-adoption.yml");
+    write(workflowPath, custom);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(readTarget(targetRoot, ".github/workflows/tracer-adoption.yml")).toBe(custom);
+    const action = report.actions.find(({ target }) => target === ".github/workflows/tracer-adoption.yml");
+    expect(action?.kind).toBe("skip");
+    expect(action?.detail).toContain("existing workflow");
+  });
+
+  test("an owned generated CI workflow is refreshed when its content is stale", () => {
+    const targetRoot = makeTarget();
+    const generated = renderCiWorkflow();
+    const workflowPath = join(targetRoot, ".github/workflows/tracer-adoption.yml");
+    write(workflowPath, `${generated}\n# stale\n`);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(readTarget(targetRoot, ".github/workflows/tracer-adoption.yml")).toBe(generated);
+    expect(report.actions.find(({ target }) => target === ".github/workflows/tracer-adoption.yml")?.kind).toBe("update");
+  });
+});
+
+describe("setup-tracer triage label mapping", () => {
+  test("a wrong canonical/actual pair is preserved and reported as a conflict", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const wrong = generated.replace("| `bug` | `bug` |", "| `bug` | `needs-info` |");
+    expect(wrong).not.toBe(generated);
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("bug=bug"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+    expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
+
+  test("a gate label mentioned only in prose does not satisfy the gate table row", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const withoutRow = generated
+      .split("\n")
+      .filter((line) => !line.startsWith("| `gate:blocked` |"))
+      .join("\n");
+    const wrong = `${withoutRow}\nProse mention of gate:blocked outside the table.\n`;
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("gate:blocked"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+    expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
+
+  test("a gate label row with the wrong meaning is preserved and reported as a conflict", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const blockedRow = generated.split("\n").find((line) => line.startsWith("| `gate:blocked` |"));
+    expect(blockedRow).toBeDefined();
+    const wrong = generated.replace(blockedRow!, "| `gate:blocked` | Wrong meaning |");
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("gate:blocked"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+    expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
 });
 
 describe("setup-tracer doctor integration", () => {
@@ -561,13 +738,71 @@ fi
       targetRoot,
       sourceRoot: SOURCE_ROOT,
       home,
-      runCommand: makeFakeCommands(newState()),
+      runCommand: makeFakeCommands(newState(), targetRoot),
       runDoctor,
     });
 
     expect(report.summary.errors).toBe(0);
     expect(report.doctor?.targetFindings).toEqual([]);
     expect(report.doctor?.ignoredSourceFindings).toBeGreaterThan(0);
+  });
+
+  test("setup plus the real doctor handles more than 100 labels with a limit-honoring stub", () => {
+    const targetRoot = makeTarget();
+    const home = makeHome();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    const filler = Array.from({ length: 150 }, (_, index) => ({ name: `filler-${index}` }));
+    write(labelsFile, JSON.stringify([...filler, ...ALL_LABELS.map((name) => ({ name }))]));
+
+    writeExecutable(join(stubBin, "git"), "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' 'git@github.com:acme/example.git'\n");
+    writeExecutable(
+      join(stubBin, "gh"),
+      [
+        "#!/usr/bin/env bun",
+        'import { readFileSync } from "node:fs";',
+        "const args = process.argv.slice(2);",
+        'if (args[0] === "pr") { process.stdout.write("[]\\n"); process.exit(0); }',
+        'if (args[0] === "label" && args[1] === "list") {',
+        '  const limitIndex = args.indexOf("--limit");',
+        "  const limit = limitIndex === -1 ? 30 : Number(args[limitIndex + 1]);",
+        `  const labels = JSON.parse(readFileSync(${JSON.stringify(labelsFile)}, "utf8"));`,
+        "  process.stdout.write(`${JSON.stringify(labels.slice(0, limit))}\\n`);",
+        "  process.exit(0);",
+        "}",
+        'process.stderr.write(`unexpected gh args: ${args.join(" ")}\\n`);',
+        "process.exit(1);",
+        "",
+      ].join("\n"),
+    );
+
+    const runDoctor = () => {
+      const result = spawnSync(
+        "bun",
+        [join(SOURCE_ROOT, "tooling/doctor/doctor.ts"), "--json", "--repo-root", targetRoot, "--home", home],
+        {
+          cwd: SOURCE_ROOT,
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${stubBin}:${process.env.PATH ?? ""}` },
+        },
+      );
+      return {
+        status: result.status,
+        stdout: result.stdout ?? "",
+        stderr: result.stderr ?? "",
+      };
+    };
+
+    const report = applySetup({
+      targetRoot,
+      sourceRoot: SOURCE_ROOT,
+      home,
+      runCommand: makeFakeCommands(newState(), targetRoot),
+      runDoctor,
+    });
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.doctor?.targetFindings).toEqual([]);
   });
 });
 
@@ -630,5 +865,16 @@ describe("setup-tracer contract", () => {
       expect(spec.color).toMatch(/^[0-9a-f]{6}$/);
       expect(spec.description.length).toBeLessThanOrEqual(100);
     }
+  });
+
+  test("gate:ready is in the label catalog, triage doc, and generated CI check", () => {
+    expect(GATE_LABELS.find(({ name }) => name === "gate:ready")).toBeDefined();
+    expect(expectedLabels(CONTRACT).some(({ name }) => name === "gate:ready")).toBe(true);
+    expect(renderTriageLabelsDoc(CONTRACT)).toMatch(/^\| `gate:ready` \| .+ \|$/m);
+    const workflow = renderCiWorkflow();
+    const expectedLine = workflow.split("\n").find((line) => line.includes("jq -r '.labels[].actual'"));
+    expect(expectedLine).toBeDefined();
+    expect(expectedLine).toContain("gate:ready");
+    expect(readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/SKILL.md"), "utf8")).toContain("gate:ready");
   });
 });

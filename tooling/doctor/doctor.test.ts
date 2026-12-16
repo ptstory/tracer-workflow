@@ -1229,6 +1229,27 @@ test("missing GitHub labels are reported for a repo with access", () => {
   expect(finding?.observed).toContain("missing labels: needs-info, ready-for-agent, ready-for-human, wontfix");
 });
 
+test("GitHub label lookup requests the 1000-label limit", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const baseDeps = makeDoctorDeps({ [repoRoot]: { remoteUrl: CANONICAL_REMOTE_URL } });
+  const labelListArgs: string[][] = [];
+
+  (buildDoctorReport as any)([repoRoot], home, {
+    runCommand(command: string, args: string[]) {
+      if (command === "gh" && args[0] === "label" && args[1] === "list") labelListArgs.push(args);
+      return baseDeps.runCommand(command, args);
+    },
+  });
+
+  expect(labelListArgs.length).toBeGreaterThan(0);
+  for (const args of labelListArgs) {
+    expect(args[args.indexOf("--limit") + 1]).toBe("1000");
+  }
+});
+
 test("GitHub access failure is reported distinctly when repo label lookup fails", () => {
   const { repoRoot, home } = makeRepoRoot();
   writeCleanBaseline(repoRoot);
