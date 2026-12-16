@@ -272,6 +272,39 @@ describe("setup-tracer apply", () => {
     expect(state.createCalls).toEqual([]);
   });
 
+  test("WORKFLOW.md text mentioning setup-* outside a standalone pointer line does not conflict", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "WORKFLOW.md"), [
+      "# Workflow",
+      "",
+      "uses: actions/setup-node@v4",
+      "Adopted with setup-tracer and setup-matt-pocock-skills.",
+      "Run `setup-tracer` from the command line.",
+      "",
+    ].join("\n"));
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:workflow")).toBe(false);
+    const workflow = readTarget(targetRoot, "WORKFLOW.md");
+    expect(workflow).toContain("<!-- setup-tracer:workflow:begin -->");
+    expect(workflow).toContain("setup-matt-pocock-skills");
+  });
+
+  test("a standalone different setup-* pointer line with surrounding whitespace still conflicts", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "WORKFLOW.md"), "# Workflow\n\n  setup-tracer  \n");
+
+    const state = newState();
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:workflow" && observed.includes("setup-tracer"))).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+  });
+
   test("a missing GitHub origin fails closed before any write", () => {
     const targetRoot = makeTarget();
     const state = { ...newState(), gitStatus: 1 };

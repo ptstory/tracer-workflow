@@ -509,8 +509,10 @@ function planWorkflow(plan: SetupPlan, targetRoot: string): void {
     return;
   }
 
-  const pointers = [...text.matchAll(/\bsetup-[A-Za-z0-9-]+\b/g)].map((match) => match[0]);
-  const unexpected = pointers.find((pointer) => pointer !== "setup-matt-pocock-skills");
+  const unexpected = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^setup-[A-Za-z0-9-]+$/.test(line) && line !== "setup-matt-pocock-skills");
   if (unexpected) {
     plan.actions.push({ target: WORKFLOW_FILE, kind: "conflict", detail: `found ${unexpected}` });
     plan.findings.push(finding(
