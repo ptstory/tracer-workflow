@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -693,6 +693,299 @@ describe("setup-tracer triage label mapping", () => {
     expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("gate:blocked"))).toBe(true);
     expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
     expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
+
+  test("duplicate canonical label rows that disagree are preserved and reported as a conflict", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const wrong = `${generated}| \`bug\` | \`needs-info\` | Contradictory mapping |\n`;
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("bug"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+    expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
+
+  test("duplicate gate label rows that disagree are preserved and reported as a conflict", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const wrong = `${generated}| \`gate:ready\` | Wrong meaning |\n`;
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:triage-labels" && observed.includes("gate:ready"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+    expect(report.actions.find(({ target }) => target === "docs/agents/triage-labels.md")?.kind).toBe("conflict");
+  });
+});
+
+describe("setup-tracer adversarial regressions", () => {
+  test("a symlinked managed file is rejected without modifying the external file or labels", () => {
+    const targetRoot = makeTarget();
+    const externalDir = sandbox("setup-tracer-external-");
+    const externalFile = join(externalDir, "agents.md");
+    write(externalFile, "# External user file\n");
+    symlinkSync(externalFile, join(targetRoot, "AGENTS.md"));
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:paths")).toBe(true);
+    expect(readFileSync(externalFile, "utf8")).toBe("# External user file\n");
+    expect(state.createCalls).toEqual([]);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("a hard-linked managed file is rejected without modifying the shared inode", () => {
+    const targetRoot = makeTarget();
+    const externalDir = sandbox("setup-tracer-external-");
+    const externalFile = join(externalDir, "agents.md");
+    write(externalFile, "# External user file\n");
+    linkSync(externalFile, join(targetRoot, "AGENTS.md"));
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:paths")).toBe(true);
+    expect(readFileSync(externalFile, "utf8")).toBe("# External user file\n");
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a symlinked parent directory is rejected without creating files outside the target", () => {
+    const targetRoot = makeTarget();
+    const externalDocs = sandbox("setup-tracer-external-docs-");
+    symlinkSync(externalDocs, join(targetRoot, "docs"), "dir");
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:paths")).toBe(true);
+    expect(existsSync(join(externalDocs, "agents/triage-labels.md"))).toBe(false);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a non-GitHub origin host fails closed before writes or labels", () => {
+    for (const origin of [
+      "https://evil.example/github.com/victim/repo.git",
+      "https://notgithub.com/victim/repo.git",
+    ]) {
+      const repoRoot = makeTarget();
+      initGitRepo(repoRoot, origin);
+      const state = newState();
+
+      const report = applySetup(options(repoRoot, state, {
+        runCommand: realGitRunCommand(state, repoRoot),
+      }));
+
+      expect(report.summary.errors).toBeGreaterThan(0);
+      expect(report.findings.some(({ component }) => component === "setup-tracer:origin")).toBe(true);
+      expect(existsSync(join(repoRoot, "AGENTS.md"))).toBe(false);
+      expect(state.createCalls).toEqual([]);
+    }
+  });
+
+  test("GIT_DIR and GIT_WORK_TREE environment variables cannot bypass target validation", () => {
+    const otherRepo = makeTarget();
+    initGitRepo(otherRepo, "git@github.com:acme/other.git");
+    const targetRoot = makeTarget();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const logFile = join(stubBin, "gh.log");
+    writeExecutable(
+      join(stubBin, "gh"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}
+if [ "$1" = "label" ] && [ "$2" = "list" ]; then printf '[]\\n'; exit 0; fi
+exit 0
+`,
+    );
+
+    const result = spawnSync(
+      "bun",
+      [join(SOURCE_ROOT, "tooling/setup-tracer/setup-tracer.ts"), "--repo-root", targetRoot, "--source-root", SOURCE_ROOT, "--home", makeHome(), "--json"],
+      {
+        cwd: SOURCE_ROOT,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+          GIT_DIR: join(otherRepo, ".git"),
+          GIT_WORK_TREE: targetRoot,
+        },
+      },
+    );
+
+    expect(result.status).toBe(1);
+    const report = JSON.parse(result.stdout) as { findings: DoctorFinding[] };
+    expect(report.findings.some(({ component }) => component === "setup-tracer:target")).toBe(true);
+    expect(existsSync(join(targetRoot, "AGENTS.md"))).toBe(false);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
+  test("a canonical AGENTS pointer does not hide a conflicting v2 pointer", () => {
+    const targetRoot = makeTarget();
+    const content = "# AGENTS\n\nLabel authority: tracer-adoption:v1\nLabel authority: tracer-adoption:v2\n";
+    write(join(targetRoot, "AGENTS.md"), content);
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:agents")).toBe(true);
+    expect(readTarget(targetRoot, "AGENTS.md")).toBe(content);
+    expect(state.createCalls).toEqual([]);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("a canonical WORKFLOW pointer does not hide a conflicting standalone setup-* pointer", () => {
+    const targetRoot = makeTarget();
+    const content = "# Workflow\n\nsetup-matt-pocock-skills\nsetup-project-cockpit\n";
+    write(join(targetRoot, "WORKFLOW.md"), content);
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:workflow")).toBe(true);
+    expect(readTarget(targetRoot, "WORKFLOW.md")).toBe(content);
+    expect(state.createCalls).toEqual([]);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("mapping rows inside fenced code blocks do not satisfy the triage doc", () => {
+    const targetRoot = makeTarget();
+    const generated = renderTriageLabelsDoc(CONTRACT);
+    const withoutRows = generated
+      .split("\n")
+      .filter((line) => !line.startsWith("| `bug` |") && !line.startsWith("| `gate:blocked` |"))
+      .join("\n");
+    const wrong = `${withoutRows}\n\`\`\`\n| \`bug\` | \`bug\` | Something isn't working |\n| \`gate:blocked\` | Trusted current-head blocked verdict |\n\`\`\`\n`;
+    write(join(targetRoot, "docs/agents/triage-labels.md"), wrong);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:triage-labels")).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/triage-labels.md")).toBe(wrong);
+  });
+
+  test("an inline generated-marker mention is a conflict and does not splice user content", () => {
+    const targetRoot = makeTarget();
+    const content = [
+      "# AGENTS",
+      "",
+      "This document explains the marker <!-- setup-tracer:agents:begin --> and must keep this text.",
+      "Important user notes between the markers.",
+      "<!-- setup-tracer:agents:end -->",
+      "",
+    ].join("\n");
+    write(join(targetRoot, "AGENTS.md"), content);
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:agents")).toBe(true);
+    expect(readTarget(targetRoot, "AGENTS.md")).toBe(content);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a stale generated AGENTS block is refreshed with the current links", () => {
+    const targetRoot = makeTarget();
+    write(
+      join(targetRoot, "AGENTS.md"),
+      "# AGENTS\n\n<!-- setup-tracer:agents:begin -->\n## Tracer workflow\n\nLabel authority: tracer-adoption:v1\n<!-- setup-tracer:agents:end -->\n",
+    );
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    const agents = readTarget(targetRoot, "AGENTS.md");
+    expect(agents).toContain("Workflow contract: `WORKFLOW.md`.");
+    expect(agents).toContain("Triage labels: `docs/agents/triage-labels.md`.");
+    expect(report.actions.find(({ target }) => target === "AGENTS.md")?.kind).toBe("update");
+  });
+
+  test("a bare AGENTS pointer line gets the generated block and links added", () => {
+    const targetRoot = makeTarget();
+    write(join(targetRoot, "AGENTS.md"), "# AGENTS\n\nLabel authority: tracer-adoption:v1\n");
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.actions.find(({ target }) => target === "AGENTS.md")?.kind).toBe("update");
+    const agents = readTarget(targetRoot, "AGENTS.md");
+    expect(agents).toContain("<!-- setup-tracer:agents:begin -->");
+    expect(agents).toContain("Workflow contract: `WORKFLOW.md`.");
+  });
+
+  test("duplicate generated marker blocks are a conflict and preserve the file", () => {
+    const targetRoot = makeTarget();
+    const block = "<!-- setup-tracer:agents:begin -->\n## Tracer workflow\n\nLabel authority: tracer-adoption:v1\n<!-- setup-tracer:agents:end -->";
+    const content = `# AGENTS\n\n${block}\n\n${block}\n`;
+    write(join(targetRoot, "AGENTS.md"), content);
+    const state = newState();
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component }) => component === "setup-tracer:agents")).toBe(true);
+    expect(readTarget(targetRoot, "AGENTS.md")).toBe(content);
+    expect(state.createCalls).toEqual([]);
+  });
+
+  test("a custom workflow with the ownership marker outside the first line is preserved", () => {
+    const targetRoot = makeTarget();
+    const custom = "name: Custom\non: push\njobs:\n  custom:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo keep-me\n# setup-tracer:managed-workflow\n";
+    write(join(targetRoot, ".github/workflows/tracer-adoption.yml"), custom);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(readTarget(targetRoot, ".github/workflows/tracer-adoption.yml")).toBe(custom);
+    const action = report.actions.find(({ target }) => target === ".github/workflows/tracer-adoption.yml");
+    expect(action?.kind).toBe("skip");
+    expect(action?.detail).toContain("existing workflow");
+  });
+
+  test("a tracker doc that negates GitHub is not treated as GitHub-based", () => {
+    const targetRoot = makeTarget();
+    const content = "# Issue tracker\n\nWe do not use GitHub. Track work in local files under `.scratch/`.\n";
+    write(join(targetRoot, "docs/agents/issue-tracker.md"), content);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    expect(readTarget(targetRoot, "docs/agents/issue-tracker.md")).toBe(content);
+    expect(report.actions.find(({ target }) => target === "docs/agents/issue-tracker.md")?.kind).toBe("skip");
+  });
+
+  test("the current Wayfinding section inside a code block does not hide an outdated section", () => {
+    const targetRoot = makeTarget();
+    const reference = readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/references/wayfinding-operations.md"), "utf8");
+    const currentSection = reference
+      .trim()
+      .split(/\r?\n/)
+      .filter((line) => !line.startsWith("<!--"))
+      .join("\n")
+      .trim();
+    const content = `# Issue tracker\n\nUse \`gh issue create\`.\n\n## Wayfinding operations\n\n- **Map**: an old note.\n\n\`\`\`\n${currentSection}\n\`\`\`\n`;
+    write(join(targetRoot, "docs/agents/issue-tracker.md"), content);
+
+    const report = applySetup(options(targetRoot, newState()));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:wayfinding" && observed.includes("outdated"))).toBe(true);
+    expect(readTarget(targetRoot, "docs/agents/issue-tracker.md")).toBe(content);
   });
 });
 

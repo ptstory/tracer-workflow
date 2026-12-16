@@ -32,11 +32,13 @@ bun tooling/setup-tracer/setup-tracer.ts --repo-root <target> --dry-run
 bun tooling/setup-tracer/setup-tracer.ts --repo-root <target>
 ```
 
-The target must be the root of a Git worktree with a GitHub `origin` remote.
-Nested directories, bare repositories, and non-worktree targets are rejected
-before any write or label change. The command reads the canonical contract from
-the tracer-workflow source, not from the target, so a drifted target cannot
-redefine its own expected labels.
+The target must be the root of a Git worktree with a real `github.com` `origin`
+remote. Nested directories, bare repositories, non-worktree targets, and
+non-GitHub origin hosts are rejected before any write or label change. Managed
+paths must be regular files inside the target worktree; symlinked path
+components and hard-linked managed files are rejected. The command reads the
+canonical contract from the tracer-workflow source, not from the target, so a
+drifted target cannot redefine its own expected labels.
 
 ## What it writes
 
@@ -48,12 +50,15 @@ redefine its own expected labels.
 - `WORKFLOW.md` — a generated pointer block with the exact line
   `setup-matt-pocock-skills`. Existing content is preserved.
 - `docs/agents/triage-labels.md` — the canonical-to-actual label table plus the
-  review-gate label table. An existing doc is verified, not overwritten.
+  review-gate label table. An existing doc is verified by exact table rows, not
+  overwritten; missing, wrong, or disagreeing duplicate rows are preserved and
+  reported as conflicts.
 - `.github/workflows/tracer-adoption.yml` — only when the target has no workflow
   files. It validates the contract, the two pointers, the triage doc, and the
-  required labels. The generated file carries a `setup-tracer` ownership marker;
-  only a marked file is refreshed. Any other existing file at that path is
-  preserved and reported as an existing workflow.
+  required labels. The generated file carries a `setup-tracer` ownership marker
+  on its first line; only a file with that exact first line is refreshed. Any
+  other existing file at that path is preserved and reported as an existing
+  workflow.
 - GitHub labels — every canonical label from the contract plus
   `gate:merge-candidate`, `gate:needs-fix`, `gate:needs-human`,
   `gate:blocked`, and `gate:ready`, using the same colors and descriptions as
@@ -96,9 +101,12 @@ findings in the handoff.
 
 - The target is not the root of a Git worktree: stop before any write or label
   change.
-- The target has no GitHub `origin`: stop before any write.
-- An existing `tracer-adoption:v1`, `AGENTS.md` pointer, or `WORKFLOW.md` pointer
-  conflicts with the canonical contract: stop; do not overwrite.
+- A managed path is a symlink, hard link, or non-regular file: stop before any
+  write or label change.
+- The target has no real `github.com` `origin`: stop before any write.
+- An existing `tracer-adoption:v1`, `AGENTS.md` pointer, `WORKFLOW.md` pointer,
+  or triage label row conflicts with the canonical contract: stop; do not
+  overwrite.
 - A label create fails: stop; rerun after fixing GitHub access.
 - Target-scoped doctor findings remain: stop and report them.
 

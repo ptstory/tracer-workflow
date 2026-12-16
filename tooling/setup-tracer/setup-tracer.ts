@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { parseGithubRepoSlug, readTracerAdoptionContract } from "../doctor/doctor";
+import { readTracerAdoptionContract } from "../doctor/doctor";
 import type { CommandResult, DoctorFinding, DoctorReport } from "../doctor/doctor";
 
 type TracerAdoptionContract = NonNullable<ReturnType<typeof readTracerAdoptionContract>["contract"]>;
@@ -173,8 +173,37 @@ function finding(
   return { component, expected, observed, severity, action };
 }
 
+const GIT_ENV_INJECTIONS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_CONFIG",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+]);
+
+function gitSafeEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (GIT_ENV_INJECTIONS.has(key) || /^GIT_CONFIG_(?:KEY|VALUE)_/.test(key)) delete env[key];
+  }
+  return env;
+}
+
 function defaultRunCommand(command: string, args: string[], options: RunCommandOptions = {}): CommandResult {
-  const result = spawnSync(command, args, { encoding: "utf8", cwd: options.cwd });
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    cwd: options.cwd,
+    env: command === "git" ? gitSafeEnv() : process.env,
+  });
   return {
     status: result.status,
     stdout: result.stdout ?? "",
@@ -254,10 +283,80 @@ function loadSourceContract(sourceRoot: string): { contract: TracerAdoptionContr
   };
 }
 
+function parseGithubOrigin(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+  const scp = trimmed.match(/^(?:[^@\s/:]+@)?github\.com:(?<owner>[^/\s]+)\/(?<repo>[^/\s]+)$/i);
+  if (scp?.groups) {
+    const repo = scp.groups.repo.replace(/\.git$/i, "");
+    if (repo) return `${scp.groups.owner}/${repo}`;
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol)) return null;
+    if (url.hostname.toLowerCase() !== "github.com") return null;
+    const segments = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
+    if (segments.length !== 2) return null;
+    const [owner, repoRaw] = segments;
+    const repo = repoRaw.replace(/\.git$/i, "");
+    if (!owner || !repo) return null;
+    return `${owner}/${repo}`;
+  } catch {
+    return null;
+  }
+}
+
 function resolveRepoSlug(targetRoot: string, runCommand: RunCommand): string | null {
   const result = runCommand("git", ["-C", targetRoot, "config", "--get", "remote.origin.url"]);
   if (result.status !== 0) return null;
-  return parseGithubRepoSlug(result.stdout);
+  return parseGithubOrigin(result.stdout);
+}
+
+const MANAGED_PATHS = [
+  CONTRACT_FILE,
+  AGENTS_FILE,
+  WORKFLOW_FILE,
+  TRIAGE_LABELS_FILE,
+  ISSUE_TRACKER_FILE,
+  CI_WORKFLOW_FILE,
+];
+
+function verifyManagedPaths(targetRoot: string): string[] {
+  const problems: string[] = [];
+  for (const relativePath of MANAGED_PATHS) {
+    const segments = relativePath.split("/");
+    let current = targetRoot;
+    for (let index = 0; index < segments.length; index += 1) {
+      current = join(current, segments[index]);
+      let stats;
+      try {
+        stats = lstatSync(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+        problems.push(`${relativePath}: could not inspect ${segments.slice(0, index + 1).join("/")}: ${(error as Error).message}`);
+        break;
+      }
+      const prefix = segments.slice(0, index + 1).join("/");
+      if (stats.isSymbolicLink()) {
+        problems.push(`${relativePath}: ${prefix} is a symbolic link`);
+        break;
+      }
+      const isFinal = index === segments.length - 1;
+      if (!isFinal && !stats.isDirectory()) {
+        problems.push(`${relativePath}: ${prefix} is not a directory`);
+        break;
+      }
+      if (isFinal) {
+        if (!stats.isFile()) {
+          problems.push(`${relativePath}: existing path is not a regular file`);
+        } else if (stats.nlink > 1) {
+          problems.push(`${relativePath}: existing file has ${stats.nlink} hard links`);
+        }
+      }
+    }
+  }
+  return problems;
 }
 
 function verifyTargetWorktreeRoot(targetRoot: string, runCommand: RunCommand): string | null {
@@ -284,31 +383,103 @@ function hasExactLine(text: string, line: string): boolean {
   return text.split(/\r?\n/).some((candidate) => candidate === line);
 }
 
-function hasLabelAuthority(text: string): boolean {
-  return /^Label authority:\s*tracer-adoption:v1$/m.test(text);
+function stripNonContent(text: string): string {
+  const visible: string[] = [];
+  let fence: string | null = null;
+  let inComment = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fence) {
+      const closes = fenceMatch
+        && fenceMatch[1][0] === fence[0]
+        && fenceMatch[1].length >= fence.length
+        && trimmed.slice(fenceMatch[1].length).trim() === "";
+      if (closes) fence = null;
+      continue;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      continue;
+    }
+    let remaining = line;
+    let output = "";
+    while (remaining.length > 0) {
+      if (inComment) {
+        const end = remaining.indexOf("-->");
+        if (end === -1) {
+          remaining = "";
+          break;
+        }
+        remaining = remaining.slice(end + 3);
+        inComment = false;
+      } else {
+        const start = remaining.indexOf("<!--");
+        if (start === -1) {
+          output += remaining;
+          break;
+        }
+        output += remaining.slice(0, start);
+        remaining = remaining.slice(start + 4);
+        inComment = true;
+      }
+    }
+    visible.push(output);
+  }
+  return visible.join("\n");
 }
 
-function hasWorkflowPointer(text: string): boolean {
-  return /^setup-matt-pocock-skills$/m.test(text);
+function analyzeMarkers(text: string, begin: string, end: string): {
+  lines: string[];
+  beginLine: number | null;
+  endLine: number | null;
+} {
+  const lines = text.split(/\r?\n/);
+  const beginLines: number[] = [];
+  const endLines: number[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line === begin) {
+      beginLines.push(index);
+      continue;
+    }
+    if (line === end) {
+      endLines.push(index);
+      continue;
+    }
+    if (line.includes(begin) || line.includes(end)) {
+      throw new Error("generated marker must be a standalone line");
+    }
+  }
+  if (beginLines.length === 0 && endLines.length === 0) {
+    return { lines, beginLine: null, endLine: null };
+  }
+  if (beginLines.length > 1 || endLines.length > 1) {
+    throw new Error("duplicate generated marker blocks");
+  }
+  if (beginLines.length !== 1 || endLines.length !== 1 || endLines[0] < beginLines[0]) {
+    throw new Error("malformed generated marker block");
+  }
+  return { lines, beginLine: beginLines[0], endLine: endLines[0] };
 }
 
 function upsertBlock(text: string, begin: string, end: string, body: string): { text: string; kind: "unchanged" | "update" } {
-  const beginIndex = text.indexOf(begin);
-  const endIndex = text.indexOf(end);
-  if (beginIndex === -1 && endIndex === -1) {
-    const separator = text.length === 0 ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-    return { text: `${text}${separator}${begin}\n${body}\n${end}\n`, kind: "update" };
+  const analyzed = analyzeMarkers(text, begin, end);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  if (analyzed.beginLine === null || analyzed.endLine === null) {
+    const separator = text.length === 0 ? "" : text.endsWith("\n") ? eol : `${eol}${eol}`;
+    return { text: `${text}${separator}${begin}${eol}${body.split("\n").join(eol)}${eol}${end}${eol}`, kind: "update" };
   }
-  if (beginIndex === -1 || endIndex === -1 || endIndex < beginIndex) {
-    throw new Error("malformed generated marker block");
-  }
-  const desired = `${begin}\n${body}\n${end}`;
-  const current = text.slice(beginIndex, endIndex + end.length);
+  const desiredLines = [begin, ...body.split("\n"), end];
+  const current = analyzed.lines.slice(analyzed.beginLine, analyzed.endLine + 1).join("\n");
+  const desired = desiredLines.join("\n");
   if (current === desired) return { text, kind: "unchanged" };
-  return {
-    text: `${text.slice(0, beginIndex)}${desired}${text.slice(endIndex + end.length)}`,
-    kind: "update",
-  };
+  const updated = [
+    ...analyzed.lines.slice(0, analyzed.beginLine),
+    ...desiredLines,
+    ...analyzed.lines.slice(analyzed.endLine + 1),
+  ].join(eol);
+  return { text: updated, kind: "update" };
 }
 
 function renderAgentsBlock(): string {
@@ -469,31 +640,31 @@ function planAgents(plan: SetupPlan, targetRoot: string): void {
   }
 
   const text = readFileSync(path, "utf8");
-  if (hasLabelAuthority(text)) {
-    plan.actions.push({ target: AGENTS_FILE, kind: "unchanged", detail: "label authority pointer already present" });
-    return;
-  }
-
-  const authority = text.match(/^Label authority:\s*(.+)$/m)?.[1]?.trim();
-  if (authority && authority !== "tracer-adoption:v1") {
-    plan.actions.push({ target: AGENTS_FILE, kind: "conflict", detail: `found Label authority: ${authority}` });
+  const authorities = text
+    .split(/\r?\n/)
+    .map((line) => line.trim().match(/^Label authority:\s*(.+)$/)?.[1]?.trim())
+    .filter((value): value is string => Boolean(value));
+  const badAuthority = authorities.find((value) => value !== "tracer-adoption:v1");
+  if (badAuthority) {
+    plan.actions.push({ target: AGENTS_FILE, kind: "conflict", detail: `found Label authority: ${badAuthority}` });
     plan.findings.push(finding(
       "setup-tracer:agents",
       `${AGENTS_FILE} points to tracer-adoption:v1`,
-      `conflict: found Label authority: ${authority}`,
+      `conflict: found Label authority: ${badAuthority}`,
       "error",
       "Resolve the existing label-authority pointer, then rerun setup-tracer.",
     ));
     return;
   }
 
-  const otherContract = text.match(/tracer-adoption:v(\d+)/);
-  if (otherContract && otherContract[1] !== "1") {
-    plan.actions.push({ target: AGENTS_FILE, kind: "conflict", detail: `found tracer-adoption:v${otherContract[1]}` });
+  const otherContracts = [...text.matchAll(/tracer-adoption:v(\d+)/g)].map((match) => match[1]).filter((version) => version !== "1");
+  if (otherContracts.length > 0) {
+    const version = otherContracts[0];
+    plan.actions.push({ target: AGENTS_FILE, kind: "conflict", detail: `found tracer-adoption:v${version}` });
     plan.findings.push(finding(
       "setup-tracer:agents",
       `${AGENTS_FILE} points to tracer-adoption:v1`,
-      `conflict: found tracer-adoption:v${otherContract[1]}`,
+      `conflict: found tracer-adoption:v${version}`,
       "error",
       "Resolve the existing contract pointer, then rerun setup-tracer.",
     ));
@@ -532,11 +703,6 @@ function planWorkflow(plan: SetupPlan, targetRoot: string): void {
   }
 
   const text = readFileSync(path, "utf8");
-  if (hasWorkflowPointer(text)) {
-    plan.actions.push({ target: WORKFLOW_FILE, kind: "unchanged", detail: "workflow pointer already present" });
-    return;
-  }
-
   const unexpected = text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -574,19 +740,36 @@ function planWorkflow(plan: SetupPlan, targetRoot: string): void {
 }
 
 function tableRows(text: string): string[][] {
-  return text
+  return stripNonContent(text)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.startsWith("|") && line.endsWith("|"))
     .map((line) => line.slice(1, -1).split("|").map((cell) => cell.trim()));
 }
 
-function hasLabelMapping(text: string, canonical: string, actual: string): boolean {
-  return tableRows(text).some((cells) => cells[0] === `\`${canonical}\`` && cells[1] === `\`${actual}\``);
+function rowLabelName(cell: string | undefined): string | null {
+  if (!cell) return null;
+  const trimmed = cell.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith("`") && trimmed.endsWith("`")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
 }
 
-function hasGateLabelRow(text: string, label: LabelSpec): boolean {
-  return tableRows(text).some((cells) => cells[0] === `\`${label.name}\`` && cells[1] === label.meaning);
+function labelMappingProblem(
+  text: string,
+  labelName: string,
+  isValidRow: (cells: string[]) => boolean,
+  missingDetail: string,
+): string | null {
+  const rows = tableRows(text).filter((cells) => rowLabelName(cells[0]) === labelName);
+  const validRows = rows.filter(isValidRow);
+  if (validRows.length === 0) return missingDetail;
+  const firstValidRow = JSON.stringify(validRows[0]);
+  if (rows.length !== validRows.length || rows.some((cells) => JSON.stringify(cells) !== firstValidRow)) {
+    return `${labelName} (conflicting duplicate rows)`;
+  }
+  return null;
 }
 
 function planTriageLabels(plan: SetupPlan, targetRoot: string, contract: TracerAdoptionContract): void {
@@ -598,20 +781,33 @@ function planTriageLabels(plan: SetupPlan, targetRoot: string, contract: TracerA
   }
 
   const text = readFileSync(path, "utf8");
-  const missingCanonical = contract.labels.filter(({ canonical, actual }) => !hasLabelMapping(text, canonical, actual));
-  const missingGate = GATE_LABELS.filter((label) => !hasGateLabelRow(text, label));
-  const missing = [
-    ...missingCanonical.map(({ canonical, actual }) => `${canonical}=${actual}`),
-    ...missingGate.map(({ name }) => name),
-  ];
-  if (missing.length > 0) {
-    plan.actions.push({ target: TRIAGE_LABELS_FILE, kind: "conflict", detail: `missing ${missing.join(", ")}` });
+  const problems: string[] = [];
+  for (const { canonical, actual } of contract.labels) {
+    const problem = labelMappingProblem(
+      text,
+      canonical,
+      (cells) => cells[0] === `\`${canonical}\`` && cells[1] === `\`${actual}\``,
+      `${canonical}=${actual}`,
+    );
+    if (problem) problems.push(problem);
+  }
+  for (const label of GATE_LABELS) {
+    const problem = labelMappingProblem(
+      text,
+      label.name,
+      (cells) => cells[0] === `\`${label.name}\`` && cells[1] === label.meaning,
+      label.name,
+    );
+    if (problem) problems.push(problem);
+  }
+  if (problems.length > 0) {
+    plan.actions.push({ target: TRIAGE_LABELS_FILE, kind: "conflict", detail: `label mapping conflict: ${problems.join(", ")}` });
     plan.findings.push(finding(
       "setup-tracer:triage-labels",
       `${TRIAGE_LABELS_FILE} contains every canonical and gate label mapping`,
-      `missing ${missing.join(", ")}`,
+      `label mapping conflict: ${problems.join(", ")}`,
       "error",
-      "Add the missing mappings, or remove the file to regenerate it, then rerun setup-tracer.",
+      "Add the missing mappings, remove conflicting rows, or remove the file to regenerate it, then rerun setup-tracer.",
     ));
     return;
   }
@@ -635,7 +831,7 @@ function planCiWorkflow(plan: SetupPlan, targetRoot: string): void {
       plan.actions.push({ target: CI_WORKFLOW_FILE, kind: "unchanged", detail: "minimal adoption workflow already present" });
       return;
     }
-    if (!hasExactLine(existing, CI_WORKFLOW_MARKER)) {
+    if (existing.split(/\r?\n/)[0] !== CI_WORKFLOW_MARKER) {
       plan.actions.push({ target: CI_WORKFLOW_FILE, kind: "skip", detail: `existing workflow: ${basename(CI_WORKFLOW_FILE)}` });
       return;
     }
@@ -676,6 +872,7 @@ function planWayfinding(plan: SetupPlan, targetRoot: string, sourceRoot: string)
   }
 
   const text = readFileSync(path, "utf8");
+  const visibleText = stripNonContent(text);
   const currentSection = readFileSync(referencePath, "utf8")
     .trim()
     .split(/\r?\n/)
@@ -683,8 +880,8 @@ function planWayfinding(plan: SetupPlan, targetRoot: string, sourceRoot: string)
     .join("\n")
     .trim();
 
-  if (text.includes("## Wayfinding operations")) {
-    if (text.includes(currentSection)) {
+  if (visibleText.includes("## Wayfinding operations")) {
+    if (visibleText.includes(currentSection)) {
       plan.actions.push({ target: ISSUE_TRACKER_FILE, kind: "unchanged", detail: "current Wayfinding operations section already present" });
       return;
     }
@@ -699,7 +896,14 @@ function planWayfinding(plan: SetupPlan, targetRoot: string, sourceRoot: string)
     return;
   }
 
-  if (!/\bgh issue\b/i.test(text) && !/\bGitHub\b/i.test(text)) {
+  const githubTracker = /\bgh issue\b/i.test(visibleText)
+    || visibleText.split(/\r?\n/).some((line) => {
+      if (!/\bGitHub\b/i.test(line)) return false;
+      const negatedBefore = /\b(?:do not|don't|does not|doesn't|not|no|never|without)\b[^.\n]*\bGitHub\b/i.test(line);
+      const negatedAfter = /\bGitHub\b[^.\n]*\b(?:is not|isn't|not used|unused)\b/i.test(line);
+      return !negatedBefore && !negatedAfter;
+    });
+  if (!githubTracker) {
     plan.actions.push({ target: ISSUE_TRACKER_FILE, kind: "skip", detail: "tracker doc is not GitHub-based" });
     plan.findings.push(finding(
       "setup-tracer:wayfinding",
@@ -953,6 +1157,27 @@ function applySetup(options: SetupOptions): SetupReport {
         targetProblem,
         "error",
         "Point --repo-root at the root of the Git worktree, then rerun setup-tracer.",
+      ));
+      return {
+        repoRoot: targetRoot,
+        sourceRoot,
+        repoSlug,
+        dryRun,
+        actions,
+        findings,
+        doctor,
+        summary: summarize(actions, findings),
+      };
+    }
+
+    const pathProblems = verifyManagedPaths(targetRoot);
+    if (pathProblems.length > 0) {
+      findings.push(finding(
+        "setup-tracer:paths",
+        "managed paths are real files inside the target worktree",
+        pathProblems.join("; "),
+        "error",
+        "Replace symlinked or hard-linked managed paths with regular files inside the target worktree, then rerun setup-tracer.",
       ));
       return {
         repoRoot: targetRoot,
