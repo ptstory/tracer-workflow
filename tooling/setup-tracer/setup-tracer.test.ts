@@ -12,6 +12,7 @@ import {
   applySetup,
   expectedLabels,
   renderAgentsBlock,
+  renderCiWorkflow,
   renderTriageLabelsDoc,
   renderWorkflowBlock,
 } from "./setup-tracer";
@@ -54,11 +55,22 @@ function makeHome(): string {
   return directory;
 }
 
+type CreateResponse = {
+  name: string;
+  status: number;
+  stdout?: string;
+  stderr: string;
+  addLabel?: boolean;
+};
+
 type FakeState = {
   labels: Set<string>;
   createCalls: string[];
+  labelListLimits?: string[];
   gitStatus?: number;
   failCreate?: string;
+  silentCreate?: string;
+  createResponse?: CreateResponse;
 };
 
 function makeFakeCommands(state: FakeState): (command: string, args: string[]) => CommandResult {
@@ -72,11 +84,24 @@ function makeFakeCommands(state: FakeState): (command: string, args: string[]) =
 
     if (command === "gh") {
       if (args[0] === "label" && args[1] === "list") {
+        const limitIndex = args.indexOf("--limit");
+        if (limitIndex !== -1) state.labelListLimits?.push(args[limitIndex + 1] ?? "");
         return { status: 0, stdout: JSON.stringify([...state.labels].map((name) => ({ name }))), stderr: "" };
       }
       if (args[0] === "label" && args[1] === "create") {
         const name = args[2];
         state.createCalls.push(name);
+        if (state.createResponse?.name === name) {
+          if (state.createResponse.addLabel) state.labels.add(name);
+          return {
+            status: state.createResponse.status,
+            stdout: state.createResponse.stdout ?? "",
+            stderr: state.createResponse.stderr,
+          };
+        }
+        if (state.silentCreate === name) {
+          return { status: 0, stdout: "", stderr: "" };
+        }
         if (state.failCreate === name) {
           return { status: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration" };
         }
@@ -268,6 +293,71 @@ describe("setup-tracer apply", () => {
     expect(report.summary.errors).toBeGreaterThan(0);
     expect(report.findings.some(({ component }) => component === "setup-tracer:labels")).toBe(true);
     expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("a plain HTTP 422 label create failure is reported instead of treated as success", () => {
+    const targetRoot = makeTarget();
+    const state = {
+      ...newState(),
+      createResponse: {
+        name: "needs-triage",
+        status: 1,
+        stderr: "HTTP 422: Validation Failed (https://api.github.com/repos/acme/example/labels)\n",
+      },
+    };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:labels" && observed.includes("HTTP 422"))).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+    expect(state.createCalls).toEqual(["needs-triage"]);
+  });
+
+  test("an already_exists label create error is accepted when the label is present on relist", () => {
+    const targetRoot = makeTarget();
+    const state = {
+      ...newState(),
+      createResponse: {
+        name: "needs-triage",
+        status: 1,
+        stderr: "HTTP 422: Validation Failed (https://api.github.com/repos/acme/example/labels)\nalready_exists: Label already exists\n",
+        addLabel: true,
+      },
+    };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBe(0);
+    expect(report.actions.find(({ target }) => target === "label:needs-triage")?.detail).toBe("created label");
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(true);
+  });
+
+  test("after creating labels a relist detects a label that is still missing", () => {
+    const targetRoot = makeTarget();
+    const state = { ...newState(), silentCreate: "needs-triage" };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBeGreaterThan(0);
+    expect(report.findings.some(({ component, observed }) => component === "setup-tracer:labels" && observed.includes("needs-triage"))).toBe(true);
+    expect(existsSync(join(targetRoot, "tracer-adoption:v1"))).toBe(false);
+  });
+
+  test("label listing uses a limit above 100 in apply and the generated CI workflow", () => {
+    const targetRoot = makeTarget();
+    const state = { ...newState(), labelListLimits: [] as string[] };
+
+    const report = applySetup(options(targetRoot, state));
+
+    expect(report.summary.errors).toBe(0);
+    expect(state.labelListLimits.length).toBeGreaterThanOrEqual(2);
+    for (const limit of state.labelListLimits) expect(Number(limit)).toBeGreaterThan(100);
+
+    const workflow = renderCiWorkflow();
+    const match = workflow.match(/gh label list[^\n]*--limit (\d+)/);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeGreaterThan(100);
   });
 
   test("target-scoped doctor findings fail the run after apply", () => {

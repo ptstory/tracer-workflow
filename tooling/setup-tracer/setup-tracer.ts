@@ -65,6 +65,7 @@ const TRIAGE_LABELS_FILE = "docs/agents/triage-labels.md";
 const ISSUE_TRACKER_FILE = "docs/agents/issue-tracker.md";
 const CI_WORKFLOW_FILE = ".github/workflows/tracer-adoption.yml";
 const WAYFINDING_REFERENCE = "skills/setup-tracer/references/wayfinding-operations.md";
+const LABEL_LIST_LIMIT = "1000";
 
 const AGENTS_BEGIN = "<!-- setup-tracer:agents:begin -->";
 const AGENTS_END = "<!-- setup-tracer:agents:end -->";
@@ -369,7 +370,7 @@ function renderCiWorkflow(): string {
     "        run: |",
     "          set -euo pipefail",
     "          expected=\"$(jq -r '.labels[].actual' tracer-adoption:v1; printf '%s\\n' gate:merge-candidate gate:needs-fix gate:needs-human gate:blocked)\"",
-    "          observed=\"$(gh label list --repo \"$GITHUB_REPOSITORY\" --limit 100 --json name --jq '.[].name')\"",
+    `          observed="$(gh label list --repo \"$GITHUB_REPOSITORY\" --limit ${LABEL_LIST_LIMIT} --json name --jq '.[].name')"`,
     "          missing=\"$(comm -23 <(printf '%s\\n' \"$expected\" | sort -u) <(printf '%s\\n' \"$observed\" | sort -u))\"",
     "          if [ -n \"$missing\" ]; then",
     "            printf 'Missing required labels:\\n%s\\n' \"$missing\" >&2",
@@ -699,6 +700,33 @@ function buildPlan(
   return plan;
 }
 
+function labelNamesFromJson(parsed: unknown): Set<string> {
+  return new Set(
+    Array.isArray(parsed)
+      ? parsed
+        .map((item) => (item && typeof item === "object" && "name" in item ? String((item as { name?: unknown }).name) : null))
+        .filter((name): name is string => Boolean(name))
+      : [],
+  );
+}
+
+function listLabelNames(
+  repoSlug: string,
+  runCommand: RunCommand,
+  phase: "read" | "verify",
+): { names: Set<string> } | { error: string } {
+  const result = runCommand("gh", ["label", "list", "--repo", repoSlug, "--limit", LABEL_LIST_LIMIT, "--json", "name"]);
+  if (result.status !== 0) {
+    const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
+    return { error: `gh label list failed${phase === "verify" ? " after create" : ""}: ${observed}` };
+  }
+  try {
+    return { names: labelNamesFromJson(JSON.parse(result.stdout)) };
+  } catch (error) {
+    return { error: `could not parse gh label list output${phase === "verify" ? " after create" : ""}: ${(error as Error).message}` };
+  }
+}
+
 function planLabels(
   repoSlug: string,
   contract: TracerAdoptionContract,
@@ -707,40 +735,18 @@ function planLabels(
 ): { actions: SetupAction[]; findings: DoctorFinding[] } {
   const actions: SetupAction[] = [];
   const findings: DoctorFinding[] = [];
-  const result = runCommand("gh", ["label", "list", "--repo", repoSlug, "--limit", "100", "--json", "name"]);
-  if (result.status !== 0) {
-    const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
+  const listed = listLabelNames(repoSlug, runCommand, "read");
+  if ("error" in listed) {
     findings.push(finding(
       "setup-tracer:labels",
       `read GitHub labels for ${repoSlug}`,
-      `gh label list failed: ${observed}`,
+      listed.error,
       "error",
       "Fix GitHub access for the target repository, then rerun setup-tracer.",
     ));
     return { actions, findings };
   }
-
-  let observed: unknown;
-  try {
-    observed = JSON.parse(result.stdout);
-  } catch (error) {
-    findings.push(finding(
-      "setup-tracer:labels",
-      `read GitHub labels for ${repoSlug}`,
-      `could not parse gh label list output: ${(error as Error).message}`,
-      "error",
-      "Fix GitHub access for the target repository, then rerun setup-tracer.",
-    ));
-    return { actions, findings };
-  }
-
-  const observedNames = new Set(
-    Array.isArray(observed)
-      ? observed
-        .map((item) => (item && typeof item === "object" && "name" in item ? String((item as { name?: unknown }).name) : null))
-        .filter((name): name is string => Boolean(name))
-      : [],
-  );
+  const observedNames = listed.names;
 
   for (const label of expectedLabels(contract)) {
     if (observedNames.has(label.name)) {
@@ -764,7 +770,7 @@ function planLabels(
       "--description",
       label.description,
     ]);
-    if (create.status === 0 || /already exists|HTTP 422/i.test(create.stderr)) {
+    if (create.status === 0 || /\balready[_ ]exists\b/i.test(create.stderr)) {
       actions.push({ target: `label:${label.name}`, kind: "create", detail: "created label" });
       continue;
     }
@@ -779,6 +785,33 @@ function planLabels(
       "Fix GitHub access for the target repository, then rerun setup-tracer.",
     ));
     return { actions, findings };
+  }
+
+  if (!dryRun) {
+    const relisted = listLabelNames(repoSlug, runCommand, "verify");
+    if ("error" in relisted) {
+      findings.push(finding(
+        "setup-tracer:labels",
+        `verify GitHub labels for ${repoSlug}`,
+        relisted.error,
+        "error",
+        "Fix GitHub access for the target repository, then rerun setup-tracer.",
+      ));
+      return { actions, findings };
+    }
+    const missing = expectedLabels(contract).filter(({ name }) => !relisted.names.has(name));
+    if (missing.length > 0) {
+      for (const label of missing) {
+        actions.push({ target: `label:${label.name}`, kind: "error", detail: "label missing after create" });
+      }
+      findings.push(finding(
+        "setup-tracer:labels",
+        `every canonical and gate label exists for ${repoSlug}`,
+        `missing after create: ${missing.map(({ name }) => name).join(", ")}`,
+        "error",
+        "Fix GitHub label permissions or the create failure, then rerun setup-tracer.",
+      ));
+    }
   }
 
   return { actions, findings };
