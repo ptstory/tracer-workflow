@@ -2,11 +2,14 @@
 
 import { execFileSync } from "node:child_process";
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -52,6 +55,17 @@ function safeExec(command: string, args: string[], cwd: string): string | null {
   } catch {
     return null;
   }
+}
+
+function crushExecutable(): string {
+  const patched = join(homedir(), ".local/share/crush-patched/current/crush");
+  try {
+    if (statSync(patched).isFile()) {
+      accessSync(patched, constants.X_OK);
+      return patched;
+    }
+  } catch {}
+  return "crush";
 }
 
 function gitContext(cwd: string): Pick<SessionMarker, "repo" | "branch" | "headSha"> {
@@ -214,6 +228,7 @@ function writeAllowanceObservation(args: string[]): void {
 }
 
 function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
+  const crush = crushExecutable();
   mkdirSync(MARKERS_DIR, { recursive: true });
   const previousAttempts = new Map(
     readJsonl<AttemptRecord>(ATTEMPTS_PATH).map((record) => [record.sessionId, record]),
@@ -242,7 +257,7 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
 
   for (const marker of markers) {
     const raw = safeExec(
-      "crush",
+      crush,
       ["session", "show", marker.sessionId, "--json"],
       markerExecCwd(marker),
     );

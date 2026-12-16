@@ -52,7 +52,7 @@ bun tooling/model-telemetry/model-telemetry.ts report
 bun run model:report
 ```
 
-Sync reads session markers, requests saved metadata with `crush session show <id> --json`, resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
+Sync reads session markers and requests saved metadata with `session show <id> --json`, using `~/.local/share/crush-patched/current/crush` when it is an executable file and falling back to `crush` from `PATH` otherwise. It resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
 
 Use `report --no-sync` for local-only ledger reads and `report --json` for lifecycle JSON. Reports keep separate counts for gate acceptance, actual merge state, all unsuccessful sessions (including an explicit count of those without a linked PR), repairs, escalations, uncertain model transitions, reopened issues, and explicitly linked corrective PRs. A later PR that happens to touch the same files is not treated as corrective work. Corrective links use an explicit `Corrective-PR: #<number>` or a full GitHub pull-request URL for the same repository; foreign-repository URLs are ignored because the collector does not resolve or persist cross-repository PRs.
 
