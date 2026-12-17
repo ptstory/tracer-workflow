@@ -733,15 +733,34 @@ function writeOpenCodeFixture(
   }
 }
 
-function writeGhStub(bin: string, pullRequests: unknown[], issueState = "OPEN"): void {
+function writeGhStub(
+  bin: string,
+  pullRequests: unknown[],
+  issueState = "OPEN",
+  defaultBranch: string | null = "main",
+): void {
   const ghPath = join(bin, "gh");
+  const prViews = pullRequests
+    .map((pullRequest) => {
+      const number = (pullRequest as { number?: unknown }).number;
+      return typeof number === "number"
+        ? `      *"pr view ${number} "*) printf '%s\\n' '${JSON.stringify(pullRequest)}' ;;\n`
+        : "";
+    })
+    .join("");
   writeFileSync(
     ghPath,
     `#!/bin/sh
 case "$*" in
   *"pr list"*) printf '%s\\n' '${JSON.stringify(pullRequests)}' ;;
-  *"pr view"*) printf '%s\\n' '${JSON.stringify(pullRequests[0] ?? null)}' ;;
+  *"pr view"*)
+    case "$*" in
+${prViews}      *) printf '%s\\n' 'null' ;;
+    esac
+    ;;
   *"issue view"*) printf '%s\\n' '${issueState}' ;;
+  *"api repos/"*"/commits/"*) printf '%s\\n' '' ;;
+  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
   *) printf '%s\\n' 'null' ;;
 esac
 `,
@@ -1014,6 +1033,192 @@ describe("OpenCode store sync", () => {
         prState: "MERGED",
         prMergedAt: "2026-11-02T00:00:00Z",
         issueNumbers: [400],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps prior PR identity when a deleted worktree's branch has a newer PR", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-deleted-newer-pr-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const worktree = join(root, "worktree");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      execFileSync("git", ["-C", repository, "worktree", "add", "--quiet", "-b", "issue-400", worktree]);
+      const merged = samplePullRequest({
+        number: 400,
+        headRefName: "issue-400",
+        state: "MERGED",
+        mergedAt: "2026-11-02T00:00:00Z",
+        closingIssuesReferences: [{ number: 400 }],
+      });
+      const newer = samplePullRequest({
+        number: 401,
+        headRefName: "issue-400",
+        state: "OPEN",
+        mergedAt: null,
+        closingIssuesReferences: [{ number: 401 }],
+      });
+      writeGhStub(bin, [merged]);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "deleted-session", directory: worktree, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "d1", sessionId: "deleted-session", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ branch: "issue-400", prNumber: 400, prState: "MERGED" });
+
+      rmSync(worktree, { recursive: true, force: true });
+      writeGhStub(bin, [merged, newer]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "deleted-session",
+        branch: "issue-400",
+        prNumber: 400,
+        prState: "MERGED",
+        prMergedAt: "2026-11-02T00:00:00Z",
+        issueNumbers: [400],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("pins historical branch and PR when a checkout is reused on main", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-checkout-main-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository);
+      writeGhStub(bin, [samplePullRequest({ number: 12, headRefName: "issue-331" })]);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "reused-checkout", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "r1", sessionId: "reused-checkout", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const initial = readAttemptRecords(telemetryRoot)[0];
+      expect(initial).toMatchObject({ branch: "issue-331", prNumber: 12, prState: "OPEN" });
+
+      execFileSync("git", ["-C", repository, "checkout", "--quiet", "main"]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        branch: "issue-331",
+        headSha: initial.headSha,
+        prNumber: 12,
+        prState: "OPEN",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("does not reassign a main-branch session when a checkout is reused on another branch", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-checkout-other-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "main-checkout", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "o1", sessionId: "main-checkout", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const initial = readAttemptRecords(telemetryRoot)[0];
+      expect(initial).toMatchObject({ branch: "main", prNumber: null, prState: null });
+
+      execFileSync("git", ["-C", repository, "checkout", "--quiet", "-b", "issue-999"]);
+      writeFileSync(join(repository, "other.txt"), "other\n");
+      execFileSync("git", ["-C", repository, "add", "other.txt"]);
+      execFileSync("git", ["-C", repository, "commit", "--quiet", "-m", "other"]);
+      writeGhStub(bin, [samplePullRequest({ number: 999, headRefName: "issue-999" })]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        branch: "main",
+        headSha: initial.headSha,
+        prNumber: null,
+        prState: null,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves sessions unlinked without origin/HEAD when GitHub default-branch evidence is unavailable", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-no-default-evidence-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository);
+      writeGhStub(bin, [samplePullRequest()], "OPEN", null);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "ambiguous-branch", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "a1", sessionId: "ambiguous-branch", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        repo: "sample-owner/example",
+        branch: "issue-331",
+        prNumber: null,
+        prState: null,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("uses GitHub default-branch evidence when origin/HEAD is missing", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-gh-default-branch-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, [samplePullRequest({ number: 12, headRefName: "main" })], "OPEN", "release");
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "github-default", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "g1", sessionId: "github-default", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        branch: "main",
+        prNumber: 12,
+        prState: "OPEN",
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

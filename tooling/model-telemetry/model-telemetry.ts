@@ -261,15 +261,31 @@ function linkedWorktree(cwd: string): boolean {
   return resolve(cwd, gitDir) !== resolve(cwd, commonDir);
 }
 
-function isDefaultBranch(cwd: string, branch: string | null): boolean {
-  if (!branch) return true;
+function defaultBranchFromGit(cwd: string): string | null {
   const originHead = safeExec("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd);
-  if (originHead) return originHead.replace(/^origin\//, "") === branch;
-  return branch === "main" || branch === "master";
+  return originHead ? originHead.replace(/^origin\//, "") : null;
 }
 
-function eligibleForPullRequest(cwd: string, branch: string | null): boolean {
-  return linkedWorktree(cwd) || !isDefaultBranch(cwd, branch);
+function defaultBranchFromGitHub(repo: string | null, cwd: string): string | null {
+  if (!repo) return null;
+  const branch = safeExec("gh", ["api", `repos/${repo}`, "--jq", ".default_branch"], cwd)?.trim();
+  return branch && branch !== "null" ? branch : null;
+}
+
+function branchIsNonDefault(repo: string | null, branch: string | null, cwd: string): boolean {
+  if (!branch) return false;
+  const defaultBranch = defaultBranchFromGit(cwd) ?? defaultBranchFromGitHub(repo, cwd);
+  return defaultBranch !== null && defaultBranch !== branch;
+}
+
+function eligibleForPullRequest(
+  cwd: string,
+  repo: string | null,
+  branch: string | null,
+  directoryExists: boolean,
+): boolean {
+  if (directoryExists && linkedWorktree(cwd)) return true;
+  return branchIsNonDefault(repo, branch, cwd);
 }
 
 function linkAttempt(
@@ -287,12 +303,18 @@ function linkAttempt(
   | "prState"
   | "prMergedAt"
 > {
+  const prior =
+    previous !== undefined &&
+    (previous.repo ?? null) === marker.repo &&
+    (pr === null || (previous.prNumber ?? null) === pr.number)
+      ? previous
+      : undefined;
   const issueNumbers = pr
     ? (pr.closingIssuesReferences ?? [])
         .map((issue) => issue.number)
         .filter((number): number is number => typeof number === "number")
         .sort((a, b) => a - b)
-    : previous?.issueNumbers ?? [];
+    : prior?.issueNumbers ?? [];
 
   const issueStates: Record<string, string> = {};
   if (marker.repo) {
@@ -302,19 +324,19 @@ function linkAttempt(
     }
   }
   const reopenedIssueNumbers = issueNumbers.filter((number) =>
-    previous?.issueStates?.[String(number)] === "CLOSED" && issueStates[String(number)] === "OPEN",
+    prior?.issueStates?.[String(number)] === "CLOSED" && issueStates[String(number)] === "OPEN",
   );
   const correctivePullRequestNumbers = pr && marker.repo
     ? [...parseCorrectivePullRequestReferences(pr.body ?? "", marker.repo), ...(pr.comments ?? []).flatMap((comment) => parseCorrectivePullRequestReferences(comment.body ?? "", marker.repo!))]
-    : previous?.correctivePullRequestNumbers ?? [];
+    : prior?.correctivePullRequestNumbers ?? [];
   return {
-    prNumber: pr?.number ?? previous?.prNumber ?? null,
+    prNumber: pr?.number ?? prior?.prNumber ?? null,
     issueNumbers,
-    issueStates: Object.keys(issueStates).length ? issueStates : previous?.issueStates ?? {},
-    reopenedIssueNumbers: [...new Set([...(previous?.reopenedIssueNumbers ?? []), ...reopenedIssueNumbers])],
+    issueStates: Object.keys(issueStates).length ? issueStates : prior?.issueStates ?? {},
+    reopenedIssueNumbers: [...new Set([...(prior?.reopenedIssueNumbers ?? []), ...reopenedIssueNumbers])],
     correctivePullRequestNumbers: [...new Set(correctivePullRequestNumbers)].sort(),
-    prState: pr?.state ?? previous?.prState ?? null,
-    prMergedAt: pr?.mergedAt ?? previous?.prMergedAt ?? null,
+    prState: pr?.state ?? prior?.prState ?? null,
+    prMergedAt: pr?.mergedAt ?? prior?.prMergedAt ?? null,
   };
 }
 
@@ -326,16 +348,14 @@ function opencodeAttempt(
   const directory = session.directory;
   const directoryExists = directory.length > 0 && existsSync(directory);
   let git: Pick<SessionMarker, "repo" | "branch" | "headSha"> = { repo: null, branch: null, headSha: null };
-  let eligible = false;
-  let linkPrevious: AttemptRecord | undefined;
-  if (directoryExists) {
+  if (previous) {
+    git = {
+      repo: previous.repo ?? null,
+      branch: previous.branch ?? null,
+      headSha: previous.headSha ?? null,
+    };
+  } else if (directoryExists) {
     git = gitContext(directory);
-    eligible = eligibleForPullRequest(directory, git.branch);
-    linkPrevious = eligible ? previous : undefined;
-  } else if (previous) {
-    git = { repo: previous.repo, branch: previous.branch, headSha: previous.headSha };
-    eligible = previous.prNumber !== null;
-    linkPrevious = previous;
   }
   const marker: SessionMarker = {
     version: 1,
@@ -346,8 +366,16 @@ function opencodeAttempt(
     firstSeenAt: new Date(session.timeCreated ?? session.timeUpdated ?? 0).toISOString(),
     ...git,
   };
-  const pr = eligible ? findPr(marker) : null;
-  const linkage = linkAttempt(marker, pr, linkPrevious, markerExecCwd(marker));
+  const cwd = markerExecCwd(marker);
+  let pr: PRInfo | null = null;
+  if (previous && previous.repo && previous.prNumber !== null) {
+    pr = prView(previous.repo, previous.prNumber, cwd);
+  } else if (!previous || previous.prNumber === null) {
+    if (eligibleForPullRequest(cwd, marker.repo, marker.branch, directoryExists)) {
+      pr = findPr(marker);
+    }
+  }
+  const linkage = linkAttempt(marker, pr, previous, cwd);
   return {
     attempt: {
       ...marker,
