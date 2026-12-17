@@ -6,14 +6,15 @@ Harness-neutral local telemetry that joins saved agent-session metadata to pull 
 
 For each observed session:
 
+- harness (`crush` or `opencode`) and harness version
 - session ID, repository, branch, and HEAD at first observation
 - configured model separately from model and provider identities observed in saved-session messages
 - reasoning effort observed in saved-session messages or metadata
 - PR and closing-issue links when available
 - outcome state: unsuccessful session, gate acceptance, actual PR merge, repair, escalation, reopened issues, and explicitly linked corrective PRs
-- latest-step context/output token counters, cumulative recorded session cost, wall time, tool counts, and skill names
+- latest-step context/output token counters (Crush), separate cumulative token fields (OpenCode), cumulative recorded session cost, wall time, active time, tool counts, tool errors, assistant steps, compaction count, subagent parent session ID, operator message count on parent sessions, and skill names
 
-Observed identity is `unknown` when saved-session evidence is absent and `mixed` when more than one value occurs. Configured identity is never used to fill missing observed identity. Token counters are snapshots, not cumulative spend. Recorded cost is not subscription consumption or actual account spend.
+Observed identity is `unknown` when saved-session evidence is absent and `mixed` when more than one value occurs. Configured identity is never used to fill missing observed identity. Crush token counters are latest-step snapshots and are not cumulative spend. OpenCode session token columns are cumulative totals and are stored in `cumulativeInputTokens`, `cumulativeOutputTokens`, `cumulativeReasoningTokens`, `cumulativeCacheReadTokens` and `cumulativeCacheWriteTokens`; they are never written into the snapshot fields. Recorded cost is not subscription consumption or actual account spend.
 
 For each trusted Review Gate comment, the collector stores the verdict, review round, reviewed-file count, blocking targets/findings, rebaseline state, reviewed head SHA, and timestamp. It uses the shared verdict parser and reviewer allowlist from `tooling/lib/verdict.ts`.
 
@@ -52,9 +53,9 @@ bun tooling/model-telemetry/model-telemetry.ts report
 bun run model:report
 ```
 
-Sync reads session markers and requests saved metadata with `session show <id> --json`, using `~/.local/share/crush-patched/current/crush` when it is an executable file and falling back to `crush` from `PATH` otherwise. It resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
+Sync reads session markers and requests saved metadata with `session show <id> --json`, using `~/.local/share/crush-patched/current/crush` when it is an executable file and falling back to `crush` from `PATH` otherwise. It also discovers OpenCode sessions from the SQLite store at `~/.local/share/opencode/opencode.db` (override with `TRACER_OPENCODE_STORE`), which is opened read-only. Only allowlisted metadata columns and JSON fields are selected; prompt text, message text, tool inputs, tool outputs, and titles are never selected or stored. A missing store is ignored; an unreadable or schema-changed store prints a warning naming the problem and preserves earlier OpenCode records. OpenCode records link to a PR only when their directory is a linked worktree or is on a non-default branch; non-Git sessions are kept unlinked. When a worktree has been removed, a previously recorded branch, PR, and outcome are kept. It resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
 
-Use `report --no-sync` for local-only ledger reads and `report --json` for lifecycle JSON. Reports keep separate counts for gate acceptance, actual merge state, all unsuccessful sessions (including an explicit count of those without a linked PR), repairs, escalations, uncertain model transitions, reopened issues, and explicitly linked corrective PRs. A later PR that happens to touch the same files is not treated as corrective work. Corrective links use an explicit `Corrective-PR: #<number>` or a full GitHub pull-request URL for the same repository; foreign-repository URLs are ignored because the collector does not resolve or persist cross-repository PRs.
+Use `report --no-sync` for local-only ledger reads and `report --json` for lifecycle JSON. Reports keep separate counts for gate acceptance, actual merge state, all unsuccessful sessions (including an explicit count of those without a linked PR), sessions by harness, sessions without a linked PR, observed reasoning effort, repairs, escalations, uncertain model transitions, reopened issues, and explicitly linked corrective PRs. A later PR that happens to touch the same files is not treated as corrective work. Corrective links use an explicit `Corrective-PR: #<number>` or a full GitHub pull-request URL for the same repository; foreign-repository URLs are ignored because the collector does not resolve or persist cross-repository PRs.
 
 ## Account-level allowance observations
 

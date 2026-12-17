@@ -60,8 +60,22 @@ export type SessionMetrics = {
   skills: string[];
 };
 
+export type Harness = "crush" | "opencode";
+
 export type AttemptRecord = SessionMarker &
   SessionMetrics & {
+    harness: Harness;
+    harnessVersion: string | null;
+    parentSessionId: string | null;
+    activeSeconds: number | null;
+    toolErrors: number;
+    compactionCount: number;
+    operatorMessages: number | null;
+    cumulativeInputTokens: number | null;
+    cumulativeOutputTokens: number | null;
+    cumulativeReasoningTokens: number | null;
+    cumulativeCacheReadTokens: number | null;
+    cumulativeCacheWriteTokens: number | null;
     capturedAt: string;
     prNumber: number | null;
     issueNumbers: number[];
@@ -71,6 +85,28 @@ export type AttemptRecord = SessionMarker &
     prState: string | null;
     prMergedAt: string | null;
   };
+
+export type AttemptSessionSummary = {
+  total: number;
+  withoutLinkedPr: number;
+  byHarness: Record<string, number>;
+  efforts: Record<string, number>;
+};
+
+export function summarizeAttemptSessions(attempts: AttemptRecord[]): AttemptSessionSummary {
+  const byHarness: Record<string, number> = {};
+  const efforts: Record<string, number> = {};
+  let withoutLinkedPr = 0;
+  for (const attempt of attempts) {
+    const harness = attempt.harness ?? "crush";
+    byHarness[harness] = (byHarness[harness] ?? 0) + 1;
+    if (!attempt.repo || attempt.prNumber === null) withoutLinkedPr++;
+    const effort = attempt.observedReasoningEffort;
+    const key = effort.status === "known" ? effort.value : effort.status;
+    efforts[key] = (efforts[key] ?? 0) + 1;
+  }
+  return { total: attempts.length, withoutLinkedPr, byHarness, efforts };
+}
 
 export function allowlistedSessionFields(session: CrushSession, configuredModel: string | null): SessionMetrics & { configuredModel: string | null } {
   return summarizeSession(session, configuredModel);

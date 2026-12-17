@@ -1,5 +1,6 @@
+import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -156,6 +157,18 @@ function attempt(overrides: Partial<AttemptRecord> = {}): AttemptRecord {
     issueStates: { "12": "OPEN" },
     prState: "OPEN",
     prMergedAt: null,
+    harness: "crush",
+    harnessVersion: null,
+    parentSessionId: null,
+    activeSeconds: null,
+    toolErrors: 0,
+    compactionCount: 0,
+    operatorMessages: null,
+    cumulativeInputTokens: null,
+    cumulativeOutputTokens: null,
+    cumulativeReasoningTokens: null,
+    cumulativeCacheReadTokens: null,
+    cumulativeCacheWriteTokens: null,
     observedModel: { status: "known", value: "model-a" },
     observedProvider: { status: "known", value: "provider-a" },
     observedReasoningEffort: { status: "unknown" },
@@ -566,5 +579,567 @@ describe("median", () => {
     expect(median([])).toBeNull();
     expect(median([3, 1, 2])).toBe(2);
     expect(median([4, 1, 3, 2])).toBe(2.5);
+  });
+});
+
+const BASE_TIME = Date.parse("2026-11-01T10:00:00Z");
+
+type SessionFixtureInput = {
+  id: string;
+  parentId?: string | null;
+  directory: string;
+  title?: string;
+  version?: string;
+  model?: { id: string; providerID?: string; variant?: string } | null;
+  cost?: number;
+  tokens?: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number };
+  timeCreated?: number;
+  timeUpdated?: number;
+};
+
+function sessionFixtureRow(session: SessionFixtureInput) {
+  return {
+    id: session.id,
+    parent_id: session.parentId ?? null,
+    directory: session.directory,
+    title: session.title ?? null,
+    version: session.version ?? "2.5.1",
+    model: JSON.stringify(session.model ?? null),
+    cost: session.cost ?? 0,
+    tokens_input: session.tokens?.input ?? 0,
+    tokens_output: session.tokens?.output ?? 0,
+    tokens_reasoning: session.tokens?.reasoning ?? 0,
+    tokens_cache_read: session.tokens?.cacheRead ?? 0,
+    tokens_cache_write: session.tokens?.cacheWrite ?? 0,
+    time_created: session.timeCreated ?? BASE_TIME,
+    time_updated: session.timeUpdated ?? BASE_TIME,
+  };
+}
+
+function writeOpenCodeFixture(
+  path: string,
+  fixture: {
+    sessions: SessionFixtureInput[];
+    messages?: Array<{ id: string; sessionId: string; type: string; seq: number; timeCreated: number; data: unknown }>;
+    parts?: Array<{ messageId: string; sessionId: string; ordinal: number; type: string; timeCreated?: number; data: unknown }>;
+  },
+): void {
+  const db = new Database(path, { create: true });
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (
+        id text PRIMARY KEY,
+        parent_id text,
+        directory text NOT NULL,
+        title text,
+        version text NOT NULL,
+        model text,
+        cost real NOT NULL DEFAULT 0,
+        tokens_input integer NOT NULL DEFAULT 0,
+        tokens_output integer NOT NULL DEFAULT 0,
+        tokens_reasoning integer NOT NULL DEFAULT 0,
+        tokens_cache_read integer NOT NULL DEFAULT 0,
+        tokens_cache_write integer NOT NULL DEFAULT 0,
+        time_created integer NOT NULL,
+        time_updated integer NOT NULL
+      );
+      CREATE TABLE session_message (
+        id text PRIMARY KEY,
+        session_id text NOT NULL,
+        type text NOT NULL,
+        seq integer NOT NULL,
+        time_created integer NOT NULL,
+        time_updated integer NOT NULL,
+        data text NOT NULL
+      );
+      CREATE TABLE session_part (
+        message_id text NOT NULL,
+        session_id text NOT NULL,
+        ordinal integer NOT NULL,
+        type text NOT NULL,
+        call_id text,
+        time_created integer NOT NULL,
+        time_updated integer NOT NULL,
+        data text NOT NULL,
+        PRIMARY KEY (message_id, ordinal)
+      );
+    `);
+    const insertSession = db.prepare(
+      `INSERT INTO session_v2 (id, parent_id, directory, title, version, model, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const session of fixture.sessions) {
+      const row = sessionFixtureRow(session);
+      insertSession.run(
+        row.id, row.parent_id, row.directory, row.title, row.version, row.model, row.cost,
+        row.tokens_input, row.tokens_output, row.tokens_reasoning, row.tokens_cache_read, row.tokens_cache_write,
+        row.time_created, row.time_updated,
+      );
+    }
+    const insertMessage = db.prepare(
+      "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const message of fixture.messages ?? []) {
+      insertMessage.run(message.id, message.sessionId, message.type, message.seq, message.timeCreated, message.timeCreated, JSON.stringify(message.data));
+    }
+    const insertPart = db.prepare(
+      "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const part of fixture.parts ?? []) {
+      insertPart.run(part.messageId, part.sessionId, part.ordinal, part.type, null, part.timeCreated ?? BASE_TIME, part.timeCreated ?? BASE_TIME, JSON.stringify(part.data));
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function writeGhStub(bin: string, pullRequests: unknown[], issueState = "OPEN"): void {
+  const ghPath = join(bin, "gh");
+  writeFileSync(
+    ghPath,
+    `#!/bin/sh
+case "$*" in
+  *"pr list"*) printf '%s\\n' '${JSON.stringify(pullRequests)}' ;;
+  *"pr view"*) printf '%s\\n' '${JSON.stringify(pullRequests[0] ?? null)}' ;;
+  *"issue view"*) printf '%s\\n' '${issueState}' ;;
+  *) printf '%s\\n' 'null' ;;
+esac
+`,
+  );
+  chmodSync(ghPath, 0o755);
+}
+
+function initGitFixture(directory: string, branch = "issue-331"): void {
+  execFileSync("git", ["init", "--quiet", "--initial-branch", "main", directory]);
+  execFileSync("git", ["-C", directory, "remote", "add", "origin", "https://github.com/sample-owner/example.git"]);
+  execFileSync("git", ["-C", directory, "config", "user.email", "fixture@example.com"]);
+  execFileSync("git", ["-C", directory, "config", "user.name", "Fixture"]);
+  writeFileSync(join(directory, "README.md"), "fixture\n");
+  execFileSync("git", ["-C", directory, "add", "README.md"]);
+  execFileSync("git", ["-C", directory, "commit", "--quiet", "-m", "fixture"]);
+  if (branch !== "main") execFileSync("git", ["-C", directory, "checkout", "--quiet", "-b", branch]);
+}
+
+function readAttemptRecords(root: string): Array<Record<string, any>> {
+  return readFileSync(join(root, "attempts.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, any>);
+}
+
+function recursiveFiles(directory: string): string[] {
+  if (!existsSync(directory)) return [];
+  const files: string[] = [];
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) files.push(...recursiveFiles(path));
+    else files.push(path);
+  }
+  return files;
+}
+
+function openCodeEnvironment(
+  root: string,
+  bin: string,
+  home: string,
+  storePath: string,
+  extra: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    HOME: home,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    TRACER_MODEL_TELEMETRY_ROOT: root,
+    TRACER_REVIEWER_LOGINS: "",
+    TRACER_OPENCODE_STORE: storePath,
+    ...extra,
+  };
+}
+
+function samplePullRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    number: 12,
+    state: "OPEN",
+    mergedAt: null,
+    headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    headRefName: "issue-331",
+    body: "",
+    closingIssuesReferences: [],
+    comments: [],
+    ...overrides,
+  };
+}
+
+describe("OpenCode store sync", () => {
+  test("records parent, subagent and non-Git sessions as opencode harness records", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-sync-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const outside = join(root, "outside");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      mkdirSync(outside);
+      initGitFixture(repository);
+      writeGhStub(bin, [samplePullRequest()]);
+      writeOpenCodeFixture(storePath, {
+        sessions: [
+          { id: "parent-session", directory: repository, version: "2.5.1", model: { id: "model-a", providerID: "provider-a", variant: "low" }, cost: 0.5, tokens: { input: 1200, output: 300, reasoning: 200, cacheRead: 100, cacheWrite: 50 } },
+          { id: "child-session", parentId: "parent-session", directory: repository, version: "2.5.1", model: { id: "model-a", providerID: "provider-a", variant: "low" } },
+          { id: "outside-session", directory: outside, version: "2.5.1", model: { id: "model-b", providerID: "provider-b", variant: "high" } },
+        ],
+        messages: [
+          { id: "m1", sessionId: "parent-session", type: "user", seq: 1, timeCreated: BASE_TIME, data: { text: "operator prompt" } },
+          { id: "m2", sessionId: "parent-session", type: "assistant", seq: 2, timeCreated: BASE_TIME + 5000, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, time: { created: BASE_TIME + 5000, completed: BASE_TIME + 15000 } } },
+          { id: "m3", sessionId: "parent-session", type: "compaction", seq: 3, timeCreated: BASE_TIME + 20000, data: {} },
+          { id: "m4", sessionId: "parent-session", type: "assistant", seq: 4, timeCreated: BASE_TIME + 25000, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, time: { created: BASE_TIME + 25000, completed: BASE_TIME + 45000 } } },
+          { id: "m5", sessionId: "child-session", type: "assistant", seq: 1, timeCreated: BASE_TIME + 6000, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, time: { created: BASE_TIME + 6000, completed: BASE_TIME + 9000 } } },
+          { id: "m6", sessionId: "outside-session", type: "assistant", seq: 1, timeCreated: BASE_TIME + 7000, data: { model: { id: "model-b", providerID: "provider-b", variant: "high" }, time: { created: BASE_TIME + 7000, completed: BASE_TIME + 8000 } } },
+        ],
+        parts: [
+          { messageId: "m2", sessionId: "parent-session", ordinal: 1, type: "tool", data: { name: "read", state: { status: "completed" } } },
+          { messageId: "m4", sessionId: "parent-session", ordinal: 1, type: "tool", data: { name: "bash", state: { status: "error" } } },
+          { messageId: "m5", sessionId: "child-session", ordinal: 1, type: "text", data: { text: "ignored" } },
+        ],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(3);
+      expect(records.every((record) => record.harness === "opencode" && record.harnessVersion === "2.5.1")).toBe(true);
+      const byId = new Map(records.map((record) => [record.sessionId, record]));
+      const parent = byId.get("parent-session");
+      const child = byId.get("child-session");
+      const outsideRecord = byId.get("outside-session");
+      expect(parent).toMatchObject({
+        parentSessionId: null,
+        repo: "sample-owner/example",
+        branch: "issue-331",
+        prNumber: 12,
+        observedModel: { status: "known", value: "model-a" },
+        observedProvider: { status: "known", value: "provider-a" },
+        observedReasoningEffort: { status: "known", value: "low" },
+        assistantMessages: 2,
+        toolCalls: 2,
+        toolErrors: 1,
+        compactionCount: 1,
+        operatorMessages: 1,
+        wallSeconds: 25,
+        activeSeconds: 30,
+        recordedCost: 0.5,
+        cumulativeInputTokens: 1200,
+        cumulativeOutputTokens: 300,
+        cumulativeReasoningTokens: 200,
+        cumulativeCacheReadTokens: 100,
+        cumulativeCacheWriteTokens: 50,
+      });
+      expect(parent?.contextPromptTokens).toBeNull();
+      expect(parent?.lastStepCompletionTokens).toBeNull();
+      expect(parent?.contextTotalTokens).toBeNull();
+      expect(child).toMatchObject({
+        parentSessionId: "parent-session",
+        operatorMessages: null,
+        harness: "opencode",
+      });
+      expect(outsideRecord).toMatchObject({
+        repo: null,
+        prNumber: null,
+        parentSessionId: null,
+        observedModel: { status: "known", value: "model-b" },
+        observedReasoningEffort: { status: "known", value: "high" },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("records per-session effort and marks a two-model message session as mixed", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-effort-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      writeOpenCodeFixture(storePath, {
+        sessions: [
+          { id: "low-session", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } },
+          { id: "high-session", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "high" } },
+          { id: "mixed-session", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } },
+        ],
+        messages: [
+          { id: "a1", sessionId: "low-session", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } },
+          { id: "b1", sessionId: "high-session", type: "assistant", seq: 1, timeCreated: BASE_TIME + 1000, data: { model: { id: "model-a", providerID: "provider-a", variant: "high" } } },
+          { id: "c1", sessionId: "mixed-session", type: "assistant", seq: 1, timeCreated: BASE_TIME + 2000, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } },
+          { id: "c2", sessionId: "mixed-session", type: "assistant", seq: 2, timeCreated: BASE_TIME + 3000, data: { model: { id: "model-b", providerID: "provider-b", variant: "high" } } },
+        ],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const byId = new Map(readAttemptRecords(telemetryRoot).map((record) => [record.sessionId, record]));
+      expect(byId.get("low-session")?.observedReasoningEffort).toEqual({ status: "known", value: "low" });
+      expect(byId.get("high-session")?.observedReasoningEffort).toEqual({ status: "known", value: "high" });
+      expect(byId.get("mixed-session")?.observedModel).toEqual({ status: "mixed", values: ["model-a", "model-b"] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("opens the store read-only, keeps ledgers identical on repeat sync and leaks no content", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-readonly-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    const sentinel = "sentinel-opencode-content-7f3d";
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository);
+      writeGhStub(bin, []);
+      writeOpenCodeFixture(storePath, {
+        sessions: [
+          { id: "secret-session", directory: repository, title: `${sentinel}-title`, model: { id: "model-a", providerID: "provider-a", variant: "low" } },
+        ],
+        messages: [
+          { id: "s1", sessionId: "secret-session", type: "user", seq: 1, timeCreated: BASE_TIME, data: { text: `${sentinel}-prompt` } },
+          { id: "s2", sessionId: "secret-session", type: "assistant", seq: 2, timeCreated: BASE_TIME + 1000, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, content: [{ type: "text", text: `${sentinel}-message` }] } },
+        ],
+        parts: [
+          { messageId: "s2", sessionId: "secret-session", ordinal: 1, type: "tool", data: { name: "bash", state: { status: "completed", input: { command: `${sentinel}-input` }, content: `${sentinel}-output` } } },
+        ],
+      });
+      const storeBefore = readFileSync(storePath);
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const firstAttempts = readFileSync(join(telemetryRoot, "attempts.jsonl"), "utf8");
+      const firstReviews = readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8");
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readFileSync(join(telemetryRoot, "attempts.jsonl"), "utf8")).toBe(firstAttempts);
+      expect(readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8")).toBe(firstReviews);
+      expect(readFileSync(storePath).equals(storeBefore)).toBe(true);
+      for (const file of recursiveFiles(telemetryRoot)) {
+        expect(readFileSync(file, "utf8")).not.toContain(sentinel);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps branch, PR and outcome after the session worktree is deleted", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-deleted-worktree-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const worktree = join(root, "worktree");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      execFileSync("git", ["-C", repository, "worktree", "add", "--quiet", "-b", "issue-400", worktree]);
+      writeGhStub(bin, [samplePullRequest({ number: 400, headRefName: "issue-400", state: "MERGED", mergedAt: "2026-11-02T00:00:00Z", closingIssuesReferences: [{ number: 400 }] })]);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "worktree-session", directory: worktree, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "w1", sessionId: "worktree-session", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const first = readAttemptRecords(telemetryRoot)[0];
+      expect(first).toMatchObject({ branch: "issue-400", prNumber: 400, prState: "MERGED", prMergedAt: "2026-11-02T00:00:00Z" });
+
+      rmSync(worktree, { recursive: true, force: true });
+      writeGhStub(bin, []);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const second = readAttemptRecords(telemetryRoot)[0];
+      expect(second).toMatchObject({
+        sessionId: "worktree-session",
+        branch: "issue-400",
+        prNumber: 400,
+        prState: "MERGED",
+        prMergedAt: "2026-11-02T00:00:00Z",
+        issueNumbers: [400],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("syncs Crush markers while a missing store is ignored and leaves Crush values unchanged with harness crush", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-missing-store-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "missing.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      const crushPath = join(bin, "crush");
+      writeFileSync(
+        crushPath,
+        `#!/bin/sh
+printf '%s\\n' '{"meta":{"cost":0.2,"prompt_tokens":1200,"completion_tokens":50,"total_tokens":1300,"success":true,"reasoning_effort":"low","skills":[{"name":"from-issue"}]},"messages":[{"role":"user","created":"2026-10-01T10:00:00Z"},{"role":"assistant","created":"2026-10-01T10:00:05Z","model":"model-a","provider":"provider-a","reasoning_effort":"low","parts":[{"type":"tool_call","name":"view"}]},{"role":"assistant","created":"2026-10-01T10:02:05Z","model":"model-a","provider":"provider-a","reasoning_effort":"low","parts":[{"type":"tool_call","name":"agent"}]}]}'
+`,
+      );
+      chmodSync(crushPath, 0o755);
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath, {
+        CRUSH_SESSION_ID: "crush-session-1",
+        CRUSH_CWD: repository,
+      });
+      execFileSync("bun", [telemetryCli, "mark"], { cwd: repository, env: environment });
+      const output = execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: { ...environment }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      expect(output).toContain("Synced 1 attempt(s)");
+      const [record] = readAttemptRecords(telemetryRoot);
+      expect(record).toMatchObject({
+        sessionId: "crush-session-1",
+        harness: "crush",
+        harnessVersion: null,
+        observedModel: { status: "known", value: "model-a" },
+        observedProvider: { status: "known", value: "provider-a" },
+        observedReasoningEffort: { status: "known", value: "low" },
+        assistantMessages: 2,
+        toolCalls: 2,
+        subagentCalls: 1,
+        wallSeconds: 125,
+        contextPromptTokens: 1200,
+        lastStepCompletionTokens: 50,
+        contextTotalTokens: 1300,
+        recordedCost: 0.2,
+        successful: true,
+        skills: ["from-issue"],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warns and preserves earlier OpenCode records when the store is unreadable or the schema changes", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-unreadable-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "kept-session", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "k1", sessionId: "kept-session", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+
+      writeFileSync(storePath, "not a sqlite database");
+      const corrupt = Bun.spawnSync(["bun", telemetryCli, "sync"], { cwd: repository, env: environment });
+      const corruptStderr = new TextDecoder().decode(corrupt.stderr);
+      expect(corrupt.exitCode).toBe(0);
+      expect(corruptStderr).toMatch(/warning: .*OpenCode/i);
+      expect(corruptStderr).toContain("OpenCode store");
+      expect(readAttemptRecords(telemetryRoot).map((record) => record.sessionId)).toEqual(["kept-session"]);
+
+      rmSync(storePath, { force: true });
+      const changed = new Database(storePath, { create: true });
+      changed.exec("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, version text, cost real, tokens_input integer, tokens_output integer, tokens_reasoning integer, tokens_cache_read integer, tokens_cache_write integer, time_created integer, time_updated integer)");
+      changed.close();
+      const schema = Bun.spawnSync(["bun", telemetryCli, "sync"], { cwd: repository, env: environment });
+      const schemaStderr = new TextDecoder().decode(schema.stderr);
+      expect(schema.exitCode).toBe(0);
+      expect(schemaStderr).toMatch(/warning: .*OpenCode/i);
+      expect(schemaStderr).toContain("model");
+      expect(readAttemptRecords(telemetryRoot).map((record) => record.sessionId)).toEqual(["kept-session"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reads stored records without harness as crush", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-legacy-record-"));
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      const legacy = attempt({ sessionId: "legacy-session" });
+      delete (legacy as Record<string, unknown>).harness;
+      mkdirSync(join(telemetryRoot, "sessions"), { recursive: true });
+      writeFileSync(join(telemetryRoot, "attempts.jsonl"), `${JSON.stringify(legacy)}\n`);
+      writeFileSync(join(telemetryRoot, "reviews.jsonl"), "");
+      writeFileSync(
+        join(telemetryRoot, "sessions", "legacy-session.json"),
+        JSON.stringify({ version: 1, sessionId: "legacy-session", cwd: join(root, "missing"), projectDir: null, configuredModel: null, firstSeenAt: "2026-10-01T10:00:00Z", repo: null, branch: null, headSha: null }),
+      );
+      mkdirSync(join(root, "empty-bin"));
+      writeFileSync(join(root, "empty-bin", "crush"), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(root, "empty-bin", "crush"), 0o755);
+      const environment = {
+        ...process.env,
+        HOME: root,
+        TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+        TRACER_REVIEWER_LOGINS: "",
+        TRACER_OPENCODE_STORE: join(root, "missing.db"),
+        PATH: `${join(root, "empty-bin")}:${process.env.PATH ?? ""}`,
+      };
+      const result = Bun.spawnSync(["bun", telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(result.exitCode).toBe(0);
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records.map((record) => [record.sessionId, record.harness])).toEqual([["legacy-session", "crush"]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("report shows harness, effort and unlinked session counts", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-report-"));
+    try {
+      const base = attempt();
+      writeFileSync(
+        join(root, "attempts.jsonl"),
+        [
+          JSON.stringify({ ...base, harness: "crush", observedReasoningEffort: { status: "known", value: "low" } }),
+          JSON.stringify({ ...base, sessionId: "oc", harness: "opencode", observedReasoningEffort: { status: "known", value: "high" } }),
+          JSON.stringify({ ...base, sessionId: "oc-unlinked", harness: "opencode", repo: null, prNumber: null, observedReasoningEffort: { status: "known", value: "low" } }),
+        ].join("\n") + "\n",
+      );
+      writeFileSync(join(root, "reviews.jsonl"), "");
+      const output = execFileSync("bun", [telemetryCli, "report", "--no-sync"], {
+        encoding: "utf8",
+        env: { ...process.env, TRACER_MODEL_TELEMETRY_ROOT: root, TRACER_REVIEWER_LOGINS: "reviewer" },
+      });
+      expect(output).toContain("Sessions by harness:         crush=1, opencode=2");
+      expect(output).toContain("Sessions without linked PR:  1");
+      expect(output).toContain("Observed effort:             high=1, low=2");
+      const jsonOutput = execFileSync("bun", [telemetryCli, "report", "--no-sync", "--json"], {
+        encoding: "utf8",
+        env: { ...process.env, TRACER_MODEL_TELEMETRY_ROOT: root, TRACER_REVIEWER_LOGINS: "reviewer" },
+      });
+      expect(JSON.parse(jsonOutput).sessions).toEqual({
+        total: 3,
+        withoutLinkedPr: 1,
+        byHarness: { crush: 1, opencode: 2 },
+        efforts: { high: 1, low: 2 },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
