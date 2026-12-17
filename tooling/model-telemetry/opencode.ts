@@ -296,7 +296,7 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
 
   const toolCalls = session.toolParts.length;
   const toolErrors = session.toolParts.filter((part) => part.status === "error").length;
-  const subagentCalls = session.toolParts.filter((part) => part.name === "task" || part.name === "agent").length;
+  const subagentCalls = session.toolParts.filter((part) => part.name === "subagent" || part.name === "task" || part.name === "agent").length;
 
   return {
     observedModel: identityObservation(models),
