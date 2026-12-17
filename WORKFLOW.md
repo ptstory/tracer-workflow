@@ -222,5 +222,12 @@ Anything touching write endpoints, auth paths, public surface, or live infra
   artifact with a deterministic parity marker and observable read-back.
 - Upstream planning method: `to-tickets` may be used to create issues; direct
   issue filing is also supported. Tracer does not ship a planning skill.
-- Per-repo contract: each project gets an `AGENTS.md` / `WORKFLOW.md` pointer and
-  its label mapping via `setup-matt-pocock-skills`.
+
+## Per-repo contract
+
+setup-matt-pocock-skills
+
+Each project gets an `AGENTS.md` / `WORKFLOW.md` pointer and its label
+mapping. `setup-tracer` applies the canonical `tracer-adoption:v1` contract,
+labels, and triage mapping to one target repository and finishes with
+`tooling/doctor` proof.

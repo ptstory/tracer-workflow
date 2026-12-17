@@ -24,6 +24,7 @@ The repository defines reusable workflow stages, skills, contracts, and tooling.
 |---|---|---|
 | [`skills/from-issue/`](./skills/from-issue/) | Issue execution contract | Reusable; runtime selected by adopter |
 | [`skills/from-pr-review/`](./skills/from-pr-review/) | Review-fix return contract | Reusable; runtime selected by adopter |
+| [`skills/setup-tracer/`](./skills/setup-tracer/) | Adoption setup for `tracer-adoption:v1` | Reusable; applies to an adopter repository |
 | [`skills/review-gate/`](./skills/review-gate/) | Canonical review-gate contract | Applied by an adopter-selected review surface |
 | [`actions/review-gate-gpt/`](./actions/review-gate-gpt/) | Versioned integration package | Optional; deployment is adopter-owned |
 | [`tooling/review-gate-poller/`](./tooling/review-gate-poller/) | Legacy review-gate poller integration | Optional; runtime decoupling is tracked in #184 |
