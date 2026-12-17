@@ -155,6 +155,25 @@ describe("buildGateFindingLedger", () => {
     expect(intended("data/export.v2", ["data/export.v2"]).kind).toBe("ok");
   });
 
+  test("rejects a target nested under an existing file, which can never be created", () => {
+    const nested = (target: string, repositoryFiles: string[]) => build(verdictBody("needs-fix", target, {
+      standards: [`- [high] [fix-now] ${target} — add the config.`],
+    }), { repositoryFiles });
+    for (const [target, tree] of [
+      ["src/api.ts/config.json", ["src/api.ts"]],
+      ["src/api.ts/deep/config.json", ["src/api.ts", "README.md"]],
+      ["README.md/notes.md", ["./README.md"]],
+    ] as const) {
+      const result = nested(target, [...tree]);
+      expect(result.kind).toBe("unresolved");
+      if (result.kind !== "unresolved") continue;
+      expect(result.issues).toContainEqual(expect.objectContaining({ code: "invalid-target", target }));
+    }
+    // A missing file under an existing directory, or under a path the tree does not show, is still accepted.
+    expect(nested("src/config.json", ["src/api.ts"]).kind).toBe("ok");
+    expect(nested("src/new/config.json", ["src/api.ts"]).kind).toBe("ok");
+  });
+
   test("rejects a blocking-set target containing a pipe, which no ledger area cell can carry", () => {
     const result = build(verdictBody("needs-fix", "src/a|b.ts", {
       standards: ["- [high] [fix-now] src/a|b.ts — guard reads a || b."],

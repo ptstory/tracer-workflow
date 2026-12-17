@@ -108,6 +108,11 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
     }
     if (directories.has(target)) return `${baseDetail}: target names an existing directory`;
     if (files.has(target)) return null;
+    // A path under an existing file can never be created: the parent would have to be a directory.
+    for (let index = 1; index < parts.length; index += 1) {
+      const parent = parts.slice(0, index).join("/");
+      if (files.has(parent)) return `${baseDetail}: parent path ${JSON.stringify(parent)} is an existing file, so the target cannot be created under it`;
+    }
     if (!recognizedFileTarget(target)) return `${baseDetail}: target is not in the repository tree and has no recognized file type, so it could name a bare directory; name an intended tracked file path`;
     return null;
   }
