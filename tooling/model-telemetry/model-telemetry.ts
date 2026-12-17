@@ -365,7 +365,10 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
   const crush = crushExecutable();
   mkdirSync(MARKERS_DIR, { recursive: true });
   const previousAttempts = new Map(
-    readJsonl<AttemptRecord>(ATTEMPTS_PATH).map((record) => [record.sessionId, normalizeAttempt(record)]),
+    readJsonl<AttemptRecord>(ATTEMPTS_PATH).map((record) => {
+      const normalized = normalizeAttempt(record);
+      return [`${normalized.harness}:${normalized.sessionId}`, normalized];
+    }),
   );
   const previousReviews = readJsonl<ReviewEvent>(REVIEWS_PATH);
   const previousAllowanceObservations = readJsonl<AllowanceObservation>(ALLOWANCE_PATH);
@@ -394,16 +397,17 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
     reviewsByPr.set(key, reviewEvents(repo, pr.number, pr.comments ?? [], allowlist));
   };
 
-  const markerSessionIds = new Set<string>();
+  const seenAttemptKeys = new Set<string>();
   for (const marker of markers) {
-    markerSessionIds.add(marker.sessionId);
+    const crushKey = `crush:${marker.sessionId}`;
+    seenAttemptKeys.add(crushKey);
     const raw = safeExec(
       crush,
       ["session", "show", marker.sessionId, "--json"],
       markerExecCwd(marker),
     );
     if (!raw) {
-      const previous = previousAttempts.get(marker.sessionId);
+      const previous = previousAttempts.get(crushKey);
       if (previous) attempts.push(previous);
       else process.stderr.write(`warning: could not read Crush session ${marker.sessionId} in ${marker.cwd}\n`);
       continue;
@@ -412,7 +416,7 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
     const session = JSON.parse(raw) as CrushSession;
     const metrics = allowlistedSessionFields(session, marker.configuredModel);
     const pr = findPr(marker);
-    const previous = previousAttempts.get(marker.sessionId);
+    const previous = previousAttempts.get(crushKey);
     const linkage = linkAttempt(marker, pr, previous, markerExecCwd(marker));
     attempts.push({
       ...marker,
@@ -435,20 +439,32 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
     recordReviews(marker.repo, pr);
   }
 
+  const preservePreviousOpenCode = (): void => {
+    for (const [key, record] of previousAttempts) {
+      if (record.harness !== "opencode" || seenAttemptKeys.has(key)) continue;
+      seenAttemptKeys.add(key);
+      attempts.push(record);
+    }
+  };
   const opencodeRead = readOpenCodeStore(defaultOpenCodeStorePath());
   if (opencodeRead.status === "ok") {
     for (const session of opencodeRead.sessions) {
-      if (markerSessionIds.has(session.sessionId)) continue;
-      const { attempt, pr } = opencodeAttempt(session, previousAttempts.get(session.sessionId));
+      const key = `opencode:${session.sessionId}`;
+      if (seenAttemptKeys.has(key)) continue;
+      seenAttemptKeys.add(key);
+      const { attempt, pr } = opencodeAttempt(session, previousAttempts.get(key));
       attempts.push(attempt);
       recordReviews(attempt.repo, pr);
     }
+    preservePreviousOpenCode();
   } else if (opencodeRead.status === "error") {
     const preserved = [...previousAttempts.values()].filter((record) => record.harness === "opencode");
     process.stderr.write(
       `warning: OpenCode store ${opencodeRead.problem}; preserving ${preserved.length} earlier OpenCode record(s)\n`,
     );
-    attempts.push(...preserved);
+    preservePreviousOpenCode();
+  } else {
+    preservePreviousOpenCode();
   }
 
   if (allowlist.size === 0) {

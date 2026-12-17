@@ -1108,6 +1108,85 @@ printf '%s\\n' '{"meta":{"cost":0.2,"prompt_tokens":1200,"completion_tokens":50,
     }
   });
 
+  test("preserves earlier OpenCode records when the store disappears or a session is pruned", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-preserve-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      const sessions = [
+        { id: "kept-opencode", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } },
+        { id: "pruned-opencode", directory: repository, model: { id: "model-b", providerID: "provider-b", variant: "high" } },
+      ];
+      const messages = sessions.map((session, index) => ({
+        id: `p${index}`,
+        sessionId: session.id,
+        type: "assistant",
+        seq: 1,
+        timeCreated: BASE_TIME + index * 1000,
+        data: { model: session.model },
+      }));
+      writeOpenCodeFixture(storePath, { sessions, messages });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot).map((record) => record.sessionId)).toEqual(["kept-opencode", "pruned-opencode"]);
+
+      rmSync(storePath, { force: true });
+      const missing = Bun.spawnSync(["bun", telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(new TextDecoder().decode(missing.stderr)).not.toContain("OpenCode");
+      expect(readAttemptRecords(telemetryRoot).map((record) => record.sessionId)).toEqual(["kept-opencode", "pruned-opencode"]);
+
+      writeOpenCodeFixture(storePath, { sessions: [sessions[0]], messages: [messages[0]] });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot).map((record) => record.sessionId)).toEqual(["kept-opencode", "pruned-opencode"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps Crush and OpenCode records separate when session IDs collide", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-collision-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      const crushPath = join(bin, "crush");
+      writeFileSync(crushPath, `#!/bin/sh\nprintf '%s\\n' '{"messages":[{"role":"assistant","model":"crush-model"}]}'\n`);
+      chmodSync(crushPath, 0o755);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "shared-session", directory: repository, model: { id: "opencode-model", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "x1", sessionId: "shared-session", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "opencode-model", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath, {
+        CRUSH_SESSION_ID: "shared-session",
+        CRUSH_CWD: repository,
+      });
+      execFileSync("bun", [telemetryCli, "mark"], { cwd: repository, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const records = readAttemptRecords(telemetryRoot).sort((a, b) => a.harness.localeCompare(b.harness));
+      expect(records.map((record) => [record.harness, record.sessionId, record.observedModel])).toEqual([
+        ["crush", "shared-session", { status: "known", value: "crush-model" }],
+        ["opencode", "shared-session", { status: "known", value: "opencode-model" }],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("report shows harness, effort and unlinked session counts", () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-report-"));
     try {
