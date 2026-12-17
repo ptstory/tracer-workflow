@@ -889,7 +889,9 @@ describe("OpenCode store sync", () => {
         toolErrors: 1,
         compactionCount: 1,
         operatorMessages: 1,
-        wallSeconds: 25,
+        firstAt: new Date(BASE_TIME).toISOString(),
+        lastAt: new Date(BASE_TIME + 45000).toISOString(),
+        wallSeconds: 45,
         activeSeconds: 30,
         recordedCost: 0.5,
         cumulativeInputTokens: 1200,
@@ -912,6 +914,44 @@ describe("OpenCode store sync", () => {
         parentSessionId: null,
         observedModel: { status: "known", value: "model-b" },
         observedReasoningEffort: { status: "known", value: "high" },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("derives wall time from assistant completion for a single-message session", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-single-message-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "single-message", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{
+          id: "single",
+          sessionId: "single-message",
+          type: "assistant",
+          seq: 1,
+          timeCreated: BASE_TIME,
+          data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, time: { created: BASE_TIME, completed: BASE_TIME + 10000 } },
+        }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "single-message",
+        firstAt: new Date(BASE_TIME).toISOString(),
+        lastAt: new Date(BASE_TIME + 10000).toISOString(),
+        wallSeconds: 10,
+        activeSeconds: 10,
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

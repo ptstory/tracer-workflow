@@ -249,14 +249,33 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
   let operatorMessages = 0;
   let activeMs = 0;
   let timedAssistantMessages = 0;
-  const times: number[] = [];
+  let firstMs: number | null = null;
+  let lastMs: number | null = null;
+
+  const validTime = (value: number | null | undefined): value is number =>
+    value !== null && value !== undefined && Number.isFinite(value);
+  const includeTime = (value: number | null | undefined): void => {
+    if (!validTime(value)) return;
+    if (firstMs === null || value < firstMs) firstMs = value;
+    if (lastMs === null || value > lastMs) lastMs = value;
+  };
+  const earliestTime = (...values: Array<number | null | undefined>): number | null => {
+    let earliest: number | null = null;
+    for (const value of values) {
+      if (!validTime(value)) continue;
+      if (earliest === null || value < earliest) earliest = value;
+    }
+    return earliest;
+  };
 
   if (session.model?.id) models.add(session.model.id);
   if (session.model?.providerId) providers.add(session.model.providerId);
   if (session.model?.variant) efforts.add(session.model.variant);
+  includeTime(session.timeCreated);
+  includeTime(session.timeUpdated);
 
   for (const message of session.messages) {
-    if (message.timeCreated !== null) times.push(message.timeCreated);
+    includeTime(earliestTime(message.timeCreated, message.timeCreatedInner));
     if (message.type === "user" && session.parentSessionId === null) operatorMessages++;
     if (message.type === "compaction") compactionCount++;
     if (message.type !== "assistant") continue;
@@ -264,12 +283,16 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
     if (message.model?.id) models.add(message.model.id);
     if (message.model?.providerId) providers.add(message.model.providerId);
     if (message.model?.variant) efforts.add(message.model.variant);
-    if (message.timeCreatedInner !== null && message.timeCompletedInner !== null && message.timeCompletedInner >= message.timeCreatedInner) {
-      activeMs += message.timeCompletedInner - message.timeCreatedInner;
+    const started = earliestTime(message.timeCreatedInner, message.timeCreated);
+    const completed = validTime(message.timeCompletedInner) ? message.timeCompletedInner : null;
+    if (started !== null && completed !== null && completed >= started) {
+      activeMs += completed - started;
       timedAssistantMessages++;
+      includeTime(completed);
+    } else if (started === null) {
+      includeTime(completed);
     }
   }
-  times.sort((a, b) => a - b);
 
   const toolCalls = session.toolParts.length;
   const toolErrors = session.toolParts.filter((part) => part.status === "error").length;
@@ -285,9 +308,9 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
     toolErrors,
     compactionCount,
     operatorMessages: session.parentSessionId === null ? operatorMessages : null,
-    firstAt: times.length ? isoFromMs(times[0]) : isoFromMs(session.timeCreated),
-    lastAt: times.length ? isoFromMs(times[times.length - 1]) : isoFromMs(session.timeUpdated),
-    wallSeconds: times.length > 1 ? Math.round((times[times.length - 1] - times[0]) / 1000) : null,
+    firstAt: isoFromMs(firstMs),
+    lastAt: isoFromMs(lastMs),
+    wallSeconds: firstMs !== null && lastMs !== null && lastMs >= firstMs ? Math.round((lastMs - firstMs) / 1000) : null,
     activeSeconds: timedAssistantMessages > 0 ? Math.round(activeMs / 1000) : null,
     contextPromptTokens: null,
     lastStepCompletionTokens: null,
