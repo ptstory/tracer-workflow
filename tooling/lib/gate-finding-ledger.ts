@@ -57,9 +57,22 @@ function validTrustedReviewerLogins(logins: readonly string[]): Set<string> {
   return new Set(logins.map((login) => login.trim().toLowerCase()).filter(Boolean));
 }
 
-function unambiguousFileTarget(target: string): boolean {
+// A target that is not proven to exist as a file by tree evidence must carry an explicit
+// file type. An internal dot alone is not enough: `docs.v2` or `api.v1` name directories
+// as often as files. Matching is case-insensitive on the final suffix.
+const RECOGNIZED_FILE_EXTENSIONS = new Set([
+  "astro", "bash", "bat", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "cts", "dart", "env",
+  "gif", "go", "gql", "gradle", "graphql", "h", "hpp", "htm", "html", "ini", "ipynb", "java", "jpeg", "jpg",
+  "js", "json", "json5", "jsonc", "jsonl", "jsx", "kt", "kts", "less", "lock", "lua", "md", "mdx", "mjs",
+  "mts", "ndjson", "php", "pl", "plist", "png", "properties", "proto", "ps1", "py", "pyi", "r", "rb", "rs",
+  "rst", "sass", "scala", "scss", "sh", "sql", "svelte", "svg", "swift", "tf", "toml", "ts", "tsv", "tsx",
+  "txt", "vue", "wasm", "webp", "xml", "yaml", "yml", "zsh",
+]);
+
+function recognizedFileTarget(target: string): boolean {
   const name = target.slice(target.lastIndexOf("/") + 1);
-  return name.includes(".", 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && RECOGNIZED_FILE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
 function actionableTargetIssue(target: string, repositoryFiles?: readonly string[]): string | null {
@@ -92,11 +105,11 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
     }
     if (directories.has(target)) return `${baseDetail}: target names an existing directory`;
     if (files.has(target)) return null;
-    if (!unambiguousFileTarget(target)) return `${baseDetail}: extensionless target could name a bare directory; name an intended tracked file path`;
+    if (!recognizedFileTarget(target)) return `${baseDetail}: target is not in the repository tree and has no recognized file type, so it could name a bare directory; name an intended tracked file path`;
     return null;
   }
 
-  if (!unambiguousFileTarget(target)) return `${baseDetail}: extensionless target is ambiguous without repository tree evidence`;
+  if (!recognizedFileTarget(target)) return `${baseDetail}: target has no recognized file type and no repository tree evidence, so it could name a bare directory`;
   return null;
 }
 

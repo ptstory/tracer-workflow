@@ -124,6 +124,37 @@ describe("buildGateFindingLedger", () => {
     }
   });
 
+  test("fails closed on dotted directory targets with or without tree evidence while keeping intended file creation", () => {
+    const dottedDirectory = (target: string) => verdictBody("needs-fix", target, {
+      spec: [`- [high] [fix-now] ${target} — add the versioned docs.`],
+    });
+    const invalid = (result: ReturnType<typeof build>, target: string) => {
+      expect(result.kind).toBe("unresolved");
+      if (result.kind === "unresolved") {
+        expect(result.issues.some((issue) => issue.code === "invalid-target" && issue.target === target)).toBe(true);
+      }
+    };
+
+    // No tree evidence: an internal dot is not proof of a file.
+    invalid(build(dottedDirectory("docs.v2")), "docs.v2");
+    invalid(build(dottedDirectory("packages/api.v1")), "packages/api.v1");
+    // Tree evidence that docs.v2 is a directory.
+    invalid(build(dottedDirectory("docs.v2"), { repositoryFiles: ["docs.v2/index.md", "src/api.ts"] }), "docs.v2");
+    // Tree evidence that docs.v2 does not exist: still a bare dotted name, not an intended file.
+    invalid(build(dottedDirectory("docs.v2"), { repositoryFiles: ["src/api.ts"] }), "docs.v2");
+
+    // Intended file creation keeps working with and without a tree.
+    const intended = (target: string, repositoryFiles?: string[]) => build(verdictBody("needs-fix", target, {
+      spec: [`- [high] [fix-now] ${target} — create the missing file.`],
+    }), repositoryFiles === undefined ? {} : { repositoryFiles });
+    expect(intended(".impeccable/config.json").kind).toBe("ok");
+    expect(intended("docs.v2/index.md").kind).toBe("ok");
+    expect(intended("docs/new-guide.md", ["src/api.ts"]).kind).toBe("ok");
+    expect(intended("config/app.YAML", ["src/api.ts"]).kind).toBe("ok");
+    // An existing tracked file with an unrecognized suffix is accepted on tree evidence.
+    expect(intended("data/export.v2", ["data/export.v2"]).kind).toBe("ok");
+  });
+
   test("maps a PR-body-only evidence finding to the literal PR body target", () => {
     const result = build(verdictBody("needs-fix", "PR body", {
       spec: ["- [high] [fix-now] PR body — the evidence SHA in the PR body is stale."],
