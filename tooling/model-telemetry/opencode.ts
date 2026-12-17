@@ -251,6 +251,7 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
   let timedAssistantMessages = 0;
   let firstMs: number | null = null;
   let lastMs: number | null = null;
+  let hasMessageTimes = false;
 
   const validTime = (value: number | null | undefined): value is number =>
     value !== null && value !== undefined && Number.isFinite(value);
@@ -272,10 +273,11 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
   if (session.model?.providerId) providers.add(session.model.providerId);
   if (session.model?.variant) efforts.add(session.model.variant);
   includeTime(session.timeCreated);
-  includeTime(session.timeUpdated);
 
   for (const message of session.messages) {
-    includeTime(earliestTime(message.timeCreated, message.timeCreatedInner));
+    const messageStart = earliestTime(message.timeCreated, message.timeCreatedInner);
+    if (validTime(messageStart)) hasMessageTimes = true;
+    includeTime(messageStart);
     if (message.type === "user" && session.parentSessionId === null) operatorMessages++;
     if (message.type === "compaction") compactionCount++;
     if (message.type !== "assistant") continue;
@@ -289,10 +291,13 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
       activeMs += completed - started;
       timedAssistantMessages++;
       includeTime(completed);
+      hasMessageTimes = true;
     } else if (started === null) {
       includeTime(completed);
+      if (validTime(completed)) hasMessageTimes = true;
     }
   }
+  if (!hasMessageTimes) includeTime(session.timeUpdated);
 
   const toolCalls = session.toolParts.length;
   const toolErrors = session.toolParts.filter((part) => part.status === "error").length;

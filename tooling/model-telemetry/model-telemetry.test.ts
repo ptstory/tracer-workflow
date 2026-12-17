@@ -999,6 +999,70 @@ describe("OpenCode store sync", () => {
     }
   });
 
+  test("ignores later timeUpdated when message times exist and keeps review attachment", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-late-updated-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    const reviewCreatedAt = new Date(BASE_TIME + 60000).toISOString();
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository);
+      const verdict = [
+        "## review-gate: needs-fix",
+        "head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "review-round: 0",
+        "reviewed-files: 1",
+        "blocking-set: src/a.ts",
+        "next-action: from-pr-review https://github.com/sample-owner/example/pull/12",
+      ].join("\n");
+      writeGhStub(bin, [samplePullRequest({
+        comments: [{ author: { login: "reviewer" }, body: verdict, createdAt: reviewCreatedAt }],
+      })]);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{
+          id: "late-updated-session",
+          directory: repository,
+          model: { id: "model-a", providerID: "provider-a", variant: "low" },
+          timeCreated: BASE_TIME,
+          timeUpdated: BASE_TIME + 3600000,
+        }],
+        messages: [{
+          id: "late-updated-message",
+          sessionId: "late-updated-session",
+          type: "assistant",
+          seq: 1,
+          timeCreated: BASE_TIME,
+          data: { model: { id: "model-a", providerID: "provider-a", variant: "low" }, time: { created: BASE_TIME, completed: BASE_TIME + 30000 } },
+        }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath, { TRACER_REVIEWER_LOGINS: "reviewer" });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        sessionId: "late-updated-session",
+        firstAt: new Date(BASE_TIME).toISOString(),
+        lastAt: new Date(BASE_TIME + 30000).toISOString(),
+        wallSeconds: 30,
+        activeSeconds: 30,
+      });
+      const reviewRecords = readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const lifecycle = buildTaskLifecycle(records as unknown as AttemptRecord[], reviewRecords as ReviewEvent[])[0];
+      expect(lifecycle.attempts[0].review?.commentedAt).toBe(reviewCreatedAt);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("records per-session effort and marks a two-model message session as mixed", () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-effort-"));
     const home = join(root, "home");
