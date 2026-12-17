@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { ghSafeEnv, gitSafeEnv, parseGithubRepoSlug, readTracerAdoptionContract } from "../doctor/doctor";
+import { ghSafeEnv, gitSafeEnv, githubRepoArg, parseGithubRepoSlug, readTracerAdoptionContract } from "../doctor/doctor";
 import type { CommandResult, DoctorFinding, DoctorReport } from "../doctor/doctor";
 
 type TracerAdoptionContract = NonNullable<ReturnType<typeof readTracerAdoptionContract>["contract"]>;
@@ -917,7 +917,7 @@ function listLabelNames(
   runCommand: RunCommand,
   phase: "read" | "verify",
 ): { names: Set<string> } | { error: string } {
-  const result = runCommand("gh", ["label", "list", "--repo", repoSlug, "--limit", LABEL_LIST_LIMIT, "--json", "name"]);
+  const result = runCommand("gh", ["label", "list", "--repo", githubRepoArg(repoSlug), "--limit", LABEL_LIST_LIMIT, "--json", "name"]);
   if (result.status !== 0) {
     const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
     return { error: `gh label list failed${phase === "verify" ? " after create" : ""}: ${observed}` };
@@ -966,7 +966,7 @@ function planLabels(
       "create",
       label.name,
       "--repo",
-      repoSlug,
+      githubRepoArg(repoSlug),
       "--color",
       label.color,
       "--description",

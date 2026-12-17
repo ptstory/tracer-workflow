@@ -728,6 +728,10 @@ function parseGithubRepoSlug(remoteUrl: string): string | null {
   }
 }
 
+function githubRepoArg(repoSlug: string): string {
+  return `github.com/${repoSlug}`;
+}
+
 function resolveRepoSlug(repoRoot: string, deps: DoctorDeps = {}): string | null {
   const result = (deps.runCommand ?? runCommand)("git", ["-C", repoRoot, "config", "--get", "remote.origin.url"]);
   if (result.status !== 0) return null;
@@ -757,7 +761,7 @@ function checkRepoGitHubLabels(repoRoot: string, deps: DoctorDeps = {}): DoctorF
       ];
     }
 
-    const result = (deps.runCommand ?? runCommand)("gh", ["label", "list", "--repo", repoSlug, "--limit", "1000", "--json", "name"]);
+    const result = (deps.runCommand ?? runCommand)("gh", ["label", "list", "--repo", githubRepoArg(repoSlug), "--limit", "1000", "--json", "name"]);
     if (result.status !== 0) {
       const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
       return [
@@ -830,7 +834,7 @@ function checkRepoPullRequestBindings(repoRoot: string, deps: DoctorDeps = {}): 
 
   let records: unknown;
   try {
-    const result = (deps.runCommand ?? runCommand)("gh", ["pr", "list", "--repo", repoSlug, "--state", "open", "--limit", "1000", "--json", "number,isDraft,body,closingIssuesReferences"]);
+    const result = (deps.runCommand ?? runCommand)("gh", ["pr", "list", "--repo", githubRepoArg(repoSlug), "--state", "open", "--limit", "1000", "--json", "number,isDraft,body,closingIssuesReferences"]);
     if (result.status !== 0) {
       const observed = [result.stderr.trim(), result.stdout.trim(), `exit status ${result.status ?? "unknown"}`].filter(Boolean).join("; ");
       return [finding(
@@ -1523,6 +1527,7 @@ export {
   evaluateTracerAdoptionState,
   ghSafeEnv,
   gitSafeEnv,
+  githubRepoArg,
   parseArgs,
   parseGithubRepoSlug,
   parsePlistProgramArguments,

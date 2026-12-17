@@ -90,6 +90,11 @@ function makeFakeCommands(state: FakeState, targetRoot: string): (command: strin
     }
 
     if (command === "gh") {
+      const repoIndex = args.indexOf("--repo");
+      const repoArg = repoIndex === -1 ? "" : args[repoIndex + 1];
+      if (!/^github\.com\/[^/\s]+\/[^/\s]+$/.test(repoArg ?? "")) {
+        throw new Error(`bare --repo ${repoArg} resolved through Enterprise host enterprise.invalid`);
+      }
       if (args[0] === "label" && args[1] === "list") {
         const limitIndex = args.indexOf("--limit");
         if (limitIndex !== -1) state.labelListLimits?.push(args[limitIndex + 1] ?? "");
@@ -1003,6 +1008,16 @@ describe("setup-tracer doctor integration", () => {
       join(stubBin, "gh"),
       `#!/usr/bin/env bash
 set -euo pipefail
+repo=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--repo" ]; then repo="$arg"; fi
+  previous="$arg"
+done
+if [[ "$repo" != github.com/* ]]; then
+  printf '%s\\n' "bare --repo $repo resolved through Enterprise host enterprise.invalid" >&2
+  exit 1
+fi
 if [ "$1" = "pr" ]; then
   printf '%s\\n' '[]'
 else
@@ -1056,6 +1071,8 @@ fi
         "#!/usr/bin/env bun",
         'import { readFileSync } from "node:fs";',
         "const args = process.argv.slice(2);",
+        'const repoArg = args[args.indexOf("--repo") + 1] ?? "";',
+        'if (!/^github\\.com\\/[^/\\s]+\\/[^/\\s]+$/.test(repoArg)) { process.stderr.write(`bare --repo ${repoArg} resolved through Enterprise host enterprise.invalid\\n`); process.exit(1); }',
         'if (args[0] === "pr") { process.stdout.write("[]\\n"); process.exit(0); }',
         'if (args[0] === "label" && args[1] === "list") {',
         '  const limitIndex = args.indexOf("--limit");',
@@ -1185,6 +1202,12 @@ function writeGhIntegrationStub(stubBin: string, labelsFile: string, logFile: st
       "if (process.env.GH_HOST || process.env.GH_REPO) {",
       '  process.stderr.write("GH_HOST or GH_REPO leaked into gh invocation\\n");',
       "  process.exit(99);",
+      "}",
+      "const repoArg = args[args.indexOf(\"--repo\") + 1] ?? \"\";",
+      "if (!/^github\\.com\\/[^/\\s]+\\/[^/\\s]+$/.test(repoArg)) {",
+      "  writeFileSync(logFile, `enterprise ${args.join(\" \")}\\n`, { flag: \"a\" });",
+      "  process.stderr.write(`bare --repo ${repoArg} resolved through Enterprise host enterprise.invalid\\n`);",
+      "  process.exit(1);",
       "}",
       "writeFileSync(logFile, `${args.join(\" \")}\\n`, { flag: \"a\" });",
       "const labels = existsSync(labelsFile) ? JSON.parse(readFileSync(labelsFile, \"utf8\")) : [];",
@@ -1321,7 +1344,7 @@ describe("setup-tracer origin and environment end-to-end", () => {
 
     const setupResult = runSetupCli(targetRoot, home, stubBin, conflictingEnv, sourceRoot);
     const setupCalls = readGhLog(logFile);
-    const badSetupCalls = setupCalls.filter((line) => !line.includes("--repo acme/target"));
+    const badSetupCalls = setupCalls.filter((line) => !line.includes("--repo github.com/acme/target"));
 
     expect({
       status: setupResult.status,
@@ -1340,26 +1363,81 @@ describe("setup-tracer origin and environment end-to-end", () => {
       callCount: expect.any(Number),
       badSetupCalls: [],
     });
-    expect(setupCalls.some((line) => line.startsWith("label create "))).toBe(true);
-    expect(setupCalls.some((line) => line.startsWith("pr list --repo acme/target"))).toBe(true);
+    expect(setupCalls.some((line) => line.startsWith("label create ") && line.includes("--repo github.com/acme/target"))).toBe(true);
+    expect(setupCalls.some((line) => line.startsWith("pr list --repo github.com/acme/target"))).toBe(true);
 
     writeFileSync(logFile, "", "utf8");
     const doctorResult = runDoctorCli(targetRoot, home, stubBin, conflictingEnv, sourceRoot);
     const doctorCalls = readGhLog(logFile);
-    const badDoctorCalls = doctorCalls.filter((line) => !line.includes("--repo acme/target"));
+    const badDoctorCalls = doctorCalls.filter((line) => !line.includes("--repo github.com/acme/target"));
 
     expect({
       stderr: doctorResult.findings.filter((item) => isTargetFinding(item, targetRoot)),
       callCount: doctorCalls.length,
       badDoctorCalls,
-      hasLabelList: doctorCalls.some((line) => line.startsWith("label list --repo acme/target")),
-      hasPrList: doctorCalls.some((line) => line.startsWith("pr list --repo acme/target")),
+      hasLabelList: doctorCalls.some((line) => line.startsWith("label list --repo github.com/acme/target")),
+      hasPrList: doctorCalls.some((line) => line.startsWith("pr list --repo github.com/acme/target")),
+      enterpriseCalls: doctorCalls.filter((line) => line.startsWith("enterprise ")),
     }).toEqual({
       stderr: [],
       callCount: expect.any(Number),
       badDoctorCalls: [],
       hasLabelList: true,
       hasPrList: true,
+      enterpriseCalls: [],
+    });
+  });
+
+  test("a sole configured Enterprise host cannot capture bare repo slugs in setup or doctor", () => {
+    const repoRoot = makeTarget();
+    initGitRepo(repoRoot, "https://github.com/acme/enterprise-target.git");
+    const home = makeHome();
+    const sourceRoot = makeIsolatedSource();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    const logFile = join(stubBin, "gh.log");
+    const ghConfigDir = sandbox("gh-config-");
+    write(labelsFile, "[]");
+    write(join(ghConfigDir, "hosts.yml"), "enterprise.invalid:\n    oauth_token: fake-token\n    user: fake-user\n");
+    writeGhIntegrationStub(stubBin, labelsFile, logFile);
+    const env = { GH_CONFIG_DIR: ghConfigDir };
+
+    const setupResult = runSetupCli(repoRoot, home, stubBin, env, sourceRoot);
+    const setupCalls = readGhLog(logFile);
+    const labelCreate = setupCalls.find((line) => line.startsWith("label create "));
+
+    writeFileSync(logFile, "", "utf8");
+    const doctorResult = runDoctorCli(repoRoot, home, stubBin, env, sourceRoot);
+    const doctorCalls = readGhLog(logFile);
+
+    expect({
+      setupStatus: setupResult.status,
+      setupStderr: setupResult.stderr,
+      slug: setupResult.report?.repoSlug,
+      setupErrors: setupResult.report?.summary.errors,
+      setupTargetFindings: setupResult.report?.doctor?.targetFindings ?? [],
+      setupBadCalls: setupCalls.filter((line) => !line.includes("--repo github.com/acme/enterprise-target")),
+      setupEnterpriseCalls: setupCalls.filter((line) => line.startsWith("enterprise ")),
+      labelCreateHasGithubHost: labelCreate?.includes("--repo github.com/acme/enterprise-target") ?? false,
+      doctorFindings: doctorResult.findings.filter((item) => isTargetFinding(item, repoRoot)),
+      doctorBadCalls: doctorCalls.filter((line) => !line.includes("--repo github.com/acme/enterprise-target")),
+      doctorEnterpriseCalls: doctorCalls.filter((line) => line.startsWith("enterprise ")),
+      doctorHasLabelList: doctorCalls.some((line) => line.startsWith("label list --repo github.com/acme/enterprise-target")),
+      doctorHasPrList: doctorCalls.some((line) => line.startsWith("pr list --repo github.com/acme/enterprise-target")),
+    }).toEqual({
+      setupStatus: 0,
+      setupStderr: "",
+      slug: "acme/enterprise-target",
+      setupErrors: 0,
+      setupTargetFindings: [],
+      setupBadCalls: [],
+      setupEnterpriseCalls: [],
+      labelCreateHasGithubHost: true,
+      doctorFindings: [],
+      doctorBadCalls: [],
+      doctorEnterpriseCalls: [],
+      doctorHasLabelList: true,
+      doctorHasPrList: true,
     });
   });
 
@@ -1392,7 +1470,7 @@ describe("setup-tracer origin and environment end-to-end", () => {
 
     const result = runSetupCli(repoRoot, home, stubBin, {}, sourceRoot);
     const calls = readGhLog(logFile);
-    const badCalls = calls.filter((line) => !line.includes("--repo acme/example"));
+    const badCalls = calls.filter((line) => !line.includes("--repo github.com/acme/example"));
 
     expect({
       origin,
@@ -1402,8 +1480,8 @@ describe("setup-tracer origin and environment end-to-end", () => {
       errors: result.report?.summary.errors,
       targetFindings: result.report?.doctor?.targetFindings ?? [],
       badCalls,
-      doctorLabelList: calls.some((line) => line.startsWith("label list --repo acme/example")),
-      doctorPrList: calls.some((line) => line.startsWith("pr list --repo acme/example")),
+      doctorLabelList: calls.some((line) => line.startsWith("label list --repo github.com/acme/example")),
+      doctorPrList: calls.some((line) => line.startsWith("pr list --repo github.com/acme/example")),
     }).toEqual({
       origin,
       status: 0,

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { aggregateTracerAdoptionInvariantVerdicts, buildDoctorReport, evaluateTracerAdoptionState, ghSafeEnv, gitSafeEnv, parseGithubRepoSlug, readTracerAdoptionContract, renderDoctorText } from "./doctor";
+import { aggregateTracerAdoptionInvariantVerdicts, buildDoctorReport, evaluateTracerAdoptionState, ghSafeEnv, gitSafeEnv, githubRepoArg, parseGithubRepoSlug, readTracerAdoptionContract, renderDoctorText } from "./doctor";
 
 const TRACER_ADOPTION_CONTRACT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../tracer-adoption:v1"), "utf8");
 const TRACER_ADOPTION_LABELS = (JSON.parse(TRACER_ADOPTION_CONTRACT) as { labels: Array<{ actual: string }> }).labels.map(({ actual }) => actual);
@@ -218,7 +218,11 @@ function makeDoctorDeps(fixtures: Record<string, { remoteUrl?: string; labels?: 
       }
 
       if (command === "gh") {
-        const repoSlug = args[args.indexOf("--repo") + 1];
+        const repoArg = args[args.indexOf("--repo") + 1];
+        if (!repoArg?.startsWith("github.com/")) {
+          return { status: 1, stdout: "", stderr: `bare --repo ${repoArg ?? "<missing>"} resolved through Enterprise host enterprise.invalid` };
+        }
+        const repoSlug = repoArg.slice("github.com/".length);
         const fixture = slugFixtures.get(repoSlug);
         if (!fixture) return { status: 1, stdout: "", stderr: `unknown repo slug: ${repoSlug}` };
         if (args[0] === "pr" && args[1] === "list") {
@@ -1051,6 +1055,16 @@ printf '%s\n' 'git@github.com:ptstory/tracer-workflow.git'
 `);
   writeExecutable(join(stubBin, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
+repo=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--repo" ]; then repo="$arg"; fi
+  previous="$arg"
+done
+if [[ "$repo" != github.com/* ]]; then
+  printf '%s\n' "bare --repo $repo resolved through Enterprise host enterprise.invalid" >&2
+  exit 1
+fi
 if [ "$1" = "pr" ]; then
   printf '%s\n' '[]'
 else
@@ -1087,6 +1101,16 @@ printf '%s\n' 'git@github.com:ptstory/tracer-workflow.git'
 `);
   writeExecutable(join(stubBin, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
+repo=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--repo" ]; then repo="$arg"; fi
+  previous="$arg"
+done
+if [[ "$repo" != github.com/* ]]; then
+  printf '%s\n' "bare --repo $repo resolved through Enterprise host enterprise.invalid" >&2
+  exit 1
+fi
 if [ "$1" = "pr" ]; then
   printf '%s\n' '[]'
 else
@@ -1316,6 +1340,10 @@ test.each([
   "ftp://github.com/acme/example.git",
 ])("parseGithubRepoSlug rejects origin %s", (origin) => {
   expect(parseGithubRepoSlug(origin)).toBeNull();
+});
+
+test("githubRepoArg binds a validated slug to github.com", () => {
+  expect(githubRepoArg("acme/example")).toBe("github.com/acme/example");
 });
 
 test("shared environment helpers remove Git overrides and GH_HOST/GH_REPO", () => {
