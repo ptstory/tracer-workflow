@@ -182,17 +182,27 @@ type LedgerOutcome =
   | { kind: "reply-posted" }
   | { kind: "handed-back" };
 
-function validLedgerSource(source: string): boolean {
-  const gatePattern = /^gate \S+#finding-[1-9]\d*$/;
-  if (gatePattern.test(source)) return true;
-  if (!source.startsWith("thread ")) return false;
-  const gateJoin = " + gate ";
-  const joinIndex = source.indexOf(gateJoin);
+const GATE_SOURCE_PATTERN = /^gate (\S+)#finding-[1-9]\d*$/;
+const MERGED_SOURCE_JOIN = " + gate ";
+
+type LedgerSource = { threadId: string | null; gateVerdictUrl: string | null };
+
+// One parser for every ledger source identity, so validation and the PR-body
+// correction branch agree on what a gate-only, thread, or merged source names.
+function parseLedgerSource(source: string): LedgerSource | null {
+  const gateOnly = source.match(GATE_SOURCE_PATTERN);
+  if (gateOnly) return { threadId: null, gateVerdictUrl: gateOnly[1] };
+  if (!source.startsWith("thread ")) return null;
+  const joinIndex = source.indexOf(MERGED_SOURCE_JOIN);
   const threadId = (joinIndex < 0 ? source.slice("thread ".length) : source.slice("thread ".length, joinIndex)).trim();
-  if (!threadId) return false;
-  if (joinIndex < 0) return true;
-  const gateSource = source.slice(joinIndex + gateJoin.length).trim();
-  return gatePattern.test(`gate ${gateSource}`);
+  if (!threadId) return null;
+  if (joinIndex < 0) return { threadId, gateVerdictUrl: null };
+  const merged = `gate ${source.slice(joinIndex + MERGED_SOURCE_JOIN.length).trim()}`.match(GATE_SOURCE_PATTERN);
+  return merged ? { threadId, gateVerdictUrl: merged[1] } : null;
+}
+
+function validLedgerSource(source: string): boolean {
+  return parseLedgerSource(source) !== null;
 }
 
 function parseLedgerOutcome(value: string): LedgerOutcome | null {
@@ -209,11 +219,7 @@ function parseLedgerOutcome(value: string): LedgerOutcome | null {
 }
 
 function gateVerdictUrl(source: string): string | null {
-  const gateJoin = " + gate ";
-  const gateSource = source.startsWith("thread ") && source.includes(gateJoin)
-    ? source.slice(source.indexOf(gateJoin) + gateJoin.length).trim()
-    : source;
-  return gateSource.match(/^gate (\S+)#finding-[1-9]\d*$/)?.[1] ?? null;
+  return parseLedgerSource(source)?.gateVerdictUrl ?? null;
 }
 
 function prCommentUrl(context: DurableDispositionContext, url: string): boolean {

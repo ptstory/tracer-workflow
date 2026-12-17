@@ -332,7 +332,7 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [{ ...handoff, body: handoff.body.replace("done: PR body https://github.com/acme/repo/pull/98#issuecomment-999", "done: PR body").replace(`head SHA (before → after): ${headSha} → ${headSha}`, `head SHA (before → after): ${headSha} → ${newHead}`) }], { ...context, resultingHeadSha: newHead })).toBe(true);
   });
 
-  test("binds a verified PR-body correction record to its comment URL, prior trusted verdict, and body-change record", () => {
+  test("binds a verified PR-body correction record to its comment URL, prior trusted verdict, and body-change record, including a merged thread/gate source", () => {
     const verdictUrl = "https://github.com/acme/repo/pull/98#issuecomment-1";
     const correctionUrl = "https://github.com/acme/repo/pull/98#issuecomment-20";
     const beforeBody = "Old PR body text";
@@ -362,10 +362,10 @@ describe("evaluateFixPassCompletion", () => {
       changedFilesSinceHead: [],
       blockingFindings: [{ targets: ["PR body"], severity: "high", finding: "evidence SHA is stale" }],
     };
-    const makeHandoff = (url = correctionUrl): Comment => ({
+    const makeHandoff = (url = correctionUrl, source = `gate ${verdictUrl}#finding-1`): Comment => ({
       author: { login: "agent" },
       createdAt: "2026-12-16T00:00:02Z",
-      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\ngate ${verdictUrl}#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${url}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\n${source} | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${url}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
     });
     const makeCorrection = (overrides: { body?: string; url?: string } = {}): Comment => ({
       author: { login: "agent" },
@@ -375,6 +375,8 @@ describe("evaluateFixPassCompletion", () => {
     });
 
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection()], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(correctionUrl, `thread 7 + gate ${verdictUrl}#finding-1`), makeCorrection()], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(correctionUrl, `thread 7 + gate https://github.com/acme/repo/pull/98#issuecomment-3#finding-1`), makeCorrection()], context)).toBe(false);
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff("https://github.com/acme/repo/pull/98#issuecomment-21"), makeCorrection()], context)).toBe(false);
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ url: "https://github.com/acme/repo/pull/98#issuecomment-21" })], context)).toBe(false);
     const wrongPriorVerdict = makeCorrection().body.replace(`- Prior trusted verdict: ${verdictUrl}`, "- Prior trusted verdict: https://github.com/acme/repo/pull/98#issuecomment-3");
