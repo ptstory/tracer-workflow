@@ -82,6 +82,9 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
   if (target.includes("\\") || target.includes("\0") || /[\r\n]/.test(target)) return baseDetail;
   if (target.startsWith("/") || target.startsWith("~") || target.endsWith("/")) return baseDetail;
   if (target.includes("//") || /[*?[\]{}]/.test(target)) return baseDetail;
+  // A ledger area cell is pipe-delimited, so a target containing a pipe could never be matched
+  // by a disposition-ledger row and its fix would never count as done.
+  if (target.includes("|")) return `${baseDetail}: target contains a pipe, which a disposition-ledger area cell cannot carry`;
   const parts = target.split("/");
   if (parts.some((part) => !part || part === "." || part === "..")) return baseDetail;
   if (posix.normalize(target) !== target) return baseDetail;

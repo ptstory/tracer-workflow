@@ -42,6 +42,8 @@ Next action: <one fresh-session invocation or `nothing — done`>
 - Never fabricate a thread id. Gate-only rows have no thread id and receive no thread reply or resolution; record their outcomes durably on the PR with source identity and evidence.
 - `<file/area>` is the actionable target or targets, including literal `PR body` or a missing-directory creation path such as `.impeccable/config.json`.
 - A `fix-now` code row's `done:` carries the commit SHA. A `fix-now` `PR body` metadata row's `done: PR body <verified correction record URL>` records the existing verified same-head correction evidence without a code commit; bare `done: PR body` is accepted only alongside a pushed code pass.
+- Cells are `|`-separated, so write a literal `|` inside any ledger cell as `\|` and a literal
+  `\` as `\\`, the same escape `formatDispositionLedgerRow` in `tooling/lib/review-gate-eligibility.ts` writes. A finding worded `a || b` is recorded as `finding: a \|\| b`; an unescaped pipe splits the row into extra cells and the row is rejected. Copy the reviewer's wording otherwise unchanged.
 
 ## Rules for the readiness line
 

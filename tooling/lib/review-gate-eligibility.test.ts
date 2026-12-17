@@ -8,6 +8,7 @@ import {
   evaluateFixPassCompletion,
   evaluateReviewGateEligibility,
   countCorrectiveRounds,
+  formatDispositionLedgerRow,
   hasNewDurableDisposition,
   recordFailedAttempt,
   retryDelayMs,
@@ -333,6 +334,40 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [makeLedgerComment("thread 7 + gate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1")], context)).toBe(true);
     expect(hasNewDurableDisposition([], [makeLedgerComment("gate https://github.com/acme/repo/pull/98#issuecomment-1")], context)).toBe(false);
     expect(hasNewDurableDisposition([], [makeLedgerComment("gate not-a-finding-identity")], context)).toBe(false);
+  });
+
+  test("matches a finding whose text contains a pipe through one shared ledger-cell escape", () => {
+    const resultingHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const context = {
+      repository: "acme/repo",
+      pullRequestNumber,
+      authorLogin: "agent",
+      headSha,
+      resultingHeadSha,
+      changedFilesSinceHead: ["src/api.ts"],
+      blockingFindings: [{ targets: ["src/api.ts"], severity: "high", finding: "guard reads `a || b` and C:\\tmp\\x" }],
+    };
+    const source = "gate https://github.com/acme/repo/pull/98#issuecomment-1#finding-1";
+    const handoff = (row: string): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-17T00:00:00Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${resultingHeadSha}\n\nDisposition ledger:\n${row}\n\nNext action: review-gate https://github.com/acme/repo/pull/${pullRequestNumber}`,
+    });
+    // Escaped by hand: a literal pipe is \| and a literal backslash is \\.
+    const escapedRow = `${source} | src/api.ts | finding: guard reads \`a \\|\\| b\` and C:\\\\tmp\\\\x | severity: high | disposition: fix-now | reasoning: valid | done: ${resultingHeadSha}`;
+    expect(hasNewDurableDisposition([], [handoff(escapedRow)], context)).toBe(true);
+    // The writer produces the same row.
+    expect(formatDispositionLedgerRow({
+      source,
+      targets: ["src/api.ts"],
+      finding: context.blockingFindings[0].finding,
+      severity: "high",
+      disposition: "fix-now",
+      reasoning: "valid",
+      outcome: `done: ${resultingHeadSha}`,
+    })).toBe(escapedRow);
+    // An unescaped pipe splits the row into extra cells and fails closed.
+    expect(hasNewDurableDisposition([], [handoff(escapedRow.replace("\\|\\|", "||"))], context)).toBe(false);
   });
 
   test("requires correction evidence or a pushed code pass for a PR-body metadata disposition", () => {

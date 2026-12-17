@@ -66,6 +66,11 @@ describe("from-pr-review return contract", () => {
     expect(handoff).toMatch(/### No push and no new PR state[\s\S]*?Next action: nothing — done/);
   });
 
+  test("documents the one ledger-cell escape the parser and matcher use", () => {
+    expect(handoff).toMatch(/write a literal `\|` inside any ledger cell as `\\\|` and a literal\s+`\\` as `\\\\`/);
+    expect(handoff).toContain("formatDispositionLedgerRow");
+  });
+
   test("waits for settled current-head CI and gives check actions precedence over review", () => {
     expect(skill).toMatch(/every\s+30 seconds, for no more than 20 completed polls/);
     expect(skill).toMatch(/If checks remain pending\s+at the poll limit, report `blocked-on: checks pending`/);

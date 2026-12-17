@@ -1,5 +1,6 @@
 import { latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, type Comment, type GateComment, type ReviewFinding, type Verdict } from "./verdict";
 import { identityKey, verdictRecordIdentity } from "./review-record-identity";
+import { escapeLedgerCell, splitLedgerRow } from "./ledger-cell";
 import { verifyPrBodyCorrectionRecord } from "./pr-body-correction-record";
 
 const MAX_ATTEMPTS = 5;
@@ -310,6 +311,62 @@ function hasVerifiedPrBodyCorrection(
   });
 }
 
+const LEDGER_DISPOSITIONS = ["fix-now", "follow-up-issue", "defer", "reject", "needs-human"] as const;
+type LedgerDisposition = typeof LEDGER_DISPOSITIONS[number];
+
+type DispositionLedgerRow = {
+  source: string;
+  targets: readonly string[];
+  finding: string;
+  severity: string;
+  disposition: LedgerDisposition;
+  reasoning: string;
+  outcome: string;
+};
+
+function labeledCell(cell: string, label: string): string | null {
+  const match = cell.match(new RegExp(`^${label}: ([\\s\\S]*\\S[\\s\\S]*)$`));
+  return match ? match[1].trim() : null;
+}
+
+// Writer for one disposition-ledger row. Every cell goes through the shared ledger-cell escape,
+// so a finding such as "a || b" reads back as written and still matches its gate finding.
+function formatDispositionLedgerRow(row: DispositionLedgerRow): string {
+  return [
+    escapeLedgerCell(row.source),
+    row.targets.map(escapeLedgerCell).join(", "),
+    `finding: ${escapeLedgerCell(row.finding)}`,
+    `severity: ${escapeLedgerCell(row.severity)}`,
+    `disposition: ${row.disposition}`,
+    `reasoning: ${escapeLedgerCell(row.reasoning)}`,
+    escapeLedgerCell(row.outcome),
+  ].join(" | ");
+}
+
+// Parser for one disposition-ledger row: splits on unescaped pipes only, so the matcher compares
+// the unescaped finding text against the gate's finding text.
+function parseDispositionLedgerRow(line: string) {
+  const cells = splitLedgerRow(line);
+  if (cells.length !== 7) return null;
+  const [source, areaCell, findingCell, severityCell, dispositionCell, reasoningCell, outcomeCell] = cells;
+  const finding = labeledCell(findingCell, "finding");
+  const severity = labeledCell(severityCell, "severity");
+  const disposition = labeledCell(dispositionCell, "disposition");
+  const reasoning = labeledCell(reasoningCell, "reasoning");
+  if (!validLedgerSource(source) || !areaCell || finding === null || severity === null || reasoning === null) return null;
+  if (!LEDGER_DISPOSITIONS.includes(disposition as LedgerDisposition)) return null;
+  const outcome = parseLedgerOutcome(outcomeCell);
+  if (!outcome) return null;
+  return {
+    source,
+    area: areaCell.split(/,\s*/),
+    finding: normalizeLedgerText(finding),
+    severity: normalizeLedgerText(severity).toLowerCase(),
+    disposition: disposition as LedgerDisposition,
+    outcome,
+  };
+}
+
 function hasNewDurableDisposition(
   before: readonly Comment[],
   after: readonly Comment[],
@@ -339,20 +396,7 @@ function hasNewDurableDisposition(
     const ledgerLines = lines.slice(ledgerStart + 1, ledgerBoundary).filter((line) => line.trim());
     if (prIndex !== 0 || shaIndex <= prIndex || shaIndex >= ledgerStart || ledgerBoundary === Infinity || ledgerLines.length === 0) return false;
 
-    const ledgerRows = ledgerLines.map((line) => {
-      const match = line.match(/^\s*(.*?)\s*\| ([^|]+) \| finding: ([^|]+) \| severity: ([^|]+) \| disposition: (fix-now|follow-up-issue|defer|reject|needs-human) \| reasoning: ([^|]+) \| (.+?)\s*$/);
-      if (!match || !validLedgerSource(match[1].trim()) || !match[2].trim() || !match[3].trim() || !match[4].trim() || !match[6].trim()) return null;
-      const outcome = parseLedgerOutcome(match[7]);
-      if (!outcome) return null;
-      return {
-        source: match[1].trim(),
-        area: match[2].trim().split(/,\s*/),
-        finding: normalizeLedgerText(match[3]),
-        severity: normalizeLedgerText(match[4]).toLowerCase(),
-        disposition: match[5],
-        outcome,
-      };
-    });
+    const ledgerRows = ledgerLines.map(parseDispositionLedgerRow);
     if (ledgerRows.some((row) => row === null)) return false;
     const unmatchedRows = ledgerRows.filter((row): row is NonNullable<typeof row> => row !== null);
 
@@ -393,4 +437,5 @@ function evaluateFixPassCompletion(input: CompletionInput): CompletionDecision {
   return { kind: "completed" };
 }
 
-export { countCorrectiveRounds, evaluateFixPassCompletion, evaluateReviewGateEligibility, gateVerdictKey, hasNewDurableDisposition, recordFailedAttempt, retryDelayMs };
+export type { DispositionLedgerRow };
+export { countCorrectiveRounds, evaluateFixPassCompletion, evaluateReviewGateEligibility, formatDispositionLedgerRow, gateVerdictKey, hasNewDurableDisposition, recordFailedAttempt, retryDelayMs };

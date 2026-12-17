@@ -155,6 +155,19 @@ describe("buildGateFindingLedger", () => {
     expect(intended("data/export.v2", ["data/export.v2"]).kind).toBe("ok");
   });
 
+  test("rejects a blocking-set target containing a pipe, which no ledger area cell can carry", () => {
+    const result = build(verdictBody("needs-fix", "src/a|b.ts", {
+      standards: ["- [high] [fix-now] src/a|b.ts — guard reads a || b."],
+    }));
+    expect(result.kind).toBe("unresolved");
+    if (result.kind !== "unresolved") return;
+    expect(result.issues).toContainEqual(expect.objectContaining({ code: "invalid-target", target: "src/a|b.ts" }));
+    // A pipe in the finding text alone is fine at intake.
+    expect(build(verdictBody("needs-fix", "src/api.ts", {
+      standards: ["- [high] [fix-now] src/api.ts — guard reads a || b."],
+    })).kind).toBe("ok");
+  });
+
   test("maps a PR-body-only evidence finding to the literal PR body target", () => {
     const result = build(verdictBody("needs-fix", "PR body", {
       spec: ["- [high] [fix-now] PR body — the evidence SHA in the PR body is stale."],
