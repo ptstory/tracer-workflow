@@ -66,6 +66,9 @@ export type AttemptRecord = SessionMarker &
   SessionMetrics & {
     harness: Harness;
     harnessVersion: string | null;
+    // OpenCode only: whether the session's checkout was a linked worktree when
+    // first observed. null when not observed. Absent on Crush records.
+    linkedWorktree?: boolean | null;
     parentSessionId: string | null;
     activeSeconds: number | null;
     toolErrors: number;

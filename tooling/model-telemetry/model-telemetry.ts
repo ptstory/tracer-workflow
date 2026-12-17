@@ -293,14 +293,19 @@ function branchIsNonDefault(
   return defaultBranch !== null && defaultBranch !== branch;
 }
 
+// Linked-worktree status is observed once, from the checkout that first
+// supplied the session's pinned repo, branch and head. A later checkout at the
+// same path, even one with the same origin, is a different checkout and must
+// not change whether the historical session is eligible.
 function eligibleForPullRequest(
   cwd: string,
   repo: string | null,
   branch: string | null,
   directoryExists: boolean,
+  pinnedLinkedWorktree: boolean,
 ): boolean {
   const useLocalEvidence = directoryExists && checkoutBelongsToRepo(cwd, repo);
-  if (useLocalEvidence && linkedWorktree(cwd)) return true;
+  if (pinnedLinkedWorktree) return true;
   return branchIsNonDefault(repo, branch, cwd, useLocalEvidence);
 }
 
@@ -364,14 +369,19 @@ function opencodeAttempt(
   const directory = session.directory;
   const directoryExists = directory.length > 0 && existsSync(directory);
   let git: Pick<SessionMarker, "repo" | "branch" | "headSha"> = { repo: null, branch: null, headSha: null };
+  // null: not observed (directory absent at first sync, or a record written
+  // before this field existed). Treated as no linked-worktree evidence.
+  let pinnedLinkedWorktree: boolean | null = null;
   if (previous) {
     git = {
       repo: previous.repo ?? null,
       branch: previous.branch ?? null,
       headSha: previous.headSha ?? null,
     };
+    pinnedLinkedWorktree = previous.linkedWorktree ?? null;
   } else if (directoryExists) {
     git = gitContext(directory);
+    pinnedLinkedWorktree = git.repo !== null ? linkedWorktree(directory) : null;
   }
   const marker: SessionMarker = {
     version: 1,
@@ -387,7 +397,7 @@ function opencodeAttempt(
   if (previous && previous.repo && previous.prNumber !== null) {
     pr = prView(previous.repo, previous.prNumber, cwd);
   } else if (!previous || previous.prNumber === null) {
-    if (eligibleForPullRequest(cwd, marker.repo, marker.branch, directoryExists)) {
+    if (eligibleForPullRequest(cwd, marker.repo, marker.branch, directoryExists, pinnedLinkedWorktree === true)) {
       pr = findPr(marker);
     }
   }
@@ -398,6 +408,7 @@ function opencodeAttempt(
       ...summary,
       harness: "opencode",
       harnessVersion: session.version,
+      linkedWorktree: pinnedLinkedWorktree,
       capturedAt: marker.firstSeenAt,
       ...linkage,
     },

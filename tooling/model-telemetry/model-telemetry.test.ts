@@ -1465,6 +1465,90 @@ describe("OpenCode store sync", () => {
     }
   });
 
+  test("keeps an unlinked default-branch session unlinked when its path is replaced by a same-origin linked worktree", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-same-origin-replaced-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const replacementSource = join(root, "replacement-source");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      mkdirSync(replacementSource);
+      initGitFixture(repository, "main");
+      // A second clone of the same GitHub repository will later own a linked worktree at the session's path.
+      initGitFixture(replacementSource, "main");
+      const unrelated = samplePullRequest({ number: 777, headRefName: "main", closingIssuesReferences: [{ number: 777 }] });
+      writeGhStub(bin, [unrelated], "OPEN", null, { "sample-owner/example": "main" });
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "same-origin-replaced", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "so1", sessionId: "same-origin-replaced", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      const initial = readAttemptRecords(telemetryRoot)[0];
+      expect(initial).toMatchObject({ repo: "sample-owner/example", branch: "main", prNumber: null, prState: null });
+
+      rmSync(repository, { recursive: true, force: true });
+      execFileSync("git", ["-C", replacementSource, "worktree", "add", "--quiet", "-b", "replacement-feature", repository]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "same-origin-replaced",
+        repo: "sample-owner/example",
+        branch: "main",
+        headSha: initial.headSha,
+        linkedWorktree: false,
+        prNumber: null,
+        prState: null,
+        issueNumbers: [],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("links a genuine linked-worktree session on a later sync when only its worktree status makes it eligible", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-linked-worktree-later-pr-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const worktree = join(root, "worktree");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      execFileSync("git", ["-C", repository, "worktree", "add", "--quiet", "-b", "issue-600", worktree]);
+      // No origin/HEAD and no GitHub default branch: linked-worktree status is the only eligibility evidence.
+      writeGhStub(bin, [], "OPEN", null);
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "linked-later", directory: worktree, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "ll1", sessionId: "linked-later", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ branch: "issue-600", prNumber: null });
+
+      writeGhStub(bin, [samplePullRequest({ number: 600, headRefName: "issue-600", closingIssuesReferences: [{ number: 600 }] })], "OPEN", null);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "linked-later",
+        branch: "issue-600",
+        linkedWorktree: true,
+        prNumber: 600,
+        prState: "OPEN",
+        issueNumbers: [600],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("links a removed session's non-default branch from its own repository's GitHub default, not the fallback checkout", () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-removed-legit-link-"));
     const home = join(root, "home");
