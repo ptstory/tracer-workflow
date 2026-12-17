@@ -331,9 +331,18 @@ export function buildTaskLifecycle(
     const taskReviews = reviews
       .filter((review) => review.repo === repo && review.prNumber === prNumber)
       .sort((a, b) => a.commentedAt.localeCompare(b.commentedAt));
-    const linked: LinkedAttempt[] = taskAttempts.map((attempt, index) => {
+    const primaryAttempts = taskAttempts.filter(
+      (attempt) => attempt.parentSessionId === null || attempt.parentSessionId === undefined || attempt.parentSessionId === "",
+    );
+    const primaryIndex = new Map<AttemptRecord, number>();
+    primaryAttempts.forEach((attempt, index) => primaryIndex.set(attempt, index));
+    const linked: LinkedAttempt[] = taskAttempts.map((attempt) => {
+      const index = primaryIndex.get(attempt);
+      if (index === undefined) {
+        return { ...attempt, phase: "continuation", review: null };
+      }
       const start = attemptTime(attempt);
-      const prior = taskAttempts.slice(0, index);
+      const prior = primaryAttempts.slice(0, index);
       const priorReview = [...taskReviews]
         .filter((candidate) => candidate.commentedAt < start)
         .at(-1) ?? null;
@@ -344,7 +353,7 @@ export function buildTaskLifecycle(
         phase = transition === "changed" ? "escalation" : transition === "same" ? "repair" : "uncertain";
       } else phase = "continuation";
 
-      const nextAttemptAt = taskAttempts[index + 1] ? attemptTime(taskAttempts[index + 1]) : null;
+      const nextAttemptAt = primaryAttempts[index + 1] ? attemptTime(primaryAttempts[index + 1]) : null;
       const review = taskReviews.find(
         (candidate) => candidate.commentedAt >= attemptEnd(attempt) &&
           (nextAttemptAt === null || candidate.commentedAt < nextAttemptAt),

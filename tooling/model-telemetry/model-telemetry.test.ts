@@ -280,6 +280,46 @@ describe("buildTaskLifecycle", () => {
     expect(lifecycle.totalRecordedCost).not.toBe(lifecycle.finalContextTokens);
   });
 
+  test("excludes child sessions from repair/escalation transitions and review joins", () => {
+    const lifecycle = buildTaskLifecycle([
+      attempt({ sessionId: "initial", firstAt: "2026-10-01T10:00:00Z", lastAt: "2026-10-01T10:02:00Z" }),
+      attempt({
+        sessionId: "repair",
+        firstAt: "2026-10-01T10:10:00Z",
+        lastAt: "2026-10-01T10:12:00Z",
+        observedModel: { status: "known", value: "model-a" },
+      }),
+      attempt({
+        sessionId: "same-model-child",
+        parentSessionId: "repair",
+        firstAt: "2026-10-01T10:13:00Z",
+        lastAt: "2026-10-01T10:14:00Z",
+        observedModel: { status: "known", value: "model-a" },
+      }),
+      attempt({
+        sessionId: "different-model-child",
+        parentSessionId: "repair",
+        firstAt: "2026-10-01T10:15:00Z",
+        lastAt: "2026-10-01T10:16:00Z",
+        observedModel: { status: "known", value: "model-b" },
+      }),
+    ], [
+      review({ verdict: "needs-fix", commentedAt: "2026-10-01T10:05:00Z" }),
+      review({ verdict: "merge-candidate", blockingSet: [], commentedAt: "2026-10-01T10:20:00Z", reviewRound: 1 }),
+    ])[0];
+    expect(lifecycle.gateAccepted).toBe(true);
+    expect(lifecycle.repairAttempts).toBe(1);
+    expect(lifecycle.escalated).toBe(false);
+    const byId = new Map(lifecycle.attempts.map((entry) => [entry.sessionId, entry]));
+    expect(byId.get("initial")?.phase).toBe("initial");
+    expect(byId.get("repair")?.phase).toBe("repair");
+    expect(byId.get("same-model-child")?.phase).toBe("continuation");
+    expect(byId.get("different-model-child")?.phase).toBe("continuation");
+    expect(byId.get("repair")?.review?.reviewRound).toBe(1);
+    expect(byId.get("same-model-child")?.review).toBeNull();
+    expect(byId.get("different-model-child")?.review).toBeNull();
+  });
+
   test("reports merged PRs independently of gate verdicts", () => {
     const lifecycle = buildTaskLifecycle([
       attempt({ prState: "MERGED", prMergedAt: "2026-10-01T11:00:00Z" }),
