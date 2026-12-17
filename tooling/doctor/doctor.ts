@@ -657,8 +657,41 @@ function findExecutableOnPath(command: string, pathValue: string | undefined): s
   return null;
 }
 
+const GIT_ENV_INJECTIONS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_CONFIG",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+]);
+
+function gitSafeEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (GIT_ENV_INJECTIONS.has(key) || /^GIT_CONFIG_(?:KEY|VALUE)_/.test(key)) delete env[key];
+  }
+  return env;
+}
+
+function ghSafeEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...baseEnv };
+  delete env.GH_HOST;
+  delete env.GH_REPO;
+  return env;
+}
+
 function runCommand(command: string, args: string[]): CommandResult {
-  const result = spawnSync(command, args, { encoding: "utf8" });
+  const env = command === "git" ? gitSafeEnv() : command === "gh" ? ghSafeEnv() : process.env;
+  const result = spawnSync(command, args, { encoding: "utf8", env });
   return {
     status: result.status,
     stdout: result.stdout ?? "",
@@ -667,12 +700,32 @@ function runCommand(command: string, args: string[]): CommandResult {
 }
 
 function parseGithubRepoSlug(remoteUrl: string): string | null {
-  const normalized = remoteUrl.trim().replace(/\.git$/, "");
-  const match = normalized.match(/github\.com[:/](?<owner>[^/\s]+)\/(?<repo>[^/\s]+)$/);
-  const owner = match?.groups?.owner;
-  const repo = match?.groups?.repo;
-  if (!owner || !repo) return null;
-  return `${owner}/${repo}`;
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+
+  const scpMatch = trimmed.match(/^(?:[^@\s/:]+@)?(?:www\.)?github\.com:(?<owner>[^/\s]+)\/(?<repo>[^/\s]+?)(?:\.git)?\/?$/i);
+  if (scpMatch?.groups) {
+    const owner = scpMatch.groups.owner;
+    const repo = scpMatch.groups.repo;
+    if (!owner || !repo || repo === ".git") return null;
+    return `${owner}/${repo}`;
+  }
+
+  try {
+    const url = new URL(trimmed);
+    if (!["https:", "http:", "ssh:", "git:", "git+ssh:"].includes(url.protocol)) return null;
+    const host = url.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return null;
+    if (url.search || url.hash) return null;
+    const segments = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
+    if (segments.length !== 2) return null;
+    const [owner, repoRaw] = segments;
+    const repo = repoRaw.replace(/\.git$/i, "");
+    if (!owner || !repo) return null;
+    return `${owner}/${repo}`;
+  } catch {
+    return null;
+  }
 }
 
 function resolveRepoSlug(repoRoot: string, deps: DoctorDeps = {}): string | null {
@@ -1468,6 +1521,8 @@ export {
   checkRuntimeSkillWiring,
   checkVerdictContract,
   evaluateTracerAdoptionState,
+  ghSafeEnv,
+  gitSafeEnv,
   parseArgs,
   parseGithubRepoSlug,
   parsePlistProgramArguments,

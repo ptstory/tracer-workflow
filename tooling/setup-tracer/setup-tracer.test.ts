@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import {
   GATE_LABELS,
   applySetup,
   expectedLabels,
+  isTargetFinding,
   renderAgentsBlock,
   renderCiWorkflow,
   renderTriageLabelsDoc,
@@ -1169,5 +1170,287 @@ describe("setup-tracer contract", () => {
     expect(expectedLine).toBeDefined();
     expect(expectedLine).toContain("gate:ready");
     expect(readFileSync(join(SOURCE_ROOT, "skills/setup-tracer/SKILL.md"), "utf8")).toContain("gate:ready");
+  });
+});
+
+function writeGhIntegrationStub(stubBin: string, labelsFile: string, logFile: string): void {
+  writeExecutable(
+    join(stubBin, "gh"),
+    [
+      "#!/usr/bin/env bun",
+      'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+      "const args = process.argv.slice(2);",
+      `const labelsFile = ${JSON.stringify(labelsFile)};`,
+      `const logFile = ${JSON.stringify(logFile)};`,
+      "if (process.env.GH_HOST || process.env.GH_REPO) {",
+      '  process.stderr.write("GH_HOST or GH_REPO leaked into gh invocation\\n");',
+      "  process.exit(99);",
+      "}",
+      "writeFileSync(logFile, `${args.join(\" \")}\\n`, { flag: \"a\" });",
+      "const labels = existsSync(labelsFile) ? JSON.parse(readFileSync(labelsFile, \"utf8\")) : [];",
+      'if (args[0] === "label" && args[1] === "list") {',
+      '  const limitIndex = args.indexOf("--limit");',
+      "  const limit = limitIndex === -1 ? 1000 : Number(args[limitIndex + 1]);",
+      "  process.stdout.write(`${JSON.stringify(labels.slice(0, limit))}\\n`);",
+      "  process.exit(0);",
+      "}",
+      'if (args[0] === "label" && args[1] === "create") {',
+      "  const name = args[2];",
+      "  if (!labels.some((label) => label.name === name)) labels.push({ name });",
+      "  writeFileSync(labelsFile, JSON.stringify(labels));",
+      "  process.exit(0);",
+      "}",
+      'if (args[0] === "pr" && args[1] === "list") {',
+      '  process.stdout.write("[]\\n");',
+      "  process.exit(0);",
+      "}",
+      "process.stderr.write(`unexpected gh args: ${args.join(\" \")}\\n`);",
+      "process.exit(1);",
+      "",
+    ].join("\n"),
+  );
+}
+
+function integrationEnv(stubBin: string, overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+    ...overrides,
+  };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GH_HOST", "GH_REPO"]) {
+    if (!(key in overrides)) delete env[key];
+  }
+  return env;
+}
+
+function makeIsolatedSource(): string {
+  const isolated = sandbox("setup-tracer-source-");
+  for (const relativePath of [
+    "tracer-adoption:v1",
+    "tooling/doctor/doctor.ts",
+    "tooling/lib/pr-binding.ts",
+    "skills/setup-tracer/references/wayfinding-operations.md",
+  ]) {
+    write(join(isolated, relativePath), readFileSync(join(SOURCE_ROOT, relativePath), "utf8"));
+  }
+  return isolated;
+}
+
+function runSetupCli(
+  targetRoot: string,
+  home: string,
+  stubBin: string,
+  overrides: Record<string, string> = {},
+  sourceRoot = SOURCE_ROOT,
+): { status: number | null; stdout: string; stderr: string; report: { repoSlug: string | null; summary: { errors: number; warnings: number; changes: number }; findings: DoctorFinding[]; doctor: { status: number | null; targetFindings: DoctorFinding[]; ignoredSourceFindings: number; error?: string } | null } | null } {
+  const result = spawnSync(
+    "bun",
+    [join(SOURCE_ROOT, "tooling/setup-tracer/setup-tracer.ts"), "--repo-root", targetRoot, "--source-root", sourceRoot, "--home", home, "--json"],
+    {
+      cwd: SOURCE_ROOT,
+      encoding: "utf8",
+      env: integrationEnv(stubBin, overrides),
+    },
+  );
+  let report = null;
+  try {
+    report = JSON.parse(result.stdout ?? "");
+  } catch {
+    report = null;
+  }
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    report,
+  };
+}
+
+function runDoctorCli(
+  targetRoot: string,
+  home: string,
+  stubBin: string,
+  overrides: Record<string, string> = {},
+  sourceRoot = SOURCE_ROOT,
+): { status: number | null; findings: DoctorFinding[]; report: { findings: DoctorFinding[] } | null } {
+  const result = spawnSync(
+    "bun",
+    [join(sourceRoot, "tooling/doctor/doctor.ts"), "--json", "--repo-root", targetRoot, "--home", home],
+    {
+      cwd: sourceRoot,
+      encoding: "utf8",
+      env: integrationEnv(stubBin, overrides),
+    },
+  );
+  let report = null;
+  try {
+    report = JSON.parse(result.stdout ?? "");
+  } catch {
+    report = null;
+  }
+  return {
+    status: result.status,
+    findings: report?.findings ?? [],
+    report,
+  };
+}
+
+function readGhLog(logFile: string): string[] {
+  if (!existsSync(logFile)) return [];
+  return readFileSync(logFile, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+describe("setup-tracer origin and environment end-to-end", () => {
+  test("conflicting GIT_DIR, GIT_WORK_TREE, GH_HOST, and GH_REPO cannot redirect setup or the real doctor", () => {
+    const otherRepo = makeTarget();
+    initGitRepo(otherRepo, "git@github.com:acme/other.git");
+    const targetRoot = makeTarget();
+    initGitRepo(targetRoot, "git@github.com:acme/target.git");
+    const home = makeHome();
+    const sourceRoot = makeIsolatedSource();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    const logFile = join(stubBin, "gh.log");
+    writeGhIntegrationStub(stubBin, labelsFile, logFile);
+    const conflictingEnv = {
+      GIT_DIR: join(otherRepo, ".git"),
+      GIT_WORK_TREE: targetRoot,
+      GH_HOST: "evil.example",
+      GH_REPO: "acme/other",
+    };
+
+    const setupResult = runSetupCli(targetRoot, home, stubBin, conflictingEnv, sourceRoot);
+    const setupCalls = readGhLog(logFile);
+    const badSetupCalls = setupCalls.filter((line) => !line.includes("--repo acme/target"));
+
+    expect({
+      status: setupResult.status,
+      stderr: setupResult.stderr,
+      slug: setupResult.report?.repoSlug,
+      errors: setupResult.report?.summary.errors,
+      targetFindings: setupResult.report?.doctor?.targetFindings ?? [],
+      callCount: setupCalls.length,
+      badSetupCalls,
+    }).toEqual({
+      status: 0,
+      stderr: "",
+      slug: "acme/target",
+      errors: 0,
+      targetFindings: [],
+      callCount: expect.any(Number),
+      badSetupCalls: [],
+    });
+    expect(setupCalls.some((line) => line.startsWith("label create "))).toBe(true);
+    expect(setupCalls.some((line) => line.startsWith("pr list --repo acme/target"))).toBe(true);
+
+    writeFileSync(logFile, "", "utf8");
+    const doctorResult = runDoctorCli(targetRoot, home, stubBin, conflictingEnv, sourceRoot);
+    const doctorCalls = readGhLog(logFile);
+    const badDoctorCalls = doctorCalls.filter((line) => !line.includes("--repo acme/target"));
+
+    expect({
+      stderr: doctorResult.findings.filter((item) => isTargetFinding(item, targetRoot)),
+      callCount: doctorCalls.length,
+      badDoctorCalls,
+      hasLabelList: doctorCalls.some((line) => line.startsWith("label list --repo acme/target")),
+      hasPrList: doctorCalls.some((line) => line.startsWith("pr list --repo acme/target")),
+    }).toEqual({
+      stderr: [],
+      callCount: expect.any(Number),
+      badDoctorCalls: [],
+      hasLabelList: true,
+      hasPrList: true,
+    });
+  });
+
+  test.each([
+    "https://github.com/acme/example.git",
+    "https://github.com/acme/example",
+    "https://github.com/acme/example/",
+    "https://GITHUB.COM/acme/example.git",
+    "https://www.github.com/acme/example.git",
+    "https://user@github.com:443/acme/example.git",
+    "http://github.com/acme/example.git/",
+    "ssh://github.com/acme/example.git",
+    "ssh://git@github.com:22/acme/example/",
+    "git://github.com/acme/example.git",
+    "git+ssh://git@github.com:22/acme/example.git",
+    "git@github.com:acme/example.git",
+    "git@GITHUB.COM:acme/example",
+    "github.com:acme/example/",
+    "www.github.com:acme/example.git",
+  ])("accepted origin form %s passes setup and the real doctor", (origin) => {
+    const repoRoot = makeTarget();
+    initGitRepo(repoRoot, origin);
+    const home = makeHome();
+    const sourceRoot = makeIsolatedSource();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    const logFile = join(stubBin, "gh.log");
+    write(labelsFile, JSON.stringify(ALL_LABELS.map((name) => ({ name }))));
+    writeGhIntegrationStub(stubBin, labelsFile, logFile);
+
+    const result = runSetupCli(repoRoot, home, stubBin, {}, sourceRoot);
+    const calls = readGhLog(logFile);
+    const badCalls = calls.filter((line) => !line.includes("--repo acme/example"));
+
+    expect({
+      origin,
+      status: result.status,
+      stderr: result.stderr,
+      slug: result.report?.repoSlug,
+      errors: result.report?.summary.errors,
+      targetFindings: result.report?.doctor?.targetFindings ?? [],
+      badCalls,
+      doctorLabelList: calls.some((line) => line.startsWith("label list --repo acme/example")),
+      doctorPrList: calls.some((line) => line.startsWith("pr list --repo acme/example")),
+    }).toEqual({
+      origin,
+      status: 0,
+      stderr: "",
+      slug: "acme/example",
+      errors: 0,
+      targetFindings: [],
+      badCalls: [],
+      doctorLabelList: true,
+      doctorPrList: true,
+    });
+  });
+
+  test.each([
+    "https://evil.example/github.com/acme/example.git",
+    "https://notgithub.com/acme/example.git",
+    "https://github.com/acme/example/extra.git",
+    "git@github.com:acme/example/extra.git",
+    "https://github.com/acme",
+    "ftp://github.com/acme/example.git",
+  ])("rejected origin form %s stops with zero files and zero labels", (origin) => {
+    const repoRoot = makeTarget();
+    initGitRepo(repoRoot, origin);
+    const home = makeHome();
+    const sourceRoot = makeIsolatedSource();
+    const stubBin = sandbox("setup-tracer-stub-");
+    const labelsFile = join(stubBin, "labels.json");
+    const logFile = join(stubBin, "gh.log");
+    write(labelsFile, JSON.stringify(ALL_LABELS.map((name) => ({ name }))));
+    writeGhIntegrationStub(stubBin, labelsFile, logFile);
+
+    const result = runSetupCli(repoRoot, home, stubBin, {}, sourceRoot);
+
+    expect({
+      origin,
+      status: result.status,
+      errors: result.report?.summary.errors ?? 0,
+      originFinding: result.report?.findings.some(({ component }) => component === "setup-tracer:origin") ?? false,
+      files: readdirSync(repoRoot).sort(),
+      ghCalls: readGhLog(logFile),
+    }).toEqual({
+      origin,
+      status: 1,
+      errors: 1,
+      originFinding: true,
+      files: [".git"],
+      ghCalls: [],
+    });
   });
 });

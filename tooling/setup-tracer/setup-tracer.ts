@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { readTracerAdoptionContract } from "../doctor/doctor";
+import { ghSafeEnv, gitSafeEnv, parseGithubRepoSlug, readTracerAdoptionContract } from "../doctor/doctor";
 import type { CommandResult, DoctorFinding, DoctorReport } from "../doctor/doctor";
 
 type TracerAdoptionContract = NonNullable<ReturnType<typeof readTracerAdoptionContract>["contract"]>;
@@ -173,36 +173,11 @@ function finding(
   return { component, expected, observed, severity, action };
 }
 
-const GIT_ENV_INJECTIONS = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_COMMON_DIR",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_NAMESPACE",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-  "GIT_CONFIG",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_PARAMETERS",
-]);
-
-function gitSafeEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (GIT_ENV_INJECTIONS.has(key) || /^GIT_CONFIG_(?:KEY|VALUE)_/.test(key)) delete env[key];
-  }
-  return env;
-}
-
 function defaultRunCommand(command: string, args: string[], options: RunCommandOptions = {}): CommandResult {
   const result = spawnSync(command, args, {
     encoding: "utf8",
     cwd: options.cwd,
-    env: command === "git" ? gitSafeEnv() : process.env,
+    env: command === "git" ? gitSafeEnv() : command === "gh" ? ghSafeEnv() : process.env,
   });
   return {
     status: result.status,
@@ -283,34 +258,10 @@ function loadSourceContract(sourceRoot: string): { contract: TracerAdoptionContr
   };
 }
 
-function parseGithubOrigin(remoteUrl: string): string | null {
-  const trimmed = remoteUrl.trim();
-  if (!trimmed) return null;
-  const scp = trimmed.match(/^(?:[^@\s/:]+@)?github\.com:(?<owner>[^/\s]+)\/(?<repo>[^/\s]+)$/i);
-  if (scp?.groups) {
-    const repo = scp.groups.repo.replace(/\.git$/i, "");
-    if (repo) return `${scp.groups.owner}/${repo}`;
-    return null;
-  }
-  try {
-    const url = new URL(trimmed);
-    if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol)) return null;
-    if (url.hostname.toLowerCase() !== "github.com") return null;
-    const segments = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
-    if (segments.length !== 2) return null;
-    const [owner, repoRaw] = segments;
-    const repo = repoRaw.replace(/\.git$/i, "");
-    if (!owner || !repo) return null;
-    return `${owner}/${repo}`;
-  } catch {
-    return null;
-  }
-}
-
 function resolveRepoSlug(targetRoot: string, runCommand: RunCommand): string | null {
   const result = runCommand("git", ["-C", targetRoot, "config", "--get", "remote.origin.url"]);
   if (result.status !== 0) return null;
-  return parseGithubOrigin(result.stdout);
+  return parseGithubRepoSlug(result.stdout);
 }
 
 const MANAGED_PATHS = [
