@@ -361,6 +361,9 @@ describe("evaluateFixPassCompletion", () => {
       resultingHeadSha: headSha,
       changedFilesSinceHead: [],
       blockingFindings: [{ targets: ["PR body"], severity: "high", finding: "evidence SHA is stale" }],
+      selectedVerdict: verdictComment,
+      trustedReviewerLogins: ["reviewer"],
+      prBody: afterBody,
     };
     const makeHandoff = (url = correctionUrl, source = `gate ${verdictUrl}#finding-1`): Comment => ({
       author: { login: "agent" },
@@ -385,6 +388,88 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: wrongPriorIdentity })], context)).toBe(false);
     const markerOnly = `<!-- review-gate-body-correction:${headSha}:${identity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${verdictUrl}\n- Reviewed head: ${headSha}\n`;
     expect(hasNewDurableDisposition([], [verdictComment, makeHandoff(), makeCorrection({ body: markerOnly })], context)).toBe(false);
+  });
+
+  test("binds a same-head PR-body correction to the dispatched trusted verdict, its sole PR-body blocker, and the escaped before/after snapshots of the live body", () => {
+    const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+    const escapeHtml = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const trustedUrl = "https://github.com/acme/repo/pull/98#issuecomment-1";
+    const untrustedUrl = "https://github.com/acme/repo/pull/98#issuecomment-2";
+    const newerUrl = "https://github.com/acme/repo/pull/98#issuecomment-3";
+    const correctionUrl = "https://github.com/acme/repo/pull/98#issuecomment-20";
+    const beforeBody = "Head: <old> & stale\nAfter PR body:\nquoted label inside the old body";
+    const afterBody = "Head: <new> & fresh > old";
+    const verdictBody = (blockingSet = "PR body") => `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: ${blockingSet}\nnext-action: from-pr-review https://github.com/acme/repo/pull/98\n\n### Standards\n- No blocking findings.\n\n### Spec\n- [high] [fix-now] PR body — evidence SHA is stale.\n`;
+    const makeVerdict = (login: string, url: string, createdAt: string, body = verdictBody()): Comment & { url: string } => ({ author: { login }, createdAt, url, body });
+    const trustedVerdict = makeVerdict("reviewer", trustedUrl, "2026-12-16T00:00:00Z");
+    const untrustedVerdict = makeVerdict("mallory", untrustedUrl, "2026-12-16T00:00:00Z");
+    const newerVerdict = makeVerdict("reviewer", newerUrl, "2026-12-16T00:00:05Z");
+    const identityOf = (verdict: Comment & { url: string }) => sha256(JSON.stringify({
+      author: verdict.author!.login.toLowerCase(),
+      bodyHash: sha256(verdict.body),
+      commentedAt: verdict.createdAt,
+      url: verdict.url,
+      headSha,
+    }));
+    const record = (options: { verdict?: Comment & { url: string }; before?: string; after?: string; beforeHash?: string; afterHash?: string; snapshots?: string } = {}) => {
+      const verdict = options.verdict ?? trustedVerdict;
+      const before = options.before ?? beforeBody;
+      const after = options.after ?? afterBody;
+      const beforeHash = options.beforeHash ?? sha256(before);
+      const afterHash = options.afterHash ?? sha256(after);
+      const snapshots = options.snapshots ?? escapeHtml(`Before PR body:\n${before}\n\nAfter PR body:\n${after}`);
+      return `<!-- review-gate-body-correction:${headSha}:${identityOf(verdict)}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${verdict.url}\n- Reviewed head: ${headSha}\n- Previous PR body SHA-256: ${beforeHash}\n- Corrected PR body SHA-256: ${afterHash}\n- Record author: agent\n- Exact changed lines are HTML-escaped below.\n\n${snapshots}`;
+    };
+    const correction = (body = record()): Comment => ({ author: { login: "agent" }, createdAt: "2026-12-16T00:00:01Z", url: correctionUrl, body });
+    const handoff = (verdictUrl = trustedUrl, source = `gate ${verdictUrl}#finding-1`): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:02Z",
+      body: `PR: acme/repo#${pullRequestNumber}\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\n${source} | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/98`,
+    });
+    const prBodyFinding = { targets: ["PR body"], severity: "high", finding: "evidence SHA is stale" };
+    const context = {
+      repository: "acme/repo",
+      pullRequestNumber,
+      authorLogin: "agent",
+      headSha,
+      resultingHeadSha: headSha,
+      changedFilesSinceHead: [] as string[],
+      blockingFindings: [prBodyFinding],
+      selectedVerdict: trustedVerdict as Comment,
+      trustedReviewerLogins: ["reviewer"],
+      prBody: afterBody as string | null,
+    };
+    const genuine = [trustedVerdict, untrustedVerdict, correction(), handoff()];
+
+    // Positive: escaped snapshots whose before body itself contains the "After PR body:" label.
+    expect(hasNewDurableDisposition([], genuine, context)).toBe(true);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), handoff(trustedUrl, `thread 7 + gate ${trustedUrl}#finding-1`)], context)).toBe(true);
+
+    // The dispatched trusted verdict must be passed through and must be the one the record cites.
+    expect(hasNewDurableDisposition([], genuine, { ...context, selectedVerdict: undefined })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, trustedReviewerLogins: undefined })).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, untrustedVerdict, correction(record({ verdict: untrustedVerdict })), handoff(untrustedUrl)], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, untrustedVerdict, correction(record({ verdict: untrustedVerdict })), handoff(untrustedUrl)], { ...context, selectedVerdict: untrustedVerdict })).toBe(false);
+
+    // Superseded verdicts: a record against an older trusted verdict, or a newer trusted verdict posted during the run.
+    expect(hasNewDurableDisposition([], [trustedVerdict, newerVerdict, correction(), handoff()], { ...context, selectedVerdict: newerVerdict })).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, newerVerdict, correction(), handoff()], context)).toBe(false);
+
+    // PR body must be the sole blocker of the dispatched verdict for a same-head correction.
+    const mixedVerdict = makeVerdict("reviewer", trustedUrl, "2026-12-16T00:00:00Z", verdictBody("PR body, src/api.ts"));
+    expect(hasNewDurableDisposition([], [mixedVerdict, correction(record({ verdict: mixedVerdict })), handoff()], { ...context, selectedVerdict: mixedVerdict })).toBe(false);
+
+    // Empty or forged snapshots and hashes.
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(record({ before: "" })), handoff()], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(record({ snapshots: "Before PR body:\nlabel\n\nAfter PR body:\nlabel" })), handoff()], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(record({ beforeHash: "1".repeat(64), afterHash: "2".repeat(64) })), handoff()], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(record({ snapshots: `Before PR body:\n${beforeBody}\n\nAfter PR body:\n${afterBody}` })), handoff()], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(record({ before: "tampered", beforeHash: sha256(beforeBody) })), handoff()], context)).toBe(false);
+
+    // The corrected snapshot and hash must match the live PR body.
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBody: "Head: <other> & body" })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBody: null })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBody: undefined })).toBe(false);
   });
 
   test("completes a single multi-target finding from one ledger row and bounded overlapping filenames", () => {

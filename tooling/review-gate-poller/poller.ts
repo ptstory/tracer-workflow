@@ -63,7 +63,7 @@ function openPRs(): PR[] {
   return JSON.parse(out);
 }
 
-type PRDetails = { labels: { name: string }[]; headRefOid: string };
+type PRDetails = { labels: { name: string }[]; headRefOid: string; body?: string };
 type ReviewComment = { user: { login: string } | null; body: string; created_at: string; html_url?: string };
 
 function prDetails(n: number, includeComments = false): PRDetails & { comments?: Comment[] } {
@@ -74,7 +74,7 @@ function prDetails(n: number, includeComments = false): PRDetails & { comments?:
     "--repo",
     repo,
     "--json",
-    includeComments ? "labels,headRefOid,comments" : "labels,headRefOid",
+    includeComments ? "labels,headRefOid,comments,body" : "labels,headRefOid",
   ]);
   return JSON.parse(out) as PRDetails & { comments?: Comment[] };
 }
@@ -157,17 +157,20 @@ function correctiveReviewHistory(comments: Comment[], pullRequestNumber: number,
   return history;
 }
 
-function blockingFindingsForVerdict(comments: Comment[], verdict: GateComment, pullRequestNumber: number, trustedLogins: readonly string[]): BlockingFinding[] | null {
+// Returns the trusted verdict comment the fix pass is dispatched for, with its blocking
+// findings. The source comment is passed through to completion so a same-head PR-body
+// correction can only be credited against this exact verdict.
+function blockingFindingsForVerdict(comments: Comment[], verdict: GateComment, pullRequestNumber: number, trustedLogins: readonly string[]): { blockingFindings: BlockingFinding[]; source: Comment } | null {
   const matches = comments.flatMap((comment) => {
     if (!comment.author?.login || !trustedLogins.some((login) => login.trim().toLowerCase() === comment.author?.login.toLowerCase())) return [];
     const parsed = parseGateComment([comment], { pullRequestNumber, trustedReviewerLogins: trustedLogins });
     const metadata = parseGateReviewMetadata(comment.body);
     if (parsed.kind !== "parsed" || !metadata || parsed.verdict.headSha !== verdict.headSha || parsed.verdict.verdict !== "needs-fix") return [];
-    return [{ commentedAt: parsed.verdict.commentedAt, blockingFindings: metadata.blockingFindings, blockingFindingsComplete: metadata.blockingFindingsComplete }];
+    return [{ commentedAt: parsed.verdict.commentedAt, blockingFindings: metadata.blockingFindings, blockingFindingsComplete: metadata.blockingFindingsComplete, source: comment }];
   }).sort((left, right) => left.commentedAt.localeCompare(right.commentedAt));
   const latest = matches.at(-1);
-  if (!latest || !latest.blockingFindingsComplete) return null;
-  return latest.blockingFindings;
+  if (!latest || !latest.blockingFindingsComplete || latest.commentedAt !== verdict.commentedAt) return null;
+  return { blockingFindings: latest.blockingFindings, source: latest.source };
 }
 
 function authenticatedLogin(): string {
@@ -405,15 +408,19 @@ function main(): void {
         ? null
         : compareCommits(decision.verdict.headSha, resultingSha);
       const verifiedPrProgress = progressComparison?.status === "ahead" && progressComparison.ahead_by > 0;
-      const blockingFindings = blockingFindingsForVerdict(comments, decision.verdict, pr.number, (process.env.TRACER_REVIEWER_LOGINS ?? "").split(","));
-      const durableDispositionRecorded = blockingFindings !== null && hasNewDurableDisposition(previousComments, updatedComments, {
+      const trustedReviewerLogins = (process.env.TRACER_REVIEWER_LOGINS ?? "").split(",");
+      const dispatched = blockingFindingsForVerdict(comments, decision.verdict, pr.number, trustedReviewerLogins);
+      const durableDispositionRecorded = dispatched !== null && hasNewDurableDisposition(previousComments, updatedComments, {
         repository: repo,
         pullRequestNumber: pr.number,
         authorLogin: actingLogin,
         headSha: decision.verdict.headSha,
         resultingHeadSha: resultingSha,
         changedFilesSinceHead: progressComparison?.files.map((file) => file.filename) ?? [],
-        blockingFindings,
+        blockingFindings: dispatched.blockingFindings,
+        selectedVerdict: dispatched.source,
+        trustedReviewerLogins,
+        prBody: typeof updatedDetails.body === "string" ? updatedDetails.body : null,
       });
       const completion = evaluateFixPassCompletion({ exitCode: 0, verifiedPrProgress, durableDispositionRecorded });
       if (completion.kind === "failed") {

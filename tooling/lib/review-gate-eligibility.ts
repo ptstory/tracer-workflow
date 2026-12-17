@@ -1,5 +1,6 @@
-import { parseGateBody, parseGateComment, type Comment, type GateComment, type ReviewFinding, type Verdict } from "./verdict";
+import { latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, type Comment, type GateComment, type ReviewFinding, type Verdict } from "./verdict";
 import { identityKey, verdictRecordIdentity } from "./review-record-identity";
+import { verifyPrBodyCorrectionRecord } from "./pr-body-correction-record";
 
 const MAX_ATTEMPTS = 5;
 const BASE_RETRY_DELAY_MS = 60_000;
@@ -61,6 +62,12 @@ export type DurableDispositionContext = {
   resultingHeadSha: string;
   changedFilesSinceHead: readonly string[];
   blockingFindings: readonly BlockingFinding[];
+  // The trusted verdict comment the fix pass was dispatched for. A PR-body correction
+  // record is only accepted when it cites exactly this verdict.
+  selectedVerdict?: Comment;
+  trustedReviewerLogins?: readonly string[];
+  // The live PR body read after the fix pass; the record's corrected snapshot must match it.
+  prBody?: string | null;
 };
 
 export type CompletionDecision =
@@ -231,6 +238,11 @@ function commentKey(comment: Comment): string {
   return `${comment.createdAt}\u0000${comment.author?.login ?? ""}\u0000${comment.body}`;
 }
 
+function isTrustedLogin(login: string | undefined, trusted: readonly string[]): boolean {
+  const normalized = login?.trim().toLowerCase();
+  return !!normalized && trusted.some((candidate) => candidate.trim().toLowerCase() === normalized);
+}
+
 function hasVerifiedPrBodyCorrection(
   after: readonly Comment[],
   prior: ReadonlySet<string>,
@@ -238,39 +250,48 @@ function hasVerifiedPrBodyCorrection(
   correctionUrl: string,
   priorVerdictUrl: string,
 ): boolean {
+  const selected = context.selectedVerdict;
+  const trusted = (context.trustedReviewerLogins ?? []).filter((login) => login.trim());
+  if (!selected?.url || trusted.length === 0 || typeof context.prBody !== "string") return false;
   if (!prCommentUrl(context, correctionUrl) || !prCommentUrl(context, priorVerdictUrl)) return false;
-  const verdictComment = after.find((comment) => comment.url === priorVerdictUrl);
-  if (!verdictComment || !verdictComment.author?.login) return false;
-  const parsedVerdict = parseGateBody(verdictComment.body, verdictComment.createdAt, { pullRequestNumber: context.pullRequestNumber });
+  // The ledger must cite the verdict this pass was dispatched for, and that verdict must be trusted.
+  if (selected.url !== priorVerdictUrl || !isTrustedLogin(selected.author?.login, trusted)) return false;
+  const parsedVerdict = parseGateBody(selected.body, selected.createdAt, { pullRequestNumber: context.pullRequestNumber });
   if (!parsedVerdict || parsedVerdict.verdict !== "needs-fix" || parsedVerdict.headSha !== context.headSha) return false;
+  // A same-head correction can only clear a verdict whose sole blocker is the PR body.
+  const blockingTargets = parseGateReviewMetadata(selected.body)?.blockingTargets;
+  if (blockingTargets?.length !== 1 || blockingTargets[0] !== "PR body" || context.resultingHeadSha !== context.headSha) return false;
   let expectedIdentity: string;
   try {
-    expectedIdentity = identityKey(verdictRecordIdentity(verdictComment, context.headSha));
+    expectedIdentity = identityKey(verdictRecordIdentity(selected, context.headSha));
   } catch {
     return false;
   }
+  // The comment at that permalink after the run must still be the same verdict, and no newer
+  // trusted verdict may have superseded it.
+  const postedVerdict = after.find((comment) => comment.url === priorVerdictUrl);
+  if (!postedVerdict) return false;
+  try {
+    if (identityKey(verdictRecordIdentity(postedVerdict, context.headSha)) !== expectedIdentity) return false;
+  } catch {
+    return false;
+  }
+  const trustedAfter = after.filter((comment) => isTrustedLogin(comment.author?.login, trusted));
+  const latest = latestConformingGateVerdict(trustedAfter, { pullRequestNumber: context.pullRequestNumber, trustedReviewerLogins: trusted });
+  if (latest?.source.url !== priorVerdictUrl) return false;
+
   const correction = after.find((comment) =>
     comment.url === correctionUrl &&
     !prior.has(commentKey(comment)) &&
     comment.author?.login?.toLowerCase() === context.authorLogin.toLowerCase());
   if (!correction) return false;
-
-  const lines = correction.body.replace(/\r\n/g, "\n").split("\n");
-  const marker = lines[0]?.match(/^<!-- review-gate-body-correction:([0-9a-f]{40}):([0-9a-f]{64}):([0-9a-f]{64}):([0-9a-f]{64}) -->$/);
-  if (!marker) return false;
-  const [, markerHead, markerIdentity, beforeHash, afterHash] = marker;
-  if (markerHead !== context.headSha || markerIdentity !== expectedIdentity || beforeHash === afterHash) return false;
-  const exactLine = (line: string) => lines.filter((candidate) => candidate === line).length === 1;
-  if (!exactLine("## Verified Review Gate PR-body correction") ||
-    !exactLine(`- Prior trusted verdict: ${priorVerdictUrl}`) ||
-    !exactLine(`- Reviewed head: ${context.headSha}`) ||
-    !exactLine(`- Previous PR body SHA-256: ${beforeHash}`) ||
-    !exactLine(`- Corrected PR body SHA-256: ${afterHash}`) ||
-    !exactLine(`- Record author: ${context.authorLogin.toLowerCase()}`) ||
-    !exactLine("- Exact changed lines are HTML-escaped below.")) return false;
-  const diffStart = lines.indexOf("- Exact changed lines are HTML-escaped below.");
-  const diff = lines.slice(diffStart + 1).join("\n");
-  return diff.includes("Before PR body:") && diff.includes("After PR body:");
+  return verifyPrBodyCorrectionRecord(correction.body, {
+    headSha: context.headSha,
+    verdictIdentity: expectedIdentity,
+    verdictUrl: priorVerdictUrl,
+    actor: context.authorLogin.toLowerCase(),
+    liveBody: context.prBody,
+  });
 }
 
 function hasNewDurableDisposition(
