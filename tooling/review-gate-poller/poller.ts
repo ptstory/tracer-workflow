@@ -197,6 +197,7 @@ function parseAttempt(record: StateRecord | null): AttemptState | null {
     attempts: record.attempts,
     lastAttemptAt: record.lastAttemptAt,
     nextRetryAt: record.nextRetryAt,
+    ...(record.verdictKey === undefined ? {} : { verdictKey: record.verdictKey }),
   };
 }
 
@@ -292,6 +293,7 @@ function normalizeRecord(raw: unknown): StateRecord | null {
     exitCode: typeof record.exitCode === "number" ? record.exitCode : null,
     error: typeof record.error === "string" ? record.error : null,
     resultingSha: typeof record.resultingSha === "string" ? record.resultingSha : null,
+    ...(typeof record.verdictKey === "string" && record.verdictKey ? { verdictKey: record.verdictKey } : {}),
   };
 }
 

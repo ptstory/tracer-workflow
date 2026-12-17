@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { formatPrBodyCorrectionRecord } from "../lib/pr-body-correction-record";
 import { identityKey, verdictRecordIdentity } from "../lib/review-record-identity";
+import { gateVerdictKey } from "../lib/review-gate-eligibility";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const defaultGitHeadSha = "9999999999999999999999999999999999999999";
@@ -641,6 +642,48 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         attempts: 1,
       }),
     });
+  });
+
+  test("keeps a completed same-head attempt bound to its verdict across runs, so only a newer verdict relaunches", () => {
+    const head = "3434343434343434343434343434343434343434";
+    const verdictBody = (round: number) => `## review-gate: needs-fix\nhead-sha: ${head}\nreview-round: ${round}\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/27\n`;
+    const olderAt = "2026-01-01T00:00:00Z";
+    const newerAt = "2026-01-02T00:00:00Z";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 27, headRefOid: head }]),
+      JSON.stringify({
+        comments: [
+          { author: { login: "review-bot" }, body: verdictBody(0), createdAt: olderAt },
+          { author: { login: "review-bot" }, body: verdictBody(1), createdAt: newerAt },
+        ],
+      }),
+    );
+    const completedFor = (commentedAt: string, reviewRound: number) => JSON.stringify({
+      27: {
+        headSha: head,
+        status: "completed",
+        attempts: 1,
+        createdAt: 1,
+        lastAttemptAt: 1,
+        updatedAt: 1,
+        nextRetryAt: null,
+        exitCode: null,
+        error: null,
+        resultingSha: head,
+        verdictKey: gateVerdictKey({ verdict: "needs-fix", headSha: head, reviewRound, reviewedFiles: 1, commentedAt }),
+      },
+    }, null, 2);
+
+    writeFileSync(harness.statePath, completedFor(newerAt, 1));
+    writeOpencodeStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
+    expect(runPoller(harness).status).toBe(0);
+    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+
+    writeFileSync(harness.statePath, completedFor(olderAt, 0));
+    writeOpencodeStub(harness, "", 0);
+    expect(runPoller(harness).status).toBe(0);
+    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
   });
 
   test("uses the stale in-progress timeout instead of the retry backoff", () => {

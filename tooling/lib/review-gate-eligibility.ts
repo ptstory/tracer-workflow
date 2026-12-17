@@ -21,6 +21,9 @@ export type AttemptState = {
   attempts: number;
   lastAttemptAt: number;
   nextRetryAt: number | null;
+  // Identity of the trusted verdict this attempt was dispatched for. A completed attempt only
+  // suppresses that same verdict; a newer verdict at the same head dispatches again.
+  verdictKey?: string;
 };
 
 export type CorrectiveReview = {
@@ -96,8 +99,12 @@ function retryDelayMs(attempts: number): number {
   return Math.min(BASE_RETRY_DELAY_MS * 2 ** Math.max(0, attempts - 1), MAX_RETRY_DELAY_MS);
 }
 
-function freshAttempt(headSha: string, now: number): AttemptState {
-  return { headSha, status: "in-progress", attempts: 1, lastAttemptAt: now, nextRetryAt: null };
+function gateVerdictKey(verdict: GateComment): string {
+  return JSON.stringify([verdict.headSha.toLowerCase(), verdict.commentedAt, verdict.reviewRound, verdict.verdict]);
+}
+
+function freshAttempt(headSha: string, now: number, verdictKey: string): AttemptState {
+  return { headSha, status: "in-progress", attempts: 1, lastAttemptAt: now, nextRetryAt: null, verdictKey };
 }
 
 function recordFailedAttempt(previous: AttemptState, now: number, terminal = false): AttemptState {
@@ -110,34 +117,43 @@ function recordFailedAttempt(previous: AttemptState, now: number, terminal = fal
   };
 }
 
-function nextAttempt(previous: AttemptState, headSha: string, now: number): AttemptState {
-  if (previous.headSha !== headSha) return freshAttempt(headSha, now);
+function nextAttempt(previous: AttemptState, headSha: string, now: number, verdictKey: string): AttemptState {
+  if (previous.headSha !== headSha) return freshAttempt(headSha, now, verdictKey);
   return {
     headSha,
     status: "in-progress",
     attempts: previous.attempts + 1,
     lastAttemptAt: now,
     nextRetryAt: null,
+    verdictKey,
   };
 }
 
 function attemptDecision(input: EligibilityInput, verdict: GateComment): EligibilityDecision {
   const existing = input.priorAttempt;
+  const verdictKey = gateVerdictKey(verdict);
   if (!existing || existing.headSha !== input.currentHeadSha) {
-    return { kind: "dispatch", verdict, attempt: freshAttempt(input.currentHeadSha, input.now) };
+    return { kind: "dispatch", verdict, attempt: freshAttempt(input.currentHeadSha, input.now, verdictKey) };
   }
-  if (existing.status === "completed") return { kind: "stop", reason: "already-completed", verdict };
+  if (existing.status === "completed") {
+    // A completed attempt with no recorded verdict identity predates verdict binding; it fails
+    // closed as already-completed rather than risk repeating the verdict it handled.
+    if (existing.verdictKey === undefined || existing.verdictKey === verdictKey) {
+      return { kind: "stop", reason: "already-completed", verdict };
+    }
+    return { kind: "dispatch", verdict, attempt: freshAttempt(input.currentHeadSha, input.now, verdictKey) };
+  }
   if (existing.status === "escalated" || existing.attempts >= MAX_ATTEMPTS) {
     return { kind: "stop", reason: "attempt-limit", verdict };
   }
   if (existing.status === "failed") {
     if (input.now < (existing.nextRetryAt ?? 0)) return { kind: "stop", reason: "retry-not-due", verdict };
-    return { kind: "dispatch", verdict, attempt: nextAttempt(existing, input.currentHeadSha, input.now) };
+    return { kind: "dispatch", verdict, attempt: nextAttempt(existing, input.currentHeadSha, input.now, verdictKey) };
   }
   if (input.now < existing.lastAttemptAt + (input.staleInProgressTimeoutMs ?? STALE_IN_PROGRESS_TIMEOUT_MS)) {
     return { kind: "stop", reason: "attempt-in-progress", verdict };
   }
-  return { kind: "dispatch", verdict, attempt: nextAttempt(existing, input.currentHeadSha, input.now) };
+  return { kind: "dispatch", verdict, attempt: nextAttempt(existing, input.currentHeadSha, input.now, verdictKey) };
 }
 
 function validAllowlist(logins: readonly string[]): boolean {
@@ -377,4 +393,4 @@ function evaluateFixPassCompletion(input: CompletionInput): CompletionDecision {
   return { kind: "completed" };
 }
 
-export { countCorrectiveRounds, evaluateFixPassCompletion, evaluateReviewGateEligibility, hasNewDurableDisposition, recordFailedAttempt, retryDelayMs };
+export { countCorrectiveRounds, evaluateFixPassCompletion, evaluateReviewGateEligibility, gateVerdictKey, hasNewDurableDisposition, recordFailedAttempt, retryDelayMs };

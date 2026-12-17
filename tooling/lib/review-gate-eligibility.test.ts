@@ -55,7 +55,7 @@ describe("evaluateReviewGateEligibility", () => {
     expect(evaluateReviewGateEligibility(input())).toEqual({
       kind: "dispatch",
       verdict: expect.objectContaining({ verdict: "needs-fix", headSha }),
-      attempt: { headSha, status: "in-progress", attempts: 1, lastAttemptAt: now, nextRetryAt: null },
+      attempt: { headSha, status: "in-progress", attempts: 1, lastAttemptAt: now, nextRetryAt: null, verdictKey: expect.any(String) },
     });
   });
 
@@ -180,6 +180,29 @@ describe("evaluateReviewGateEligibility", () => {
       kind: "dispatch",
       attempt: { attempts: 2 },
     });
+  });
+
+  test("dispatches a newer trusted needs-fix verdict at an unchanged head after a completed PR-body-only fix, and never repeats either verdict", () => {
+    const first = evaluateReviewGateEligibility(input());
+    expect(first.kind).toBe("dispatch");
+    if (first.kind !== "dispatch") return;
+    // The PR-body-only fix completed without moving the head.
+    const completedFirst: AttemptState = { ...first.attempt, status: "completed" };
+    expect(evaluateReviewGateEligibility(input({ priorAttempt: completedFirst }))).toMatchObject({ kind: "stop", reason: "already-completed" });
+
+    const newer: Comment = { ...makeComment("needs-fix", headSha, 1), createdAt: "2026-09-28T00:00:00Z" };
+    const second = evaluateReviewGateEligibility(input({ comments: [makeComment("needs-fix"), newer], priorAttempt: completedFirst, now: now + 1_000 }));
+    expect(second).toMatchObject({
+      kind: "dispatch",
+      verdict: { headSha, reviewRound: 1, commentedAt: "2026-09-28T00:00:00Z" },
+      attempt: { headSha, status: "in-progress", attempts: 1, lastAttemptAt: now + 1_000 },
+    });
+    if (second.kind !== "dispatch") return;
+    expect(second.attempt.verdictKey).not.toBe(completedFirst.verdictKey);
+
+    const completedSecond: AttemptState = { ...second.attempt, status: "completed" };
+    expect(evaluateReviewGateEligibility(input({ comments: [makeComment("needs-fix"), newer], priorAttempt: completedSecond, now: now + 2_000 })))
+      .toMatchObject({ kind: "stop", reason: "already-completed" });
   });
 
   test("waits for retry timing, then creates one incremented attempt", () => {
