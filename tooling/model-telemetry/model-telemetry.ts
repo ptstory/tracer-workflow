@@ -272,9 +272,24 @@ function defaultBranchFromGitHub(repo: string | null, cwd: string): string | nul
   return branch && branch !== "null" ? branch : null;
 }
 
-function branchIsNonDefault(repo: string | null, branch: string | null, cwd: string): boolean {
+// Local Git metadata is evidence only when the checkout still belongs to the
+// pinned repository. A removed directory falls back to an unrelated cwd (home),
+// and a reused path can hold a different repository; neither may decide
+// eligibility for the pinned repository.
+function checkoutBelongsToRepo(cwd: string, repo: string | null): boolean {
+  if (!repo) return false;
+  const local = gitContext(cwd).repo;
+  return local !== null && local.toLowerCase() === repo.toLowerCase();
+}
+
+function branchIsNonDefault(
+  repo: string | null,
+  branch: string | null,
+  cwd: string,
+  useLocalEvidence: boolean,
+): boolean {
   if (!branch) return false;
-  const defaultBranch = defaultBranchFromGit(cwd) ?? defaultBranchFromGitHub(repo, cwd);
+  const defaultBranch = (useLocalEvidence ? defaultBranchFromGit(cwd) : null) ?? defaultBranchFromGitHub(repo, cwd);
   return defaultBranch !== null && defaultBranch !== branch;
 }
 
@@ -284,8 +299,9 @@ function eligibleForPullRequest(
   branch: string | null,
   directoryExists: boolean,
 ): boolean {
-  if (directoryExists && linkedWorktree(cwd)) return true;
-  return branchIsNonDefault(repo, branch, cwd);
+  const useLocalEvidence = directoryExists && checkoutBelongsToRepo(cwd, repo);
+  if (useLocalEvidence && linkedWorktree(cwd)) return true;
+  return branchIsNonDefault(repo, branch, cwd, useLocalEvidence);
 }
 
 function linkAttempt(

@@ -738,6 +738,7 @@ function writeGhStub(
   pullRequests: unknown[],
   issueState = "OPEN",
   defaultBranch: string | null = "main",
+  defaultBranchByRepo: Record<string, string> = {},
 ): void {
   const ghPath = join(bin, "gh");
   const prViews = pullRequests
@@ -747,6 +748,9 @@ function writeGhStub(
         ? `      *"pr view ${number} "*) printf '%s\\n' '${JSON.stringify(pullRequest)}' ;;\n`
         : "";
     })
+    .join("");
+  const repoDefaults = Object.entries(defaultBranchByRepo)
+    .map(([repo, branch]) => `  *"api repos/${repo} "*) printf '%s\\n' '${branch}' ;;\n`)
     .join("");
   writeFileSync(
     ghPath,
@@ -760,7 +764,7 @@ ${prViews}      *) printf '%s\\n' 'null' ;;
     ;;
   *"issue view"*) printf '%s\\n' '${issueState}' ;;
   *"api repos/"*"/commits/"*) printf '%s\\n' '' ;;
-  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
+${repoDefaults}  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
   *) printf '%s\\n' 'null' ;;
 esac
 `,
@@ -777,6 +781,18 @@ function initGitFixture(directory: string, branch = "issue-331"): void {
   execFileSync("git", ["-C", directory, "add", "README.md"]);
   execFileSync("git", ["-C", directory, "commit", "--quiet", "-m", "fixture"]);
   if (branch !== "main") execFileSync("git", ["-C", directory, "checkout", "--quiet", "-b", branch]);
+}
+
+function initForeignCheckout(directory: string, defaultBranch = "master"): void {
+  execFileSync("git", ["init", "--quiet", "--initial-branch", defaultBranch, directory]);
+  execFileSync("git", ["-C", directory, "remote", "add", "origin", "https://github.com/unrelated-owner/foreign.git"]);
+  execFileSync("git", ["-C", directory, "config", "user.email", "fixture@example.com"]);
+  execFileSync("git", ["-C", directory, "config", "user.name", "Fixture"]);
+  writeFileSync(join(directory, "FOREIGN.md"), "foreign\n");
+  execFileSync("git", ["-C", directory, "add", "FOREIGN.md"]);
+  execFileSync("git", ["-C", directory, "commit", "--quiet", "-m", "foreign"]);
+  execFileSync("git", ["-C", directory, "update-ref", `refs/remotes/origin/${defaultBranch}`, "HEAD"]);
+  execFileSync("git", ["-C", directory, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${defaultBranch}`]);
 }
 
 function readAttemptRecords(root: string): Array<Record<string, any>> {
@@ -1364,6 +1380,131 @@ describe("OpenCode store sync", () => {
         branch: "main",
         prNumber: 12,
         prState: "OPEN",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps an unlinked default-branch session unlinked after its directory is removed and the fallback is an unrelated checkout", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-removed-unlinked-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      initForeignCheckout(home, "master");
+      const unrelated = samplePullRequest({ number: 777, headRefName: "main", closingIssuesReferences: [{ number: 777 }] });
+      writeGhStub(bin, [unrelated], "OPEN", null, { "sample-owner/example": "main", "unrelated-owner/foreign": "master" });
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "removed-unlinked", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "ru1", sessionId: "removed-unlinked", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ repo: "sample-owner/example", branch: "main", prNumber: null, prState: null });
+
+      rmSync(repository, { recursive: true, force: true });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "removed-unlinked",
+        repo: "sample-owner/example",
+        branch: "main",
+        prNumber: null,
+        prState: null,
+        issueNumbers: [],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps an unlinked default-branch session unlinked when its path is replaced by an unrelated repository", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-replaced-unlinked-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const foreign = join(root, "foreign");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      mkdirSync(foreign);
+      initGitFixture(repository, "main");
+      initForeignCheckout(foreign, "master");
+      const unrelated = samplePullRequest({ number: 777, headRefName: "main", closingIssuesReferences: [{ number: 777 }] });
+      writeGhStub(bin, [unrelated], "OPEN", null, { "sample-owner/example": "main", "unrelated-owner/foreign": "master" });
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "replaced-unlinked", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "rp1", sessionId: "replaced-unlinked", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ repo: "sample-owner/example", branch: "main", prNumber: null, prState: null });
+
+      rmSync(repository, { recursive: true, force: true });
+      execFileSync("git", ["-C", foreign, "worktree", "add", "--quiet", "-b", "foreign-feature", repository]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "replaced-unlinked",
+        repo: "sample-owner/example",
+        branch: "main",
+        prNumber: null,
+        prState: null,
+        issueNumbers: [],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("links a removed session's non-default branch from its own repository's GitHub default, not the fallback checkout", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-removed-legit-link-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "issue-500");
+      // The unrelated fallback checkout's default branch equals the session branch,
+      // so only the pinned repository's own GitHub evidence can make it eligible.
+      initForeignCheckout(home, "issue-500");
+      writeGhStub(bin, [], "OPEN", null, { "sample-owner/example": "main", "unrelated-owner/foreign": "issue-500" });
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "removed-legit", directory: repository, model: { id: "model-a", providerID: "provider-a", variant: "low" } }],
+        messages: [{ id: "rl1", sessionId: "removed-legit", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model: { id: "model-a", providerID: "provider-a", variant: "low" } } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ repo: "sample-owner/example", branch: "issue-500", prNumber: null });
+
+      rmSync(repository, { recursive: true, force: true });
+      writeGhStub(
+        bin,
+        [samplePullRequest({ number: 500, headRefName: "issue-500", closingIssuesReferences: [{ number: 500 }] })],
+        "OPEN",
+        null,
+        { "sample-owner/example": "main", "unrelated-owner/foreign": "issue-500" },
+      );
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({
+        sessionId: "removed-legit",
+        repo: "sample-owner/example",
+        branch: "issue-500",
+        prNumber: 500,
+        prState: "OPEN",
+        issueNumbers: [500],
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
