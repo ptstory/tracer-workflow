@@ -542,6 +542,43 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: undefined })).toBe(false);
     expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: beforeBody.replace(/\n/g, "\r\n") })).toBe(true);
 
+    // Gate 329 round-2 finding 2: the complete documented handoff, with every section after the
+    // ledger, still credits the correction; a malformed row inside the ledger still fails it.
+    const fullHandoff = (rows: string[]): Comment => ({
+      author: { login: "agent" },
+      createdAt: "2026-12-16T00:00:02Z",
+      body: [
+        `PR: acme/repo#${pullRequestNumber}`,
+        `head SHA (before → after): ${headSha} → ${headSha}`,
+        "base: main",
+        "",
+        "Disposition ledger:",
+        ...rows,
+        "",
+        "Local evidence (bundle, not a readiness claim):",
+        "  bun test → 12 pass, 0 fail",
+        "",
+        `Check-run gate (head SHA ${headSha}):`,
+        "  test : success",
+        "  required-all-green: true",
+        "",
+        "Follow-up issues created: none",
+        "",
+        "Readiness: blocked-on: current-head needs-fix verdict",
+        "",
+        "Next action: review-gate-autosend https://github.com/acme/repo/pull/98",
+      ].join("\n"),
+    });
+    const row = `gate ${trustedUrl}#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}`;
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), fullHandoff([row])], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), fullHandoff([`  ${row}`])], context)).toBe(true);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), fullHandoff([row, "not a ledger row"])], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), fullHandoff([])], context)).toBe(false);
+    expect(hasNewDurableDisposition([], [trustedVerdict, correction(), fullHandoff([row])], {
+      ...context,
+      blockingFindings: [prBodyFinding, { targets: ["src/api.ts"], severity: "high", finding: "uncovered finding" }],
+    })).toBe(false);
+
   });
 
   test("completes a single multi-target finding from one ledger row and bounded overlapping filenames", () => {

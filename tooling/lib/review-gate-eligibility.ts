@@ -371,6 +371,9 @@ function parseDispositionLedgerRow(line: string) {
   };
 }
 
+// Top-level sections that follow the Disposition ledger in the documented handoff.
+const HANDOFF_SECTION_AFTER_LEDGER = /^(?:Local evidence\b.*:|Check-run gate\b.*:|Follow-up issues created:|Readiness:|Next action:)/;
+
 function hasNewDurableDisposition(
   before: readonly Comment[],
   after: readonly Comment[],
@@ -396,9 +399,13 @@ function hasNewDurableDisposition(
     const nextActionIndex = lines.indexOf(nextActionLines[0]);
     const shaIndex = lines.indexOf(shaLines[0]);
     const prIndex = lines.indexOf(prLines[0]);
-    const ledgerBoundary = Math.min(...[prIndex, shaIndex, nextActionIndex].filter((index) => index > ledgerStart));
+    // The ledger ends at the next top-level section of the documented handoff
+    // (skills/from-pr-review/references/handoff-shape.md), not only at Next action.
+    const sectionIndex = lines.findIndex((line, index) => index > ledgerStart && HANDOFF_SECTION_AFTER_LEDGER.test(line));
+    const ledgerBoundary = Math.min(...[prIndex, shaIndex, nextActionIndex, sectionIndex].filter((index) => index > ledgerStart));
     const ledgerLines = lines.slice(ledgerStart + 1, ledgerBoundary).filter((line) => line.trim());
-    if (prIndex !== 0 || shaIndex <= prIndex || shaIndex >= ledgerStart || ledgerBoundary === Infinity || ledgerLines.length === 0) return false;
+    if (prIndex !== 0 || shaIndex <= prIndex || shaIndex >= ledgerStart || nextActionIndex <= ledgerStart ||
+      ledgerBoundary === Infinity || ledgerLines.length === 0) return false;
 
     const ledgerRows = ledgerLines.map(parseDispositionLedgerRow);
     if (ledgerRows.some((row) => row === null)) return false;

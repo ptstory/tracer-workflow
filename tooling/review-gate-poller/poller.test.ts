@@ -605,6 +605,13 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
     });
 
+    test("credits a genuine correction carried in the complete documented handoff", () => {
+      stage(trustedVerdict, afterBody, { handoff: fullHandoff(trustedUrl) });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
+    });
+
     test("credits a genuine correction when GitHub stores the pre-pass body with CRLF line endings", () => {
       const crlfBefore = "Evidence head: <stale>\r\n& old";
       writeGhStub(
