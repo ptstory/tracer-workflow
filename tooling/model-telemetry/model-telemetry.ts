@@ -9,17 +9,19 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   attributableAllowanceObservations,
   allowlistedSessionFields,
   buildTaskLifecycle,
   isSessionRole,
+  isSubagentSession,
   joinReviewSessions,
   median,
   normalizeGitHubRemote,
@@ -126,6 +128,15 @@ type OpenCodeRoleMarker = {
   sessionId: string;
   role: SessionRole;
   markedAt: string;
+  // The checkout the mark was run from, observed when marking. A reviewer
+  // session's reviewed commit comes from here, not from the checkout at its
+  // first sync, which may have moved on. Markers written before these fields
+  // existed have none of them.
+  cwd?: string;
+  gitRoot?: string | null;
+  repo?: string | null;
+  branch?: string | null;
+  headSha?: string | null;
 };
 
 type CodexMarker = {
@@ -208,7 +219,17 @@ function markOpenCode(args: string[], role: SessionRole | undefined): void {
   }
   const markerPath = join(OPENCODE_ROLE_DIR, `${sessionId}.json`);
   if (existsSync(markerPath)) return;
-  const marker: OpenCodeRoleMarker = { version: 1, harness: "opencode", sessionId, role, markedAt: new Date().toISOString() };
+  const cwd = resolve(arg(args, "--cwd") ?? process.cwd());
+  const marker: OpenCodeRoleMarker = {
+    version: 1,
+    harness: "opencode",
+    sessionId,
+    role,
+    markedAt: new Date().toISOString(),
+    cwd,
+    gitRoot: safeExec("git", ["rev-parse", "--show-toplevel"], cwd),
+    ...gitContext(cwd),
+  };
   atomicWrite(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
 }
 
@@ -322,16 +343,69 @@ type FindPrOptions = {
   useLocalEvidence?: boolean;
 };
 
+function prList(repo: string, branch: string, cwd: string): PRInfo[] {
+  const out = safeExec(
+    "gh",
+    [
+      "pr",
+      "list",
+      "--repo",
+      repo,
+      "--state",
+      "all",
+      "--head",
+      branch,
+      "--limit",
+      "20",
+      "--json",
+      "number,state,mergedAt,headRefOid,headRefName,body,closingIssuesReferences,comments",
+    ],
+    cwd,
+  );
+  if (!out) return [];
+  try {
+    const parsed = JSON.parse(out) as unknown;
+    return Array.isArray(parsed) ? (parsed as PRInfo[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+// A reviewer session reviews one commit and links to the one PR that holds it.
+// Every PR found at that exact commit, by the session's branch name and by the
+// commit lookup together, is counted before anything is linked: exactly one
+// such PR is linked, and more than one leaves the session unlinked. With none
+// at that commit, a single PR that contains it (its head has moved on) is
+// linked; several are ambiguous. The branch name alone never links.
+function findReviewerPr(marker: SessionMarker, cwd: string): PRInfo | null {
+  if (!marker.repo || !marker.headSha) return null;
+  const sha = marker.headSha.toLowerCase();
+  const branchExact = marker.branch
+    ? prList(marker.repo, marker.branch, cwd).filter((pr) => typeof pr.headRefOid === "string" && pr.headRefOid.toLowerCase() === sha)
+    : [];
+  const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd);
+  const atHead = new Set<number>([
+    ...branchExact.map((pr) => pr.number),
+    ...containing.filter((entry) => entry.headSha.toLowerCase() === sha).map((entry) => entry.number),
+  ]);
+  let chosen: number | null = null;
+  if (atHead.size === 1) chosen = [...atHead][0];
+  else if (atHead.size === 0 && containing.length === 1) chosen = containing[0].number;
+  if (chosen === null) return null;
+  return branchExact.find((pr) => pr.number === chosen) ?? prView(marker.repo, chosen, cwd);
+}
+
 function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | null {
   if (!marker.repo) return null;
   const cwd = markerExecCwd(marker);
+  if (options.reviewer === true) return findReviewerPr(marker, cwd);
   // A detached HEAD has no branch name and keeps the fallback to the PR that
   // contains its commit, as before.
   // A session on the default branch shares its branch name with unrelated PRs
   // (for example a PR opened from another fork's main), so it links only to a
   // PR whose head is the session's own head SHA. When the default branch cannot
   // be determined, the caller's eligibility check has already decided.
-  let exactOnly = options.reviewer === true ? true : null;
+  let exactOnly: boolean | null = null;
   const requiresExactHead = (): boolean => {
     if (exactOnly === null) {
       const defaultBranch = (options.useLocalEvidence ? defaultBranchFromGit(cwd) : null) ??
@@ -342,44 +416,15 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
   };
 
   if (marker.branch) {
-    const out = safeExec(
-      "gh",
-      [
-        "pr",
-        "list",
-        "--repo",
-        marker.repo,
-        "--state",
-        "all",
-        "--head",
-        marker.branch,
-        "--limit",
-        "20",
-        "--json",
-        "number,state,mergedAt,headRefOid,headRefName,body,closingIssuesReferences,comments",
-      ],
-      cwd,
-    );
-    if (out) {
-      const prs = JSON.parse(out) as PRInfo[];
-      const exact = marker.headSha ? prs.find((pr) => pr.headRefOid === marker.headSha) : null;
-      if (exact) return exact;
-      const newest = [...prs].sort((a, b) => b.number - a.number)[0];
-      if (newest && !requiresExactHead()) return newest;
-    }
+    const prs = prList(marker.repo, marker.branch, cwd);
+    const exact = marker.headSha ? prs.find((pr) => pr.headRefOid === marker.headSha) : null;
+    if (exact) return exact;
+    const newest = [...prs].sort((a, b) => b.number - a.number)[0];
+    if (newest && !requiresExactHead()) return newest;
   }
 
   if (!marker.headSha) return null;
   const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd);
-  if (options.reviewer) {
-    // The verdict is joined to the session by exact SHA later, so the PR only
-    // has to be the one that holds the reviewed commit. A PR whose head is that
-    // commit wins over PRs stacked on it; otherwise more than one PR is
-    // ambiguous and the session stays unlinked.
-    const atHead = containing.filter((entry) => entry.headSha === marker.headSha);
-    const chosen = atHead.length === 1 ? atHead[0] : atHead.length === 0 && containing.length === 1 ? containing[0] : null;
-    return chosen ? prView(marker.repo, chosen.number, cwd) : null;
-  }
   const first = containing[0];
   if (!first) return null;
   const pr = prView(marker.repo, first.number, cwd);
@@ -563,10 +608,44 @@ function linkAttempt(
   };
 }
 
+// Whether a path is a directory or lies inside it, comparing real paths where
+// they still exist.
+function withinDirectory(path: string, directory: string): boolean {
+  const real = (value: string): string => {
+    try {
+      return realpathSync(value);
+    } catch {
+      return resolve(value);
+    }
+  };
+  const target = real(path);
+  const base = real(directory);
+  return target === base || target.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
+}
+
+// The commit a reviewer session reviewed, from the checkout its role marker
+// observed when it was marked. The marker counts only when the session's
+// directory is that checkout (or inside it). Otherwise, or when the marker
+// observed no commit, the reviewed commit is not established and the session
+// keeps no branch or head, so it stays unlinked rather than taking whatever the
+// checkout holds at its first sync.
+function reviewedCommit(
+  marker: OpenCodeRoleMarker | undefined,
+  directory: string,
+  current: Pick<SessionMarker, "repo" | "branch" | "headSha">,
+): Pick<SessionMarker, "repo" | "branch" | "headSha"> {
+  const unknown = { repo: current.repo, branch: null, headSha: null };
+  if (!marker || typeof marker.headSha !== "string" || !marker.headSha || typeof marker.repo !== "string" || !marker.repo) return unknown;
+  const roots = [marker.gitRoot, marker.cwd].filter((value): value is string => typeof value === "string" && value.length > 0);
+  if (!directory || !roots.some((root) => withinDirectory(directory, root))) return unknown;
+  return { repo: marker.repo, branch: marker.branch ?? null, headSha: marker.headSha };
+}
+
 function opencodeAttempt(
   session: OpenCodeSessionMetadata,
   previous: AttemptRecord | undefined,
   role: SessionRole,
+  roleMarker?: OpenCodeRoleMarker,
 ): { attempt: AttemptRecord; pr: PRInfo | null } {
   const summary = summarizeOpenCodeSession(session);
   const directory = session.directory;
@@ -586,6 +665,10 @@ function opencodeAttempt(
     git = gitContext(directory);
     pinnedLinkedWorktree = git.repo !== null ? linkedWorktree(directory) : null;
   }
+  // A reviewer's commit comes from its role marker when it is first recorded as
+  // a reviewer, including a session synced earlier as an implementer and marked
+  // later, whose pinned head was only what its checkout held at that sync.
+  if (role === "reviewer" && previous?.role !== "reviewer") git = reviewedCommit(roleMarker, directory, git);
   const marker: Omit<SessionMarker, "role"> = {
     version: 1,
     sessionId: session.sessionId,
@@ -628,22 +711,23 @@ function opencodeAttempt(
 
 // A session marked as a reviewer makes its subagent sessions reviewers too.
 // An explicit implementer marker stops the walk. With no marker in the chain,
-// a record that was a reviewer stays one.
+// a record that was a reviewer stays one. The marker that decided the role is
+// returned too, so a subagent takes its reviewed commit from its marked parent.
 function openCodeRole(
   sessionId: string,
   parents: Map<string, string | null>,
-  markers: Map<string, SessionRole>,
+  markers: Map<string, OpenCodeRoleMarker>,
   previous: AttemptRecord | undefined,
-): SessionRole {
+): { role: SessionRole; marker?: OpenCodeRoleMarker } {
   let current: string | null = sessionId;
   const visited = new Set<string>();
   while (current !== null && !visited.has(current)) {
     visited.add(current);
     const marked = markers.get(current);
-    if (marked) return marked;
+    if (marked) return { role: marked.role, marker: marked };
     current = parents.get(current) ?? null;
   }
-  return previous?.role === "reviewer" ? "reviewer" : "implementer";
+  return { role: previous?.role === "reviewer" ? "reviewer" : "implementer" };
 }
 
 function codexAttempt(marker: CodexMarker, previous: AttemptRecord | undefined): { attempt: AttemptRecord; pr: PRInfo | null } | null {
@@ -820,7 +904,7 @@ function sync(): SyncResult {
   const opencodeRoles = new Map(
     readMarkerDirectory<OpenCodeRoleMarker>(OPENCODE_ROLE_DIR)
       .filter((marker) => typeof marker.sessionId === "string" && isSessionRole(marker.role))
-      .map((marker) => [marker.sessionId, marker.role]),
+      .map((marker) => [marker.sessionId, marker]),
   );
   const opencodeRead = readOpenCodeStore(defaultOpenCodeStorePath());
   if (opencodeRead.status === "ok") {
@@ -830,8 +914,8 @@ function sync(): SyncResult {
       if (seenAttemptKeys.has(key)) continue;
       seenAttemptKeys.add(key);
       const previous = previousAttempts.get(key);
-      const role = openCodeRole(session.sessionId, parents, opencodeRoles, previous);
-      const { attempt, pr } = opencodeAttempt(session, previous, role);
+      const { role, marker } = openCodeRole(session.sessionId, parents, opencodeRoles, previous);
+      const { attempt, pr } = opencodeAttempt(session, previous, role, marker);
       attempts.push(attempt);
       recordReviews(attempt.repo, pr);
     }
@@ -999,7 +1083,9 @@ function writeReviewerSection(data: SyncResult, rows: ReturnType<typeof summariz
       `${`${row.linkedSessions}/${row.reviews}`.padEnd(6)} ${cost.padEnd(17)} ${wall.padEnd(10)} ${verdicts}\n`,
     );
   }
-  process.stdout.write(`Reviewer sessions without a joined verdict: ${data.reviewSessions.length - linked.size}\n`);
+  // Subagent sessions never own a verdict, so only top-level reviewer sessions count here.
+  const topLevel = data.reviewSessions.filter((session) => !isSubagentSession(session));
+  process.stdout.write(`Reviewer sessions without a joined verdict: ${topLevel.length - linked.size}\n`);
 }
 
 function help(): never {
@@ -1007,7 +1093,7 @@ function help(): never {
     [
       "usage:",
       "  model-telemetry.ts mark [--session ID] [--cwd PATH] [--role implementer|reviewer]",
-      "  model-telemetry.ts mark --harness opencode --session ID --role implementer|reviewer",
+      "  model-telemetry.ts mark --harness opencode --session ID --role implementer|reviewer [--cwd PATH]",
       "  model-telemetry.ts mark --harness codex --role reviewer --codex-log PATH [--cwd PATH] [--started-at ISO] [--provider NAME] [--model NAME] [--effort NAME]",
       "  model-telemetry.ts sync",
       "  model-telemetry.ts report [--no-sync] [--json]",

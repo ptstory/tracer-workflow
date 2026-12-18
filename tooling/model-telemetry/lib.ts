@@ -120,6 +120,12 @@ export function isReviewerSession(attempt: Pick<AttemptRecord, "role">): boolean
   return attempt.role === "reviewer";
 }
 
+// A subagent (child) session: recorded with its own metadata, but never an
+// owner of a verdict or a repair/escalation transition.
+export function isSubagentSession(attempt: Pick<AttemptRecord, "parentSessionId">): boolean {
+  return typeof attempt.parentSessionId === "string" && attempt.parentSessionId !== "";
+}
+
 function implementerAttempts(attempts: AttemptRecord[]): AttemptRecord[] {
   return attempts.filter((attempt) => !isReviewerSession(attempt));
 }
@@ -490,7 +496,7 @@ function sessionEnd(session: AttemptRecord): number {
 }
 
 function reviewMatchesSession(review: ReviewEvent, session: AttemptRecord): boolean {
-  if (!isReviewerSession(session) || !session.repo || session.prNumber === null || !session.headSha) return false;
+  if (!isReviewerSession(session) || isSubagentSession(session) || !session.repo || session.prNumber === null || !session.headSha) return false;
   if (session.repo.toLowerCase() !== review.repo.toLowerCase() || session.prNumber !== review.prNumber) return false;
   if (session.headSha.toLowerCase() !== review.headSha.toLowerCase()) return false;
   const at = Date.parse(review.commentedAt);
@@ -501,9 +507,10 @@ function reviewMatchesSession(review: ReviewEvent, session: AttemptRecord): bool
 }
 
 // A verdict is joined to a reviewer session only when the session is the one
-// reviewer session for that repository, PR and head SHA whose time window holds
-// the verdict, and the verdict is the one such verdict for that session. Any
-// other case leaves both unlinked rather than guessing.
+// top-level reviewer session for that repository, PR and head SHA whose time
+// window holds the verdict, and the verdict is the one such verdict for that
+// session. Subagent sessions stay in the reviewer ledger but never own a
+// verdict. Any other case leaves both unlinked rather than guessing.
 export function joinReviewSessions(reviews: ReviewEvent[], sessions: AttemptRecord[]): JoinedReview[] {
   const reviewers = sessions.filter(isReviewerSession);
   const candidates = reviews.map((review) => reviewers.filter((session) => reviewMatchesSession(review, session)));

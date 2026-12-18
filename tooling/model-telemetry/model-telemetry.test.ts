@@ -2583,3 +2583,282 @@ describe("reviewer sessions: the PR head moved before the first sync", () => {
     }
   });
 });
+
+// Review Gate verdict on 2f8edf2 (PR #337): the reviewed commit is kept from
+// marking, the branch lookup must not pick one of several exact-head PRs, and
+// OpenCode subagent sessions never own a verdict.
+describe("reviewer sessions: reviewed commit, exact-head ambiguity and subagent ownership", () => {
+  const laterHead = "e".repeat(40);
+
+  function setup(prefix: string): { root: string; home: string; bin: string; repository: string; storePath: string; telemetryRoot: string; head: string } {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    mkdirSync(home);
+    mkdirSync(bin);
+    mkdirSync(repository);
+    initGitFixture(repository, "issue-331");
+    const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    return { root, home, bin, repository, storePath: join(root, "opencode.db"), telemetryRoot: join(root, "telemetry"), head };
+  }
+
+  function advance(repository: string): string {
+    writeFileSync(join(repository, "LATER.md"), "later\n");
+    execFileSync("git", ["-C", repository, "add", "LATER.md"]);
+    execFileSync("git", ["-C", repository, "commit", "--quiet", "-m", "later"]);
+    return execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  }
+
+  function codexLog(path: string, threadId: string): void {
+    writeFileSync(path, [
+      { type: "thread.started", thread_id: threadId },
+      { type: "turn.started" },
+      { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 0 } },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+    const finished = new Date("2026-11-01T10:20:00Z");
+    utimesSync(path, finished, finished);
+  }
+
+  // The PR's head is the later commit; its one verdict is on the reviewed commit.
+  function pullRequestWithVerdict(reviewed: string, headRefOid: string, number = 12): Record<string, unknown> {
+    return samplePullRequest({
+      number,
+      headRefOid,
+      comments: [{ author: { login: "reviewer" }, createdAt: "2026-11-01T10:15:00Z", body: verdictBody({ headSha: reviewed, round: 0 }) }],
+    });
+  }
+
+  function reviewerStore(storePath: string, directory: string, sessions: Array<{ id: string; parentId?: string | null; cost: number; at: number }>): void {
+    const model = { id: "model-b", providerID: "provider-b", variant: "high" };
+    writeOpenCodeFixture(storePath, {
+      sessions: sessions.map((session) => ({ id: session.id, parentId: session.parentId ?? null, directory, model, cost: session.cost, timeCreated: session.at })),
+      messages: sessions.map((session, index) => ({ id: `rm${index}`, sessionId: session.id, type: "assistant", seq: 1, timeCreated: session.at, data: { model } })),
+    });
+  }
+
+  function report(environment: NodeJS.ProcessEnv): Record<string, any> {
+    return JSON.parse(execFileSync("bun", [telemetryCli, "report", "--no-sync", "--json"], { encoding: "utf8", env: environment }));
+  }
+
+  test("an OpenCode reviewer keeps the commit it was marked at when the checkout moves on before the first sync", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-commit-");
+    try {
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-rev", "--role", "reviewer"], { cwd: repository, env: environment });
+      const later = advance(repository);
+      writeGhStub(bin, [pullRequestWithVerdict(head, later)], "OPEN", "main", {}, [{ number: 12, headSha: later }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, repository, [{ id: "oc-rev", cost: 0.4, at: BASE_TIME + 600_000 }]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+
+      const [record] = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(record).toMatchObject({ sessionId: "oc-rev", role: "reviewer", headSha: head, prNumber: 12 });
+      const [row] = report(environment).reviewsByReviewer;
+      expect(row).toMatchObject({ reviews: 1, linkedSessions: 1, recordedCost: 0.4 });
+
+      // A repeat sync keeps the reviewed commit.
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ headSha: head, prNumber: 12 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an OpenCode reviewer subagent takes the reviewed commit from the marked parent", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-child-");
+    try {
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-rev", "--role", "reviewer", "--cwd", repository], { cwd: root, env: environment });
+      const later = advance(repository);
+      writeGhStub(bin, [pullRequestWithVerdict(head, later)], "OPEN", "main", {}, [{ number: 12, headSha: later }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, repository, [
+        { id: "oc-rev", cost: 0.4, at: BASE_TIME + 600_000 },
+        { id: "oc-rev-child", parentId: "oc-rev", cost: 0.1, at: BASE_TIME + 610_000 },
+      ]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      const records = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(records.map((record) => [record.sessionId, record.headSha])).toEqual([["oc-rev", head], ["oc-rev-child", head]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an OpenCode reviewer whose reviewed commit was not established at marking stays unlinked", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-unknown-");
+    const elsewhere = join(root, "elsewhere");
+    try {
+      mkdirSync(elsewhere);
+      initForeignCheckout(elsewhere);
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      // Marked outside any checkout, and marked from another repository's checkout.
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-nogit", "--role", "reviewer"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-foreign", "--role", "reviewer"], { cwd: elsewhere, env: environment });
+      const later = advance(repository);
+      writeGhStub(bin, [pullRequestWithVerdict(head, later), pullRequestWithVerdict(later, later, 13)], "OPEN", "main", {}, [{ number: 12, headSha: later }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, repository, [
+        { id: "oc-nogit", cost: 0.4, at: BASE_TIME + 600_000 },
+        { id: "oc-foreign", cost: 0.3, at: BASE_TIME + 620_000 },
+      ]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      const records = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(records.map((record) => [record.sessionId, record.headSha, record.prNumber])).toEqual([["oc-nogit", null, null], ["oc-foreign", null, null]]);
+      expect(records.every((record) => record.headSha !== later)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an OpenCode reviewer marked from a subdirectory keeps its commit, and a look-alike sibling path does not count", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-subdir-");
+    const sibling = `${repository}-other`;
+    try {
+      mkdirSync(join(repository, "sub"));
+      mkdirSync(sibling);
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-sub", "--role", "reviewer"], { cwd: join(repository, "sub"), env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-sibling", "--role", "reviewer", "--cwd", repository], { cwd: root, env: environment });
+      const later = advance(repository);
+      writeGhStub(bin, [pullRequestWithVerdict(head, later)], "OPEN", "main", {}, [{ number: 12, headSha: later }]);
+      writeCrushStub(bin, {});
+      const model = { id: "model-b", providerID: "provider-b", variant: "high" };
+      writeOpenCodeFixture(storePath, {
+        sessions: [
+          { id: "oc-sub", directory: repository, model, cost: 0.4, timeCreated: BASE_TIME + 600_000 },
+          { id: "oc-sibling", directory: sibling, model, cost: 0.3, timeCreated: BASE_TIME + 620_000 },
+        ],
+      });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      const records = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(records.map((record) => [record.sessionId, record.headSha, record.prNumber]).sort()).toEqual([["oc-sibling", null, null], ["oc-sub", head, 12]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an OpenCode session synced as an implementer and marked a reviewer later takes the commit it was marked at", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-late-");
+    try {
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      writeGhStub(bin, [samplePullRequest({ headRefOid: head })], "OPEN", "main", {}, [{ number: 12, headSha: head }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, repository, [{ id: "oc-late", cost: 0.4, at: BASE_TIME + 600_000 }]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ sessionId: "oc-late", headSha: head });
+
+      const reviewed = advance(repository);
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-late", "--role", "reviewer"], { cwd: repository, env: environment });
+      writeFileSync(join(repository, "LATEST.md"), "latest\n");
+      execFileSync("git", ["-C", repository, "add", "LATEST.md"]);
+      execFileSync("git", ["-C", repository, "commit", "--quiet", "-m", "latest"]);
+      writeGhStub(bin, [pullRequestWithVerdict(reviewed, laterHead)], "OPEN", "main", {}, [{ number: 12, headSha: laterHead }]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "oc-late", role: "reviewer", headSha: reviewed, prNumber: 12 });
+      expect(report(environment).reviewsByReviewer[0]).toMatchObject({ reviews: 1, linkedSessions: 1 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("two PRs on the reviewer's branch at the reviewed commit leave the session unlinked", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-branch-ambiguous-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeGhStub(
+        bin,
+        [pullRequestWithVerdict(head, head, 12), pullRequestWithVerdict(head, head, 13)],
+        "OPEN",
+        "main",
+        {},
+        [{ number: 12, headSha: head }, { number: 13, headSha: head }],
+      );
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-branch-ambiguous");
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "codex-branch-ambiguous", branch: "issue-331", prNumber: null });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a PR at the reviewed commit on the branch and another at it elsewhere leave the session unlinked", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("crush-branch-and-commit-");
+    try {
+      // The branch list shows only PR 12; the commit lookup also shows PR 13 at that commit.
+      writeGhStub(bin, [pullRequestWithVerdict(head, head, 12)], "OPEN", "main", {}, [{ number: 12, headSha: head }, { number: 13, headSha: head }]);
+      writeCrushStub(bin, {
+        "crush-rev": { meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-11-01T10:12:00Z", model: "model-b", provider: "provider-b" }] },
+      });
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), CRUSH_CWD: repository, TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--role", "reviewer"], { cwd: repository, env: { ...environment, CRUSH_SESSION_ID: "crush-rev" } });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "crush-rev", prNumber: null });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("on the reviewer's branch, the one PR at the reviewed commit wins over a PR stacked on it", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-branch-stacked-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeGhStub(
+        bin,
+        [pullRequestWithVerdict(head, laterHead, 13), pullRequestWithVerdict(head, head, 12)],
+        "OPEN",
+        "main",
+        {},
+        [{ number: 13, headSha: laterHead }, { number: 12, headSha: head }],
+      );
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-branch-stacked");
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "codex-branch-stacked", branch: "issue-331", prNumber: 12 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a subagent reviewer session never owns its parent's verdict", () => {
+    const verdict = review({ headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", commentedAt: "2026-10-01T10:05:00Z" });
+    const parent = reviewerSession({ harness: "opencode" });
+    const child = reviewerSession({ harness: "opencode", sessionId: "reviewer-1-child", parentSessionId: "reviewer-1", recordedCost: 0.1, wallSeconds: 30 });
+
+    expect(joinReviewSessions([verdict], [child])[0].session).toBeNull();
+    expect(joinReviewSessions([verdict], [parent, child])[0].session?.sessionId).toBe("reviewer-1");
+    expect(joinReviewSessions([verdict], [child, parent])[0].session?.sessionId).toBe("reviewer-1");
+    // Two independent reviewer sessions are still ambiguous, with or without a child.
+    expect(joinReviewSessions([verdict], [parent, child, reviewerSession({ harness: "opencode", sessionId: "reviewer-2" })])[0].session).toBeNull();
+
+    const [row] = summarizeReviewsByReviewer([verdict], [parent, child]);
+    expect(row).toMatchObject({ reviews: 1, linkedSessions: 1, recordedCost: 0.3, wallSeconds: 90 });
+  });
+
+  test("an OpenCode subagent reviewer leaves its parent's verdict, cost and wall time with the parent in the report", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-child-owner-");
+    try {
+      writeGhStub(bin, [pullRequestWithVerdict(head, head)], "OPEN", "main", {}, [{ number: 12, headSha: head }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, repository, [
+        { id: "oc-rev", cost: 0.4, at: BASE_TIME + 600_000 },
+        { id: "oc-rev-child", parentId: "oc-rev", cost: 0.1, at: BASE_TIME + 610_000 },
+      ]);
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-rev", "--role", "reviewer"], { cwd: repository, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl")).map((record) => record.sessionId)).toEqual(["oc-rev", "oc-rev-child"]);
+      const [row] = report(environment).reviewsByReviewer;
+      expect(row).toMatchObject({ reviews: 1, linkedSessions: 1, recordedCost: 0.4 });
+      const text = execFileSync("bun", [telemetryCli, "report", "--no-sync"], { encoding: "utf8", env: environment });
+      expect(text).toContain("Reviewer sessions without a joined verdict: 0");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
