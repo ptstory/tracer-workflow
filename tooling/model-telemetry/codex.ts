@@ -31,8 +31,10 @@ function isCount(value: unknown): value is number {
 // Every turn.completed event is summed. A field that any turn lacks, or reports
 // as something other than a non-negative integer, is unknown for the whole
 // session, because a partial sum would read as a smaller real total. A line
-// that is not JSON (a truncated write, or stderr mixed into the log) makes every
-// token total unknown for the same reason.
+// that is not JSON (a truncated write, or stderr mixed into the log), a turn
+// that started and never completed (a run still going, or cut off), and a
+// failed turn (whose usage is not reported) make every token total unknown for
+// the same reason.
 export function summarizeCodexLog(text: string): CodexLogSummary {
   const totals: Record<TokenField, number | null> = {
     cumulativeInputTokens: 0,
@@ -43,9 +45,10 @@ export function summarizeCodexLog(text: string): CodexLogSummary {
   };
   let threadId: string | null = null;
   let turns = 0;
+  let openTurns = 0;
   let unreadable = false;
 
-  for (const line of text.split("\n")) {
+  for (const line of text.replace(/^\uFEFF/, "").split("\n")) {
     if (!line.trim()) continue;
     let event: unknown;
     try {
@@ -61,8 +64,17 @@ export function summarizeCodexLog(text: string): CodexLogSummary {
       if (typeof id === "string" && SESSION_ID.test(id)) threadId = id;
       continue;
     }
+    if (type === "turn.started") {
+      openTurns++;
+      continue;
+    }
+    if (type === "turn.failed") {
+      unreadable = true;
+      continue;
+    }
     if (type !== "turn.completed") continue;
     turns++;
+    if (openTurns > 0) openTurns--;
     const usage = (event as { usage?: unknown }).usage;
     for (const field of Object.keys(USAGE_FIELDS) as TokenField[]) {
       const value = usage !== null && typeof usage === "object"
@@ -73,7 +85,8 @@ export function summarizeCodexLog(text: string): CodexLogSummary {
     }
   }
 
-  const known = (field: TokenField): number | null => (unreadable || turns === 0 ? null : totals[field]);
+  const complete = !unreadable && turns > 0 && openTurns === 0;
+  const known = (field: TokenField): number | null => (complete ? totals[field] : null);
   return {
     threadId,
     turns,

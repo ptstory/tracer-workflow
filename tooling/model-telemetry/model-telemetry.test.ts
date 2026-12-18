@@ -744,6 +744,7 @@ function writeGhStub(
   issueState = "OPEN",
   defaultBranch: string | null = "main",
   defaultBranchByRepo: Record<string, string> = {},
+  commitPullNumber: number | null = null,
 ): void {
   const ghPath = join(bin, "gh");
   const prViews = pullRequests
@@ -768,7 +769,7 @@ ${prViews}      *) printf '%s\\n' 'null' ;;
     esac
     ;;
   *"issue view"*) printf '%s\\n' '${issueState}' ;;
-  *"api repos/"*"/commits/"*) printf '%s\\n' '' ;;
+  *"api repos/"*"/commits/"*) printf '%s\\n' '${commitPullNumber ?? ""}' ;;
 ${repoDefaults}  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
   *) printf '%s\\n' 'null' ;;
 esac
@@ -2288,5 +2289,143 @@ describe("default-branch pull request linking", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("reviewer sessions: break-it cases", () => {
+  function codexLog(path: string, threadId: string, tokens: number, finishedAt: string): void {
+    writeFileSync(path, [
+      { type: "thread.started", thread_id: threadId },
+      { type: "turn.started" },
+      { type: "turn.completed", usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: tokens, reasoning_output_tokens: 0 } },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+    const finished = new Date(finishedAt);
+    utimesSync(path, finished, finished);
+  }
+
+  test("a Codex log path reused for a second review keeps both reviews apart", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-reuse-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const telemetryRoot = join(root, "telemetry");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "issue-331");
+      const headOne = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      writeGhStub(bin, [samplePullRequest({ headRefOid: headOne })]);
+      writeCrushStub(bin, {});
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db"));
+      codexLog(logPath, "thread-first", 10, "2026-11-01T10:20:00Z");
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "terra", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+
+      writeFileSync(join(repository, "second.txt"), "second\n");
+      execFileSync("git", ["-C", repository, "add", "second.txt"]);
+      execFileSync("git", ["-C", repository, "commit", "--quiet", "-m", "second"]);
+      const headTwo = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      writeGhStub(bin, [samplePullRequest({ headRefOid: headTwo })]);
+      codexLog(logPath, "thread-second", 99, "2026-11-02T09:20:00Z");
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "sol", "--started-at", "2026-11-02T09:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+
+      const records = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(records.map((record) => [record.sessionId, record.headSha, record.configuredModel, record.cumulativeInputTokens, record.wallSeconds])).toEqual([
+        ["thread-first", headOne, "terra", 10, 600],
+        ["thread-second", headTwo, "sol", 99, 600],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("mark --harness codex warns and writes nothing for a log with no thread ID", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-no-thread-"));
+    const telemetryRoot = join(root, "telemetry");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeFileSync(logPath, `${JSON.stringify({ type: "turn.started" })}\n`);
+      const environment = { ...process.env, TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot };
+      for (const log of [logPath, join(root, "missing.jsonl")]) {
+        const result = Bun.spawnSync(["bun", telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", log, "--cwd", root], { env: environment });
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr.toString()).toContain("thread");
+      }
+      expect(existsSync(join(telemetryRoot, "sessions", "codex"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an implementer on a detached HEAD still links to the PR that contains its commit", () => {
+    const root = mkdtempSync(join(tmpdir(), "detached-implementer-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "issue-331");
+      const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      execFileSync("git", ["-C", repository, "checkout", "--quiet", "--detach", head]);
+      writeGhStub(bin, [samplePullRequest({ number: 12, headRefOid: "c".repeat(40) })], "OPEN", "main", {}, 12);
+      writeCrushStub(bin, {
+        "detached-impl": { meta: { cost: 0.1 }, messages: [{ role: "assistant", created: "2026-11-01T10:05:00Z", model: "model-a", provider: "provider-a" }] },
+      });
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), CRUSH_CWD: repository };
+      execFileSync("bun", [telemetryCli, "mark"], { cwd: repository, env: { ...environment, CRUSH_SESSION_ID: "detached-impl" } });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ sessionId: "detached-impl", prNumber: 12 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an OpenCode session marked as a reviewer after it linked as an implementer drops a PR at another head", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-late-reviewer-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "issue-331");
+      writeGhStub(bin, [samplePullRequest({ headRefOid: "d".repeat(40) })]);
+      const model = { id: "model-a", providerID: "provider-a", variant: "low" };
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "late", directory: repository, model }],
+        messages: [{ id: "l1", sessionId: "late", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model } }],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)[0]).toMatchObject({ sessionId: "late", prNumber: 12 });
+
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "late", "--role", "reviewer"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readAttemptRecords(telemetryRoot)).toEqual([]);
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "late", role: "reviewer", prNumber: null, prState: null, issueNumbers: [] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("summarizeCodexLog leaves totals unknown for an unfinished or failed turn and reads past a byte-order mark", () => {
+    const started = JSON.stringify({ type: "thread.started", thread_id: "t1" });
+    const completed = JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 } });
+    const turnStarted = JSON.stringify({ type: "turn.started" });
+    const unfinished = summarizeCodexLog([started, turnStarted, completed, turnStarted].join("\n"));
+    expect(unfinished).toMatchObject({ threadId: "t1", cumulativeInputTokens: null, cumulativeOutputTokens: null });
+    const failed = summarizeCodexLog([started, turnStarted, completed, turnStarted, JSON.stringify({ type: "turn.failed", error: { message: "sentinel" } })].join("\n"));
+    expect(failed).toMatchObject({ cumulativeInputTokens: null, cumulativeOutputTokens: null });
+    const withMark = summarizeCodexLog(`\uFEFF${[started, turnStarted, completed].join("\n")}`);
+    expect(withMark).toMatchObject({ threadId: "t1", turns: 1, cumulativeInputTokens: 100, cumulativeOutputTokens: 10 });
   });
 });

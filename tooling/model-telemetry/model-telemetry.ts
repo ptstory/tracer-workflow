@@ -134,6 +134,7 @@ type CodexMarker = {
   markerId: string;
   role: "reviewer";
   logPath: string;
+  threadId: string;
   cwd: string;
   firstSeenAt: string;
   startedAt: string | null;
@@ -227,7 +228,19 @@ function markCodex(args: string[], role: SessionRole | undefined): void {
     return;
   }
   const logPath = resolve(log);
-  const markerId = createHash("sha256").update(logPath).digest("hex").slice(0, 32);
+  let threadId: string | null = null;
+  try {
+    threadId = summarizeCodexLog(readFileSync(logPath, "utf8")).threadId;
+  } catch {
+    threadId = null;
+  }
+  if (threadId === null) {
+    warn(`no Codex thread.started event with a thread ID in ${logPath}; mark after codex exec has written its log; no marker written`);
+    return;
+  }
+  // One marker per review: the same log path reused for a later review holds a
+  // new thread ID and gets its own marker.
+  const markerId = createHash("sha256").update(`${logPath}\0${threadId}`).digest("hex").slice(0, 32);
   const markerPath = join(CODEX_MARKERS_DIR, `${markerId}.json`);
   if (existsSync(markerPath)) return;
   const cwd = resolve(arg(args, "--cwd") ?? process.cwd());
@@ -237,6 +250,7 @@ function markCodex(args: string[], role: SessionRole | undefined): void {
     markerId,
     role,
     logPath,
+    threadId,
     cwd,
     firstSeenAt: new Date().toISOString(),
     startedAt: startedAt === null ? null : new Date(startedAt).toISOString(),
@@ -310,6 +324,8 @@ type FindPrOptions = {
 function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | null {
   if (!marker.repo) return null;
   const cwd = markerExecCwd(marker);
+  // A detached HEAD has no branch name and keeps the fallback to the PR that
+  // contains its commit, as before.
   // A session on the default branch shares its branch name with unrelated PRs
   // (for example a PR opened from another fork's main), so it links only to a
   // PR whose head is the session's own head SHA. When the default branch cannot
@@ -319,7 +335,7 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
     if (exactOnly === null) {
       const defaultBranch = (options.useLocalEvidence ? defaultBranchFromGit(cwd) : null) ??
         defaultBranchFromGitHub(marker.repo, cwd);
-      exactOnly = !marker.branch || defaultBranch === marker.branch;
+      exactOnly = Boolean(marker.branch) && defaultBranch === marker.branch;
     }
     return exactOnly;
   };
@@ -553,6 +569,9 @@ function opencodeAttempt(
   const cwd = markerExecCwd(marker);
   let pr: PRInfo | null = null;
   const useLocalEvidence = directoryExists && checkoutBelongsToRepo(cwd, marker.repo);
+  // A session marked as a reviewer after it was recorded as an implementer
+  // loses the link it got by branch, and is linked again by exact head.
+  if (role === "reviewer" && previous && previous.role !== "reviewer") previous = { ...previous, prNumber: null, prState: null, prMergedAt: null, issueNumbers: [], issueStates: {}, reopenedIssueNumbers: [], correctivePullRequestNumbers: [] };
   if (previous && previous.repo && previous.prNumber !== null) {
     pr = prView(previous.repo, previous.prNumber, cwd);
   } else if (!previous || previous.prNumber === null) {
@@ -608,12 +627,15 @@ function codexAttempt(marker: CodexMarker, previous: AttemptRecord | undefined):
     return null;
   }
   const summary = summarizeCodexLog(text);
+  // The log now holds another review (the path was reused), so it says nothing
+  // about this one.
+  if (summary.threadId !== marker.threadId) return null;
   const firstAt = marker.startedAt ?? marker.firstSeenAt;
   const lastAt = modified.toISOString();
   const wall = Math.round((Date.parse(lastAt) - Date.parse(firstAt)) / 1000);
   const sessionMarker: SessionMarker = {
     version: 1,
-    sessionId: summary.threadId ?? marker.markerId,
+    sessionId: marker.threadId,
     cwd: marker.cwd,
     projectDir: null,
     configuredModel: marker.configuredModel,
@@ -801,7 +823,7 @@ function sync(): SyncResult {
     const result = codexAttempt(marker, previous);
     if (!result) {
       if (previous) attempts.push(previous);
-      else warn(`could not read Codex log ${marker.logPath}`);
+      else warn(`could not read Codex log ${marker.logPath}, or it now holds another review`);
       continue;
     }
     const key = `codex:${result.attempt.sessionId}`;
