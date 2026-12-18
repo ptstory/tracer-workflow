@@ -39,10 +39,17 @@ launchctl load ~/Library/LaunchAgents/com.tracer.review-gate-poller.plist
 | `RG_HARNESS_COMMAND` | no | JSON array of executable and args; defaults to `["codex","exec"]` |
 | `TRACER_REVIEWER_LOGINS` | yes | comma-separated GitHub reviewer logins; unset or empty rejects verdicts |
 
-`RG_HARNESS_COMMAND` is the single command surface for automated review and fix
-dispatch. It must be a JSON array of non-empty strings, for example
-`["codex","exec"]`; the executable is resolved from `PATH` and the prompt is
-appended as the final argument.
+`RG_HARNESS_COMMAND` is the single command surface for automated fix dispatch;
+the poller does not dispatch reviews, which run through `codex-gate`. It must be
+a JSON array of non-empty strings, for example `["codex","exec"]`; the executable
+is resolved from `PATH` and the prompt is appended as the final argument.
+
+Configured harnesses can signal terminal failures with a structured JSON error
+object on stderr/stdout (`type`/`code` fields such as `usage_limit_reached`,
+`usage_limit_exceeded`, `authentication_error`, or `command_unavailable`) or
+recognized auth/usage text. Terminal failures persist a safe category and
+diagnostic code only; raw credential-bearing stderr is not written to state or
+logs.
 
 ## Notes
 
