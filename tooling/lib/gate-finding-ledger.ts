@@ -121,6 +121,36 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
   return null;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A recognized suffix is file evidence only until the finding itself says otherwise. When the
+// reviewer's wording calls an untracked target (by its path or its final segment) a directory or
+// folder, or writes it with a trailing slash, the target is ambiguous and must not authorize
+// gate-derived edits.
+function wordingNamesTargetAsDirectory(wording: string, target: string): boolean {
+  const text = wording.replace(/`/g, "");
+  const name = target.slice(target.lastIndexOf("/") + 1);
+  const kind = "(?:directory|directories|folder|folders|dir)";
+  return [...new Set([target, name])].some((candidate) => {
+    const t = `(?<![\\w.\\-])${escapeRegExp(candidate)}`;
+    return new RegExp(`${t}/?\\s+${kind}\\b`, "i").test(text) ||
+      new RegExp(`\\b${kind}\\s+(?:named\\s+|called\\s+)?${t}/?(?![\\w/-]|\\.\\w)`, "i").test(text) ||
+      new RegExp(`${t}/`).test(text);
+  });
+}
+
+function trackedFileSet(repositoryFiles: readonly string[] | undefined): Set<string> {
+  const files = new Set<string>();
+  for (const entry of repositoryFiles ?? []) {
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.endsWith("/")) continue;
+    files.add(posix.normalize(trimmed.replace(/^\.\//, "")));
+  }
+  return files;
+}
+
 function rawFindingSections(body: string): Array<{ name: FindingSection; text: string }> {
   const headingMatches = [...body.matchAll(/^### (Standards|Spec)\s*$/gm)];
   const allHeadingIndexes = [...body.matchAll(/^### /gm)].map((match) => match.index ?? -1);
@@ -226,11 +256,24 @@ function buildGateFindingLedger(input: BuildGateFindingLedgerInput): GateFinding
 
   const parsedFindings = parseFindingRows(body);
   issues.push(...parsedFindings.issues);
+  const trackedFiles = trackedFileSet(repositoryFiles);
   const rows = parsedFindings.rows.map((row) => {
     const targets = blockingTargets.filter((target) => targetNamedInLocation(row.location, target));
     row.targets = targets;
     row.sourceId = `gate ${input.permalink}#finding-${row.findingNumber}`;
     if (row.originalDisposition === "fix-now") {
+      for (const target of targets) {
+        if (target === PR_BODY_TARGET || trackedFiles.has(target)) continue;
+        if (wordingNamesTargetAsDirectory(`${row.location} ${row.finding}`, target)) {
+          issues.push({
+            code: "ambiguous-target",
+            findingNumber: row.findingNumber,
+            location: row.location,
+            target,
+            detail: `fix-now finding ${row.findingNumber} describes untracked target ${JSON.stringify(target)} as a directory, so its file suffix is not evidence of an intended file`,
+          });
+        }
+      }
       if (targets.length === 0) {
         const directoryLike = /(?:^|[\s,`])(?:[^\s,`]+\/)(?=$|[\s,`])/.test(row.location.replace(/`/g, ""));
         issues.push({

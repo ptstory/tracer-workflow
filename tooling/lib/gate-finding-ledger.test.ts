@@ -96,6 +96,42 @@ describe("buildGateFindingLedger", () => {
     }
   });
 
+  test("rejects a missing directory whose name ends in a recognized file extension", () => {
+    // Gate 329 round-2 finding 3 reproduction: a suffix alone is not file intent when the
+    // finding itself says the target is a directory.
+    const expectAmbiguous = (result: ReturnType<typeof build>, target: string) => {
+      expect(result.kind).toBe("unresolved");
+      if (result.kind !== "unresolved") return;
+      expect(result.issues.some((issue) => issue.code === "ambiguous-target" && issue.target === target)).toBe(true);
+    };
+    expectAmbiguous(build(verdictBody("needs-fix", "docs.md", {
+      spec: ["- [high] [fix-now] docs.md — Create the missing docs.md directory."],
+    }), { repositoryFiles: ["src/api.ts"] }), "docs.md");
+    expectAmbiguous(build(verdictBody("needs-fix", "docs.md", {
+      spec: ["- [high] [fix-now] docs.md — Create the missing docs.md directory."],
+    })), "docs.md");
+    expectAmbiguous(build(verdictBody("needs-fix", "guides/notes.json", {
+      spec: ["- [high] [fix-now] `guides/notes.json` — add a folder named `notes.json` for the per-guide notes."],
+    }), { repositoryFiles: ["src/api.ts"] }), "guides/notes.json");
+    expectAmbiguous(build(verdictBody("needs-fix", "assets.yaml", {
+      spec: ["- [medium] [fix-now] assets.yaml — create assets.yaml/ and move the fixtures into it."],
+    }), { repositoryFiles: ["src/api.ts"] }), "assets.yaml");
+
+    // Legitimate file creation and existing tracked files stay actionable.
+    const creation = build(verdictBody("needs-fix", ".impeccable/config.json", {
+      spec: ["- [high] [fix-now] .impeccable/config.json — create the missing .impeccable directory with this tracked file."],
+    }), { repositoryFiles: ["src/api.ts"] });
+    expect(creation.kind).toBe("ok");
+    const newDoc = build(verdictBody("needs-fix", "docs/new-guide.md", {
+      spec: ["- [medium] [fix-now] docs/new-guide.md — add the guide under the docs directory."],
+    }), { repositoryFiles: ["docs/index.md", "src/api.ts"] });
+    expect(newDoc.kind).toBe("ok");
+    const trackedExtensionless = build(verdictBody("needs-fix", "Makefile", {
+      spec: ["- [medium] [fix-now] Makefile — the test target skips the tooling directory."],
+    }), { repositoryFiles: ["Makefile", "src/api.ts"] });
+    expect(trackedExtensionless.kind).toBe("ok");
+  });
+
   test("rejects existing and missing bare directory targets without a slash while preserving extensionless files", () => {
     const repositoryFiles = [".impeccable/existing.md", "src/api.ts", "tracer-adoption:v1", "tooling/lib/review-gate-eligibility.ts"];
     const existingDirectory = build(verdictBody("needs-fix", ".impeccable", {
