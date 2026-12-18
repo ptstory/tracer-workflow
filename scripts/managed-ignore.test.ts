@@ -26,25 +26,21 @@ function expectRejections(text: string, fragments: string[] = []): void {
 }
 
 describe("repository ignore configuration", () => {
-  test("managed ignore blocks cover slim worktrees", () => {
+  test("dead slim worktree ignore blocks are absent", () => {
     const gitignore = readFileSync(join(repoRoot, ".gitignore"), "utf8");
     const ignore = readFileSync(join(repoRoot, ".ignore"), "utf8");
-
-    expectBehaviors(gitignore, [
+    const forbidden = [
       "# BEGIN oh-my-opencode-slim worktrees",
-      ".slim/worktrees/",
-      ".slim/worktrees.json",
       "# END oh-my-opencode-slim worktrees",
-    ]);
-    expectRejections(gitignore, ["<<<<<<<", "=======", ">>>>>>>"]);
-    expectBehaviors(ignore, [
-      "# BEGIN oh-my-opencode-slim worktrees",
+      ".slim",
       "!.slim/",
       "!.slim/worktrees.json",
       "!.slim/worktrees/",
       "!.slim/worktrees/**",
-      "# END oh-my-opencode-slim worktrees",
-    ]);
-    expectRejections(ignore, ["<<<<<<<", "=======", ">>>>>>>"]);
+    ];
+
+    expectBehaviors(gitignore, [".serena/", "node_modules/", "STACK.local.md"]);
+    expectRejections(gitignore, [...forbidden, "tracer-workflow-", "<<<<<<<", "=======", ">>>>>>>"]);
+    expectRejections(ignore, [...forbidden, "tracer-workflow-", "<<<<<<<", "=======", ">>>>>>>"]);
   });
 });
