@@ -72,6 +72,9 @@ export type DurableDispositionContext = {
   trustedReviewerLogins?: readonly string[];
   // The live PR body read after the fix pass; the record's corrected snapshot must match it.
   prBody?: string | null;
+  // PR body captured by the dispatcher before the fix pass ran; a same-head PR-body
+  // correction is only credited against this independent snapshot.
+  prBodyBefore?: string | null;
 };
 
 export type CompletionDecision =
@@ -269,7 +272,7 @@ function hasVerifiedPrBodyCorrection(
 ): boolean {
   const selected = context.selectedVerdict;
   const trusted = (context.trustedReviewerLogins ?? []).filter((login) => login.trim());
-  if (!selected?.url || trusted.length === 0 || typeof context.prBody !== "string") return false;
+  if (!selected?.url || trusted.length === 0 || typeof context.prBody !== "string" || typeof context.prBodyBefore !== "string") return false;
   if (!prCommentUrl(context, correctionUrl) || !prCommentUrl(context, priorVerdictUrl)) return false;
   // The ledger must cite the verdict this pass was dispatched for, and that verdict must be trusted.
   if (selected.url !== priorVerdictUrl || !isTrustedLogin(selected.author?.login, trusted)) return false;
@@ -308,6 +311,7 @@ function hasVerifiedPrBodyCorrection(
     verdictUrl: priorVerdictUrl,
     actor: context.authorLogin.toLowerCase(),
     liveBody: context.prBody,
+    actualBeforeBody: context.prBodyBefore,
   });
 }
 

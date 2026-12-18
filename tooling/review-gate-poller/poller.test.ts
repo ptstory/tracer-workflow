@@ -513,21 +513,51 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     const trustedVerdict = { author: { login: "review-bot" }, createdAt: "2026-01-01T00:00:00Z", url: trustedUrl, body: verdictBody };
     const untrustedVerdict = { author: { login: "mallory" }, createdAt: "2026-01-01T00:00:00Z", url: untrustedUrl, body: verdictBody };
 
-    function stage(citedVerdict: typeof trustedVerdict, liveBody = afterBody): void {
+    const ledgerRow = (verdictUrl: string) => `  gate ${verdictUrl}#finding-1 | PR body | finding: Evidence SHA is stale. | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}`;
+    // The complete handoff shape from skills/from-pr-review/references/handoff-shape.md.
+    const fullHandoff = (verdictUrl: string) => [
+      "PR: acme/repo#26",
+      `head SHA (before → after): ${head} → ${head}`,
+      "base: main",
+      "",
+      "Disposition ledger:",
+      ledgerRow(verdictUrl),
+      "",
+      "Local evidence (bundle, not a readiness claim):",
+      "  bun test → 12 pass, 0 fail",
+      "  bun run typecheck → exit 0",
+      "",
+      `Check-run gate (head SHA ${head}):`,
+      "  test : success",
+      "  required-all-green: true",
+      "  Readiness evidence path: available",
+      "",
+      "Follow-up issues created: none",
+      "",
+      "Readiness: blocked-on: current-head needs-fix verdict; fresh review after verified PR-body correction",
+      "",
+      "Next action: review-gate-autosend https://github.com/acme/repo/pull/26",
+    ].join("\n");
+
+    function stage(
+      citedVerdict: typeof trustedVerdict,
+      liveBody = afterBody,
+      options: { actualBeforeBody?: string; claimedBeforeBody?: string; handoff?: string } = {},
+    ): void {
       writeGhStub(
         harness,
         JSON.stringify([{ number: 26, headRefOid: head }]),
-        JSON.stringify({ body: beforeBody, comments: [trustedVerdict, untrustedVerdict] }),
+        JSON.stringify({ body: options.actualBeforeBody ?? beforeBody, comments: [trustedVerdict, untrustedVerdict] }),
       );
       const record = formatPrBodyCorrectionRecord({
         headSha: head,
         verdictIdentity: identityKey(verdictRecordIdentity(citedVerdict, head)),
         verdictUrl: citedVerdict.url,
         actor: "ptstory",
-        beforeBody,
+        beforeBody: options.claimedBeforeBody ?? beforeBody,
         afterBody,
       });
-      const handoff = `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\ngate ${citedVerdict.url}#finding-1 | PR body | finding: Evidence SHA is stale. | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26`;
+      const handoff = options.handoff ?? `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\ngate ${citedVerdict.url}#finding-1 | PR body | finding: Evidence SHA is stale. | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26`;
       writeFileSync(join(harness.workdir, "staged-disposition.json"), JSON.stringify([
         { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:00Z", url: correctionUrl, body: record },
         { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: handoff },
@@ -556,6 +586,49 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       const result = runPoller(harness);
       expect(result.status).toBe(0);
       expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("rejects an invented before snapshot with recomputed hashes when the actual PR body never changed", () => {
+      // Gate 329 round-2 reproduction: the actual body is already the "after" text before the pass
+      // and stays identical through it, while the record claims a different previous body.
+      stage(trustedVerdict, afterBody, { actualBeforeBody: afterBody, claimedBeforeBody: "Evidence head: <invented> & never live" });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readFileSync(harness.ghLog, "utf8")).toMatch(/pr view 26 --repo acme\/repo --json body\n/);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("rejects a before snapshot that differs from the body captured before the pass", () => {
+      stage(trustedVerdict, afterBody, { actualBeforeBody: "Evidence head: <stale> & different old" });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("credits a genuine correction when GitHub stores the pre-pass body with CRLF line endings", () => {
+      const crlfBefore = "Evidence head: <stale>\r\n& old";
+      writeGhStub(
+        harness,
+        JSON.stringify([{ number: 26, headRefOid: head }]),
+        JSON.stringify({ body: crlfBefore, comments: [trustedVerdict, untrustedVerdict] }),
+      );
+      const record = formatPrBodyCorrectionRecord({
+        headSha: head,
+        verdictIdentity: identityKey(verdictRecordIdentity(trustedVerdict, head)),
+        verdictUrl: trustedUrl,
+        actor: "ptstory",
+        beforeBody: "Evidence head: <stale>\n& old",
+        afterBody,
+      });
+      writeFileSync(join(harness.workdir, "staged-disposition.json"), JSON.stringify([
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:00Z", url: correctionUrl, body: record },
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\n${ledgerRow(trustedUrl).trim()}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26` },
+      ]), "utf8");
+      writeFileSync(join(harness.workdir, "staged-pr-body"), afterBody, "utf8");
+      writeOpencodeStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
     });
   });
 

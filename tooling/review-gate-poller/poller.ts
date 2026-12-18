@@ -79,6 +79,11 @@ function prDetails(n: number, includeComments = false): PRDetails & { comments?:
   return JSON.parse(out) as PRDetails & { comments?: Comment[] };
 }
 
+function prBodyText(n: number): string | null {
+  const parsed = JSON.parse(gh(["pr", "view", String(n), "--repo", repo, "--json", "body"])) as { body?: unknown };
+  return typeof parsed.body === "string" ? parsed.body : null;
+}
+
 function reviewThreadComments(pullRequestNumber: number): Comment[] {
   const out = gh(["api", `repos/${repo}/issues/${pullRequestNumber}/comments`, "--paginate", "--slurp"]);
   const pages = JSON.parse(out) as ReviewComment[][];
@@ -397,6 +402,9 @@ function main(): void {
     console.log(`PR #${pr.number}: needs-fix on ${pr.headRefOid}, triggering fix pass`);
     try {
       const actingLogin = authenticatedLogin();
+      // Captured at the dispatch boundary so a PR-body correction record is checked against
+      // the body the worker actually started from, not against its own before snapshot.
+      const bodyBeforePass = prBodyText(pr.number);
       triggerFixPass(pr);
       const finishedAt = nowMs();
       const updatedDetails = prDetails(pr.number, true);
@@ -423,6 +431,7 @@ function main(): void {
         selectedVerdict: dispatched.source,
         trustedReviewerLogins,
         prBody: typeof updatedDetails.body === "string" ? updatedDetails.body : null,
+        prBodyBefore: bodyBeforePass,
       });
       const completion = evaluateFixPassCompletion({ exitCode: 0, verifiedPrProgress, durableDispositionRecorded });
       if (completion.kind === "failed") {

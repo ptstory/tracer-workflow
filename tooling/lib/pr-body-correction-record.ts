@@ -48,13 +48,21 @@ function hashMatches(text: string, expected: string): boolean {
 }
 
 // Verifies a posted record against values the caller already trusts: the cited verdict's
-// identity and permalink, the reviewed head, the record author, and the live PR body.
+// identity and permalink, the reviewed head, the record author, the live PR body, and the
+// PR body the caller captured itself before the fix pass ran. A record is never its own
+// evidence for the previous body: the recovered before snapshot must equal the captured one,
+// and the captured body must really differ from the live one.
 // The before snapshot is recovered by stripping the known after-tail, so a before body
 // that itself contains the "After PR body:" label cannot shift the split.
-function verifyPrBodyCorrectionRecord(recordBody: string, expected: Omit<PrBodyCorrectionRecordInput, "beforeBody" | "afterBody"> & { liveBody: string }): boolean {
+function verifyPrBodyCorrectionRecord(
+  recordBody: string,
+  expected: Omit<PrBodyCorrectionRecordInput, "beforeBody" | "afterBody"> & { liveBody: string; actualBeforeBody: string },
+): boolean {
   const record = recordBody.replace(/\r\n/g, "\n");
   const liveBody = expected.liveBody.replace(/\r\n/g, "\n");
-  if (!liveBody.trim()) return false;
+  if (typeof expected.actualBeforeBody !== "string") return false;
+  const actualBeforeBody = expected.actualBeforeBody.replace(/\r\n/g, "\n");
+  if (!liveBody.trim() || !actualBeforeBody.trim() || actualBeforeBody === liveBody) return false;
   const marker = record.match(/^<!-- review-gate-body-correction:[0-9a-f]{40}:[0-9a-f]{64}:([0-9a-f]{64}):([0-9a-f]{64}) -->\n/);
   if (!marker) return false;
   const [, beforeHash, afterHash] = marker;
@@ -71,7 +79,7 @@ function verifyPrBodyCorrectionRecord(recordBody: string, expected: Omit<PrBodyC
   const beforeBody = unescapeHtml(escapedBefore);
   // Reject non-canonical escaping (raw markup, or entities the writer would never emit).
   if (escapeHtml(beforeBody) !== escapedBefore || !beforeBody.trim()) return false;
-  return beforeBody !== liveBody && hashMatches(beforeBody, beforeHash);
+  return beforeBody === actualBeforeBody && beforeBody !== liveBody && hashMatches(beforeBody, beforeHash);
 }
 
 export { escapeHtml, formatPrBodyCorrectionRecord, unescapeHtml, verifyPrBodyCorrectionRecord };

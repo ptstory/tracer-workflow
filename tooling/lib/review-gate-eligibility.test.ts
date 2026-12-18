@@ -422,6 +422,7 @@ describe("evaluateFixPassCompletion", () => {
       selectedVerdict: verdictComment,
       trustedReviewerLogins: ["reviewer"],
       prBody: afterBody,
+      prBodyBefore: beforeBody,
     };
     const makeHandoff = (url = correctionUrl, source = `gate ${verdictUrl}#finding-1`): Comment => ({
       author: { login: "agent" },
@@ -496,6 +497,7 @@ describe("evaluateFixPassCompletion", () => {
       selectedVerdict: trustedVerdict as Comment,
       trustedReviewerLogins: ["reviewer"],
       prBody: afterBody as string | null,
+      prBodyBefore: beforeBody as string | null,
     };
     const genuine = [trustedVerdict, untrustedVerdict, correction(), handoff()];
 
@@ -528,6 +530,18 @@ describe("evaluateFixPassCompletion", () => {
     expect(hasNewDurableDisposition([], genuine, { ...context, prBody: "Head: <other> & body" })).toBe(false);
     expect(hasNewDurableDisposition([], genuine, { ...context, prBody: null })).toBe(false);
     expect(hasNewDurableDisposition([], genuine, { ...context, prBody: undefined })).toBe(false);
+
+    // Gate 329 round-2 finding 1: the before snapshot must be the body the dispatcher captured
+    // before the pass, not merely self-consistent with its own recomputed hash.
+    const invented = "Head: <invented> & never live";
+    const fabricated = [trustedVerdict, correction(record({ before: invented })), handoff()];
+    expect(hasNewDurableDisposition([], fabricated, { ...context, prBodyBefore: afterBody })).toBe(false);
+    expect(hasNewDurableDisposition([], fabricated, context)).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: afterBody })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: null })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: undefined })).toBe(false);
+    expect(hasNewDurableDisposition([], genuine, { ...context, prBodyBefore: beforeBody.replace(/\n/g, "\r\n") })).toBe(true);
+
   });
 
   test("completes a single multi-target finding from one ledger row and bounded overlapping filenames", () => {
