@@ -194,6 +194,42 @@ describe("fixer handoff diagnosis rules", () => {
     expect(validateDiagnosisRules({ ...base, examplesText })).toEqual([]);
   });
 
+  test("fails when a star-bullet second fix-now row on the same target has one diagnosis line", () => {
+    const base = sources();
+    const examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n* [medium] [fix-now] src/auth.ts — write path skips the audit log.",
+    );
+    const issues = validateDiagnosisRules({ ...base, examplesText });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff diagnosis" && issue.message.includes("src/auth.ts has 2 fix-now findings but 1 diagnosis line"))).toBe(true);
+  });
+
+  test("passes when mixed - and * fix-now rows on one target each have a diagnosis line", () => {
+    const base = sources();
+    let examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n* [medium] [fix-now] src/auth.ts — write path skips the audit log.",
+    );
+    const diagnosisLine = '  - src/auth.ts — implementation-defect — "missing auth guard on write path" (Standards)\n';
+    const at = examplesText.indexOf(diagnosisLine);
+    expect(at).toBeGreaterThan(-1);
+    examplesText = examplesText.slice(0, at + diagnosisLine.length) + '  - src/auth.ts — implementation-defect — "write path skips the audit log" (Standards)\n' + examplesText.slice(at + diagnosisLine.length);
+    expect(validateDiagnosisRules({ ...base, examplesText })).toEqual([]);
+  });
+
+  test("fails when an example has a fix-now row the verdict parser cannot read", () => {
+    const base = sources();
+    const examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n-[medium] [fix-now] src/auth.ts — write path skips the audit log.",
+    );
+    const issues = validateDiagnosisRules({ ...base, examplesText });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff diagnosis" && issue.message.includes("blocking findings as incomplete"))).toBe(true);
+  });
+
   test("fails when a fix-now row's target has no diagnosis line and is not in blocking-set", () => {
     const base = sources();
     const examplesText = replaceFirst(
@@ -219,6 +255,19 @@ describe("fixer handoff diagnosis rules", () => {
     const broken = replaceAll(section, "<escalation model from", "<default model from");
     const issues = validateDiagnosisRules({ ...base, examplesText: base.examplesText.replace(section, broken) });
     expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff routing" && issue.message.includes("Fundamental-semantic at round 0"))).toBe(true);
+  });
+
+  test("fails when the round-0 fundamental-semantic case is rewritten as a consistent default-routed defect", () => {
+    const base = sources();
+    const heading = "### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)";
+    const section = caseSection(base.examplesText, heading);
+    let broken = replaceAll(section, "<escalation model from", "<default model from");
+    broken = replaceAll(broken, "fundamental-semantic — criterion:", "implementation-defect —");
+    broken = replaceAll(broken, "fundamental-semantic against a cited criterion; escalation allowed at round 0", "first counted head; default route");
+    const mutated = { ...base, examplesText: base.examplesText.replace(section, broken) };
+    // The rewritten handoff is internally consistent, so only the case's required scenario can catch it.
+    expect(validateDiagnosisRules(mutated).some((issue) => issue.field === "handoff routing" && issue.message.startsWith("Fundamental-semantic at round 0") && issue.message.includes("the case requires the escalation route, found default"))).toBe(true);
+    expect(validateDiagnosisRules(mutated).some((issue) => issue.file === EXAMPLES && issue.field === "handoff case scenario" && issue.message.includes("Fundamental-semantic at round 0") && issue.message.includes("fundamental-semantic"))).toBe(true);
   });
 
   test("fails when the second counted implementation-defect case routes to the default model", () => {
