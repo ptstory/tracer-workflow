@@ -465,6 +465,73 @@ esac
     expect(invocation.toLowerCase()).not.toContain("opencode");
   });
 
+  test("redacts credential markers from terminal failure state and logs", () => {
+    const headSha = "4141414141414141414141414141414141414141";
+    const syntheticMarker = ["SYNTHETIC", "CREDENTIAL", "MARKER", "7F3D"].join("_");
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 41, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/41\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(harness, `printf 'HTTP 401 Unauthorized: Authorization: Bearer %s\\n' '${syntheticMarker}' >&2`, 1, false);
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+    const stateText = readFileSync(harness.statePath, "utf8");
+
+    expect(result.status).toBe(1);
+    expect(stateText).toContain("harness-auth");
+    expect(stateText).toContain("authentication failure");
+    expect(stateText).not.toContain(syntheticMarker);
+    expect(result.stderr).toContain("authentication failure");
+    expect(result.stderr).not.toContain(syntheticMarker);
+    expect(result.stdout).not.toContain(syntheticMarker);
+  });
+
+  test("stops durably on structured usage exhaustion without relaunching after backoff", () => {
+    const headSha = "4242424242424242424242424242424242424242";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 42, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/42\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(harness, `printf '%s\\n' '{"type":"error","error":{"type":"usage_limit_reached"}}' >&2`, 1, false);
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("usage");
+    expect(readState(harness.statePath)).toEqual({
+      42: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: 1,
+        nextRetryAt: null,
+        error: expect.stringContaining("usage_limit_reached"),
+      }),
+    });
+    const invocationCount = readFileSync(harness.workerLog, "utf8").trim().split("\n").length;
+
+    const rerun = runPoller(harness, { RG_NOW_MS: "999999999" });
+    expect(rerun.status).toBe(0);
+    expect(readFileSync(harness.workerLog, "utf8").trim().split("\n")).toHaveLength(invocationCount);
+    expect(readState(harness.statePath)).toEqual({
+      42: expect.objectContaining({ status: "escalated", attempts: 1 }),
+    });
+  });
+
   test("ignores a trusted inline review comment instead of treating it as a gate verdict", () => {
     writeGhStub(
       harness,

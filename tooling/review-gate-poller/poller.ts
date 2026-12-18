@@ -223,9 +223,17 @@ function nowMs(): number {
   return Date.now();
 }
 
+function redactSensitiveText(value: string): string {
+  return value
+    .replace(/(Authorization\s*[:=]\s*Bearer\s+)[^\s"'`,;]+/gi, "$1[REDACTED]")
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+    .replace(/((?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|credential|credentials|authorization)["']?)\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}"']+)/gi, "$1[REDACTED]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED]");
+}
+
 function sanitizeText(value: string): string {
   const firstLine = value.split(/\r?\n/).find((line) => line.trim().length > 0) ?? value;
-  return firstLine.trim().slice(0, 500);
+  return redactSensitiveText(firstLine.trim()).slice(0, 500);
 }
 
 function sanitizeError(error: unknown): string {
@@ -272,18 +280,120 @@ function rawErrorText(error: unknown): string {
   return typeof error === "string" ? error : "";
 }
 
-function classifyHarnessFailure(error: unknown): HarnessFailureKind {
+type HarnessFailureClassification = {
+  kind: HarnessFailureKind;
+  code: string | null;
+};
+
+const STRUCTURED_AUTH_CODES = new Set([
+  "authentication_error",
+  "auth_error",
+  "unauthorized",
+  "invalid_api_key",
+  "invalid_credentials",
+  "login_required",
+  "not_logged_in",
+  "token_expired",
+  "permission_denied",
+]);
+const STRUCTURED_USAGE_CODES = new Set([
+  "usage_limit_reached",
+  "usage_limit_exceeded",
+  "usage_exhausted",
+  "quota_exceeded",
+  "insufficient_quota",
+  "plan_limit_reached",
+  "plan_exhausted",
+  "billing_hard_limit_reached",
+  "rate_limit_exceeded",
+  "too_many_requests",
+]);
+const STRUCTURED_UNAVAILABLE_CODES = new Set([
+  "command_not_found",
+  "command_unavailable",
+  "harness_unavailable",
+  "executable_not_found",
+  "not_executable",
+]);
+
+function collectStructuredErrorCodes(text: string): string[] {
+  const codes = new Set<string>();
+  const visit = (value: unknown, depth = 0): void => {
+    if (depth > 8 || value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (typeof value !== "object") return;
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      const normalizedKey = key.toLowerCase();
+      if (typeof nested === "string" && ["type", "code", "error", "error_type", "reason", "name"].includes(normalizedKey)) {
+        const token = nested.trim().toLowerCase();
+        if (token) codes.add(token);
+      } else if (nested && typeof nested === "object") {
+        visit(nested, depth + 1);
+      }
+    }
+  };
+
+  const candidates = new Set<string>();
+  const trimmed = text.trim();
+  if (trimmed) candidates.add(trimmed);
+  for (const line of text.split(/\r?\n/)) {
+    const candidate = line.trim();
+    if (candidate.startsWith("{") || candidate.startsWith("[")) candidates.add(candidate);
+  }
+  for (const candidate of candidates) {
+    try {
+      visit(JSON.parse(candidate));
+    } catch {
+      continue;
+    }
+  }
+  return [...codes];
+}
+
+function classifyHarnessFailure(error: unknown): HarnessFailureClassification {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return "unavailable";
+  if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") {
+    return { kind: "unavailable", code: String(code) };
+  }
+
+  const status = exitCodeFrom(error);
+  if (status === 126 || status === 127) return { kind: "unavailable", code: String(status) };
+  if (status === 401 || status === 403) return { kind: "auth", code: String(status) };
+  if (status === 429) return { kind: "usage", code: String(status) };
 
   const text = rawErrorText(error);
-  if (/not logged in|please (?:run )?[^\n]*login|login required|authentication (?:failed|required|error)|unauthorized|invalid api key|api key (?:missing|invalid|expired)|token (?:expired|invalid)|credentials? (?:missing|invalid|expired)|\b401\b/i.test(text)) {
-    return "auth";
+  const structuredCodes = collectStructuredErrorCodes(text);
+  const structuredUsage = structuredCodes.find((token) => STRUCTURED_USAGE_CODES.has(token));
+  if (structuredUsage) return { kind: "usage", code: structuredUsage };
+  const structuredAuth = structuredCodes.find((token) => STRUCTURED_AUTH_CODES.has(token));
+  if (structuredAuth) return { kind: "auth", code: structuredAuth };
+  const structuredUnavailable = structuredCodes.find((token) => STRUCTURED_UNAVAILABLE_CODES.has(token));
+  if (structuredUnavailable) return { kind: "unavailable", code: structuredUnavailable };
+
+  if (/not logged in|please (?:run )?[^\n]*login|login required|authentication (?:failed|required|error)|unauthorized|invalid[ _-]?api[ _-]?key|api key (?:missing|invalid|expired)|token[ _-]?(?:expired|invalid)|credentials? (?:missing|invalid|expired)|\b401\b/i.test(text)) {
+    return { kind: "auth", code: null };
   }
-  if (/usage (?:limit|exhausted)|plan (?:limit|exhausted)|quota (?:exceeded|exhausted|limit)|limit reached|out of credits|credits? exhausted|weekly limit|5-hour limit|too many requests|\b429\b|rate limit/i.test(text)) {
-    return "usage";
+  if (/usage[ _-]?(?:limit|exhausted)|plan[ _-]?(?:limit|exhausted)|quota[ _-]?(?:exceeded|exhausted|limit)|limit[ _-]?reached|out of credits|credits? exhausted|weekly limit|5-hour limit|too many requests|\b429\b|rate[ _-]?limit/i.test(text)) {
+    return { kind: "usage", code: null };
   }
-  return "failed";
+  return { kind: "failed", code: null };
+}
+
+function safeHarnessFailureMessage(classification: HarnessFailureClassification, exitCode: number | null): string {
+  const base =
+    classification.kind === "unavailable"
+      ? "configured harness executable is unavailable"
+      : classification.kind === "auth"
+        ? "configured harness reported an authentication failure"
+        : "configured harness reported plan or usage exhaustion";
+  const details = [
+    classification.code ? `code=${classification.code}` : null,
+    exitCode !== null ? `exit=${exitCode}` : null,
+  ].filter(Boolean);
+  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
 }
 
 function exitCodeFrom(error: unknown): number | null {
@@ -374,7 +484,7 @@ function saveState(s: State): void {
 
 // --- action -------------------------------------------------------------------
 
-// Single configured command surface for automated review and fix dispatch.
+// Single configured command surface for automated fix dispatch (reviews run through codex-gate).
 function dispatchHarnessPass(prompt: string): void {
   try {
     const out = execFileSync(HARNESS_COMMAND.executable, [...HARNESS_COMMAND.args, prompt], {
@@ -384,7 +494,12 @@ function dispatchHarnessPass(prompt: string): void {
     });
     console.log(out);
   } catch (error) {
-    throw new HarnessPassError(classifyHarnessFailure(error), sanitizeError(error), exitCodeFrom(error));
+    const classification = classifyHarnessFailure(error);
+    const exitCode = exitCodeFrom(error);
+    const message = classification.kind === "failed"
+      ? sanitizeError(error)
+      : safeHarnessFailureMessage(classification, exitCode);
+    throw new HarnessPassError(classification.kind, message, exitCode);
   }
 }
 
