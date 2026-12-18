@@ -38,46 +38,17 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Test
+        run: bun test --reporter=junit --reporter-outfile=test-results.xml
       - name: Record test provenance
+        # Runs after Test, whatever its result, and never fails the job; problems are written
+        # into the file's errors list, which the Review Gate evidence tool treats as invalid.
         if: always()
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          RUN_NUMBER: ${{ github.run_number }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          checked_out_sha="$(git rev-parse HEAD)"
-          checked_out_tree_sha="$(git rev-parse HEAD^{tree})"
-          base_sha="${PR_BASE_SHA:-$checked_out_sha}"
-          base_tree_sha="$checked_out_tree_sha"
-          if [ -n "$PR_BASE_SHA" ]; then
-            git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-            base_tree_sha="$(git rev-parse "$PR_BASE_SHA^{tree}")"
-          fi
-          test_job_id=""
-          if [ -n "$PR_HEAD_SHA" ]; then
-            test_check_run_id="$(gh api "repos/$GITHUB_REPOSITORY/commits/$PR_HEAD_SHA/check-runs?per_page=100" --jq '.check_runs[] | select(.name == "test" and (.details_url | contains("/actions/runs/'"$RUN_ID"'/"))) | .id' | sort -n | tail -n 1)"
-            if [ -z "$test_check_run_id" ]; then
-              printf 'The test check run ID could not be associated with this workflow run.\n' >&2
-              exit 1
-            fi
-            test_job_id="$test_check_run_id"
-          else
-            test_job_id="$RUN_ID"
-          fi
-          head_sha="${PR_HEAD_SHA:-$checked_out_sha}"
-          head_tree_sha="$checked_out_tree_sha"
-          if [ -n "$PR_HEAD_SHA" ]; then
-            git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA"
-            head_tree_sha="$(git rev-parse "$PR_HEAD_SHA^{tree}")"
-          fi
-          printf '{"repository":"%s","event":"%s","workflow":"%s","run_id":%s,"run_number":%s,"run_attempt":%s,"test_job_id":%s,"head_sha":"%s","head_tree_sha":"%s","base_sha":"%s","base_tree_sha":"%s","tested_sha":"%s","tested_tree_sha":"%s"}\n' \
-            "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_WORKFLOW" "$RUN_ID" "$RUN_NUMBER" "$RUN_ATTEMPT" "$test_job_id" \
-            "$head_sha" "$head_tree_sha" "$base_sha" "$base_tree_sha" "$checked_out_sha" "$checked_out_tree_sha" > test-provenance.json
-      - name: Test
-        run: bun test --reporter=junit --reporter-outfile=test-results.xml
+        run: bun scripts/record-test-provenance.ts test-provenance.json || true
       - name: Upload Bun test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -402,6 +402,21 @@ function main(): void {
         snippet: "Reject reports whose head, run attempt, or checked-out tree provenance does not match the latest current-head test check",
         message: "missing latest-attempt and tested-tree provenance requirement",
       },
+      {
+        field: "test evidence",
+        snippet: "plus the current-head CI run link or exact local command and output",
+        message: "missing general CI-link-or-local-command evidence rule",
+      },
+      {
+        field: "test evidence",
+        snippet: "In repositories that publish no runner report, or when the current-head CI report is unavailable, the exact local command and its runner output remain acceptable evidence",
+        message: "missing local-command fallback for repositories without runner reports",
+      },
+      {
+        field: "test evidence",
+        snippet: "tested base (the checked-out merge commit's first parent)",
+        message: "missing separate tested-base provenance rule",
+      },
     ]),
     ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, [
       {
