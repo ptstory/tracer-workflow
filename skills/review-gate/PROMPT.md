@@ -270,6 +270,8 @@ Rules:
   once they are cleared. Explicit human-only findings and the circuit breaker
   take precedence over `fix-now`.
 - The Evidence section is only a pointer to verify, never evidence itself.
+- A PR that parses output from another service, tool, or export must show one real response it was run against or state that it is unverified. A synthetic or hand-written fixture is not a real response. With neither on such a PR, emit a `fix-now` finding on `PR body`; with `unverified: <reason>`, record the gap and do not record runtime verification `pass` for the parsing path. See "Real responses and new test files" in the verdict contract.
+- A new test file that is absent from the current-head CI runner output is a `fix-now` finding, whatever local runs show. Check each file on the `New test files in CI:` Evidence line against the linked current-head run, and target the runner config or workflow that leaves it out.
 - Use `skills/from-issue/references/pr-body-contract.md` for the PR body contract.
   Judge whether the Docs line adequately lists updated documentation or explains
   why none was needed. If a PR changes behavior and the Docs line is missing or

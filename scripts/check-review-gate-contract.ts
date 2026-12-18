@@ -55,6 +55,25 @@ function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string
   ];
 }
 
+// #335: evidence must come from real inputs and from tests CI actually ran.
+const EVIDENCE_RULE_SNIPPETS = [
+  {
+    field: "real response",
+    snippet: "A PR that parses output from another service, tool, or export must show one real response it was run against or state that it is unverified.",
+    message: "missing real-response rule for parsed external output",
+  },
+  {
+    field: "real response",
+    snippet: "A synthetic or hand-written fixture is not a real response.",
+    message: "missing rule that synthetic fixtures are not real responses",
+  },
+  {
+    field: "new test files",
+    snippet: "A new test file that is absent from the current-head CI runner output is a `fix-now` finding, whatever local runs show.",
+    message: "missing rule that new test files must appear in current-head CI output",
+  },
+];
+
 const HANDOFF_SNIPPETS = handoffSnippets("`routing: unavailable`");
 const PROMPT_HANDOFF_SNIPPETS = handoffSnippets("write `routing: unavailable`");
 const CONTRACT_HANDOFF_ASSOCIATION = [
@@ -716,6 +735,11 @@ function main(): void {
       },
     ]),
   ];
+
+  issues.push(
+    ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, EVIDENCE_RULE_SNIPPETS),
+    ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, EVIDENCE_RULE_SNIPPETS),
+  );
 
   const blocks = parseCodeBlocks(examplesText);
   if (blocks.length === 0) {

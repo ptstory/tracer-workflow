@@ -348,6 +348,16 @@ configuration.
 
 On round `N > 0`, compare the current evidence bundle with the prior round's bundle. For any claim of added or changed coverage, require new or modified test node IDs in the diff since the previously reviewed SHA, and verify those exact IDs are present in runner-generated output showing they passed at the current head. A changed test ID with a green current-head result is consistent even when the aggregate test count is unchanged; this includes replacing an invalid test with a valid one. A claim that lacks matching changed test IDs or current-head green runner output is an evidence inconsistency: report it as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve `blocked` for missing or incomplete current-head CI/readiness evidence needed to determine the check-run gate.
 
+## Real responses and new test files
+
+A PR that parses output from another service, tool, or export must show one real response it was run against or state that it is unverified. The PR body carries this on its `Real response:` Evidence line, as `skills/from-issue/references/pr-body-contract.md` describes. A synthetic or hand-written fixture is not a real response.
+
+- Neither a real response nor `unverified: <reason>` on such a PR is a `fix-now` finding with target `PR body`.
+- Evidence or prose that claims the parser was checked against real output, with no real response named, is an evidence inconsistency and a `fix-now` finding.
+- With `unverified: <reason>`, record the gap in the Review Record and do not record `runtime-verification: pass` for the parsing path. If an acceptance criterion requires real output, the unmet-criterion rules in this contract apply.
+
+A new test file that is absent from the current-head CI runner output is a `fix-now` finding, whatever local runs show. This covers every test file the PR adds, renames, or copies. Check each file named on the `New test files in CI:` Evidence line against the linked current-head run. When the runner output cannot be read, say so in the Review Record and apply the readiness rules above; do not treat local output as a substitute. Target the runner config or workflow file that leaves the test out, not the test file.
+
 ## Verdict precedence
 
 Apply the first matching rule, in this order:
