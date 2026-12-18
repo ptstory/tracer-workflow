@@ -148,6 +148,16 @@ describe("new test files in CI", () => {
     ]);
   });
 
+  test("matches whole paths, not prefixes or suffixes", () => {
+    const files = [added("scripts/foo.test.ts")];
+    for (const line of [`scripts/foo.test.tsx ran in ${runLink}`, `xscripts/foo.test.ts ran in ${runLink}`, `lib/scripts/foo.test.ts ran in ${runLink}`]) {
+      expect(validatePrBody(withLine(`- New test files in CI: ${line}`), sha, files)[0]).toContain("found: scripts/foo.test.ts not named");
+    }
+    for (const line of [`\`scripts/foo.test.ts\` ran in ${runLink}`, `scripts/foo.test.ts, ran in ${runLink}`, `(scripts/foo.test.ts) ${runLink}`, `scripts/foo.test.ts. ${runLink}`]) {
+      expect(validatePrBody(withLine(`- New test files in CI: ${line}`), sha, files)).toEqual([]);
+    }
+  });
+
   test("requires a CI run link when test files are added", () => {
     const files = [added("scripts/foo.test.ts")];
     expect(validatePrBody(withLine("- New test files in CI: scripts/foo.test.ts passed locally"), sha, files)).toEqual([
@@ -181,7 +191,7 @@ describe("real response line", () => {
   test("accepts a repo path, a link, or unverified with a reason", () => {
     for (const value of [
       "tests/fixtures/real-export-2026-12-18.json (captured with gh api graphql, tokens scrubbed)",
-      "https://github.com/ptstory/operator-profile/actions/runs/1 (real export run)",
+      "https://github.com/example/repo/actions/runs/1 (real export run)",
       "unverified: no real export has been captured yet",
       "Unverified: the service needs a production account",
     ]) {
