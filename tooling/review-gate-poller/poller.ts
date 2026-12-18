@@ -4,19 +4,21 @@
  *
  * Every run: for each open PR in the target repo, find the latest `## review-gate:`
  * comment, check its head-sha against the PR's current head, and if it's a fresh
- * `needs-fix` verdict we haven't actioned, shell `opencode run` to do the fix pass.
+ * `needs-fix` verdict we haven't actioned, dispatch the configured harness command
+ * (default `codex exec`) to do the fix pass.
  *
  * Runs under launchd on an interval (see com.tracer.review-gate-poller.plist).
  * State is a small JSON file keyed by PR number -> last-actioned SHA, so we don't
  * re-trigger on the same verdict. GitHub holds the verdicts; this file only holds
  * "what did I already act on" so the poller is idempotent.
  *
- * Requires: bun, gh (authenticated), opencode on PATH.
+ * Requires: bun, gh (authenticated), configured harness command on PATH.
  */
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { parseHarnessCommand } from "../lib/harness-command";
 import { evaluateFixPassCompletion, evaluateReviewGateEligibility, hasNewDurableDisposition, recordFailedAttempt, type AttemptState, type BlockingFinding, type CorrectiveReview } from "../lib/review-gate-eligibility";
 import { parseGateComment, parseGateReviewMetadata, reviewerLogins, type Comment, type GateComment } from "../lib/verdict";
 
@@ -26,6 +28,12 @@ const REPO = process.env.RG_REPO; // e.g. "OWNER/REPO"
 const STATE_PATH =
   process.env.RG_STATE_PATH ??
   `${process.env.HOME}/.local/state/review-gate/actioned.json`;
+const parsedHarnessCommand = parseHarnessCommand(process.env.RG_HARNESS_COMMAND);
+if (!parsedHarnessCommand.ok) {
+  console.error(parsedHarnessCommand.error);
+  process.exit(1);
+}
+const HARNESS_COMMAND = parsedHarnessCommand.command;
 
 const DEFAULT_STALE_IN_PROGRESS_TIMEOUT_MS = 30 * 60 * 1000;
 const MIN_STALE_IN_PROGRESS_TIMEOUT_MS = 5 * 60 * 1000;
@@ -235,6 +243,49 @@ function sanitizeError(error: unknown): string {
   return "unknown error";
 }
 
+type HarnessFailureKind = "unavailable" | "auth" | "usage" | "failed";
+
+class HarnessPassError extends Error {
+  readonly kind: HarnessFailureKind;
+  readonly exitCode: number | null;
+
+  constructor(kind: HarnessFailureKind, message: string, exitCode: number | null) {
+    super(message);
+    this.name = "HarnessPassError";
+    this.kind = kind;
+    this.exitCode = exitCode;
+  }
+}
+
+function rawErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const parts: string[] = [];
+    for (const key of ["stderr", "stdout"] as const) {
+      const value = (error as Record<string, unknown>)[key];
+      if (typeof value === "string") parts.push(value);
+      else if (Buffer.isBuffer(value)) parts.push(value.toString("utf8"));
+    }
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string") parts.push(message);
+    return parts.join("\n");
+  }
+  return typeof error === "string" ? error : "";
+}
+
+function classifyHarnessFailure(error: unknown): HarnessFailureKind {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return "unavailable";
+
+  const text = rawErrorText(error);
+  if (/not logged in|please (?:run )?[^\n]*login|login required|authentication (?:failed|required|error)|unauthorized|invalid api key|api key (?:missing|invalid|expired)|token (?:expired|invalid)|credentials? (?:missing|invalid|expired)|\b401\b/i.test(text)) {
+    return "auth";
+  }
+  if (/usage (?:limit|exhausted)|plan (?:limit|exhausted)|quota (?:exceeded|exhausted|limit)|limit reached|out of credits|credits? exhausted|weekly limit|5-hour limit|too many requests|\b429\b|rate limit/i.test(text)) {
+    return "usage";
+  }
+  return "failed";
+}
+
 function exitCodeFrom(error: unknown): number | null {
   if (!error || typeof error !== "object") return null;
   const status = (error as { status?: unknown }).status;
@@ -323,6 +374,20 @@ function saveState(s: State): void {
 
 // --- action -------------------------------------------------------------------
 
+// Single configured command surface for automated review and fix dispatch.
+function dispatchHarnessPass(prompt: string): void {
+  try {
+    const out = execFileSync(HARNESS_COMMAND.executable, [...HARNESS_COMMAND.args, prompt], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      cwd: process.env.RG_WORKDIR ?? process.cwd(),
+    });
+    console.log(out);
+  } catch (error) {
+    throw new HarnessPassError(classifyHarnessFailure(error), sanitizeError(error), exitCodeFrom(error));
+  }
+}
+
 function triggerFixPass(pr: PR): void {
   const prompt =
     `A review-gate verdict on PR #${pr.number} in ${REPO} is needs-fix ` +
@@ -331,19 +396,13 @@ function triggerFixPass(pr: PR): void {
     `from-pr-review to the fix-now findings, push, and reply per thread. ` +
     `Do not merge. Follow the review-gate verdict-contract.`;
 
-  // opencode run <prompt> — one-shot session in the repo working dir.
   // The poller persists its own state; capture the worker's output for logging.
-  const out = execFileSync("opencode", ["run", prompt], {
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8",
-    cwd: process.env.RG_WORKDIR ?? process.cwd(),
-  });
-  console.log(out);
+  dispatchHarnessPass(prompt);
 }
 
 // --- main ---------------------------------------------------------------------
 
-function main(): void {
+function main(): number {
   reviewerLogins();
   const state = loadState();
   const now = nowMs();
@@ -453,16 +512,29 @@ function main(): void {
       saveState(state);
     } catch (error) {
       const failedAt = nowMs();
+      if (error instanceof HarnessPassError && error.kind !== "failed") {
+        state[key] = {
+          ...state[key],
+          ...recordFailedAttempt(state[key], failedAt, true),
+          updatedAt: failedAt,
+          exitCode: error.exitCode,
+          error: `harness-${error.kind}: ${error.message}`,
+        };
+        saveState(state);
+        console.error(`PR #${pr.number}: configured harness ${error.kind} failure: ${error.message}`);
+        return 1;
+      }
       state[key] = {
         ...state[key],
         ...recordFailedAttempt(state[key], failedAt),
         updatedAt: failedAt,
-        exitCode: exitCodeFrom(error),
-        error: sanitizeError(error),
+        exitCode: error instanceof HarnessPassError ? error.exitCode : exitCodeFrom(error),
+        error: error instanceof HarnessPassError ? error.message : sanitizeError(error),
       };
       saveState(state);
     }
   }
+  return 0;
 }
 
-main();
+process.exitCode = main();

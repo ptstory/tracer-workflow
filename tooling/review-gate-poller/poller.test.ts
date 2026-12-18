@@ -17,7 +17,7 @@ type Harness = {
   statePath: string;
   workdir: string;
   ghLog: string;
-  opencodeLog: string;
+  workerLog: string;
   comparisonJson: string;
 };
 
@@ -28,7 +28,7 @@ function makeHarness(): Harness {
   mkdirSync(binDir, { recursive: true });
   mkdirSync(workdir, { recursive: true });
   writeFileSync(join(root, "gh.log"), "", "utf8");
-  writeFileSync(join(root, "opencode.log"), "", "utf8");
+  writeFileSync(join(root, "worker.log"), "", "utf8");
   writeFileSync(join(root, "compare.json"), JSON.stringify([{ status: "ahead", ahead_by: 1, files: [{ filename: "src/api.ts" }] }]), "utf8");
 
   return {
@@ -37,7 +37,7 @@ function makeHarness(): Harness {
     workdir,
     statePath: join(root, "state.json"),
     ghLog: join(root, "gh.log"),
-    opencodeLog: join(root, "opencode.log"),
+    workerLog: join(root, "worker.log"),
     comparisonJson: join(root, "compare.json"),
   };
 }
@@ -91,17 +91,18 @@ if (cmd === "pr" && subcmd === "list") {
   );
 }
 
-function writeOpencodeStub(
+function writeHarnessStub(
   h: Harness,
   body: string,
   exitCode = 0,
   verifiedProgress = exitCode === 0,
+  executableName = "codex",
 ): void {
   writeExecutable(
-    join(h.binDir, "opencode"),
+    join(h.binDir, executableName),
     `#!/bin/sh
 set -eu
-printf '%s\n' "$*" >> "${h.opencodeLog}"
+printf '%s\n' "$*" >> "${h.workerLog}"
 ${body}
 if [ "${verifiedProgress}" = "true" ]; then
   : > "${h.workdir}/finished"
@@ -197,7 +198,7 @@ describe("tooling/review-gate-poller/poller.ts", () => {
     expect(readFileSync(harness.ghLog, "utf8")).toBe("");
   });
 
-  test("writes durable in-progress state before launching opencode", () => {
+  test("writes durable in-progress state before launching the configured harness", () => {
     writeGhStub(
       harness,
       JSON.stringify([{ number: 11, headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]),
@@ -212,25 +213,25 @@ describe("tooling/review-gate-poller/poller.ts", () => {
       }),
     );
 
-    writeOpencodeStub(
+    writeHarnessStub(
       harness,
       `touch "${harness.workdir}/finished"
-if ! [ "${harness.statePath}" ]; then
-  printf 'state missing before opencode\n' >&2
+if ! [ -f "${harness.statePath}" ]; then
+  printf 'state missing before harness launch\n' >&2
   exit 91
 fi
 state=$(cat "${harness.statePath}")
 case "$state" in
   *aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa* ) : ;;
   *)
-    printf 'state did not contain the active head before opencode: %s\n' "$state" >&2
+    printf 'state did not contain the active head before harness launch: %s\n' "$state" >&2
     exit 92
     ;;
 esac
 case "$state" in
   *in-progress* ) : ;;
   *)
-    printf 'state was not marked in-progress before opencode: %s\n' "$state" >&2
+    printf 'state was not marked in-progress before harness launch: %s\n' "$state" >&2
     exit 93
     ;;
 esac
@@ -267,18 +268,18 @@ esac
       }),
     );
 
-    writeOpencodeStub(harness, `printf 'unexpected launch\n' >&2`, 91);
+    writeHarnessStub(harness, `printf 'unexpected launch\n' >&2`, 91);
 
     const result = runPoller(harness);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(existsSync(harness.statePath)).toBe(false);
     expect(readFileSync(harness.ghLog, "utf8")).toContain("labels,headRefOid");
   });
 
-  test("persists state even when opencode exits nonzero", () => {
+  test("persists state even when the configured harness exits nonzero", () => {
     writeGhStub(
       harness,
       JSON.stringify([{ number: 12, headRefOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }]),
@@ -293,7 +294,7 @@ esac
       }),
     );
 
-    writeOpencodeStub(harness, `printf 'boom\n' >&2`, 37, false);
+    writeHarnessStub(harness, `printf 'boom\n' >&2`, 37, false);
 
     const result = runPoller(harness);
 
@@ -310,6 +311,160 @@ esac
     });
   });
 
+  test("fails closed on invalid RG_HARNESS_COMMAND before dispatching", () => {
+    const result = runPoller(harness, { RG_HARNESS_COMMAND: "codex exec" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("RG_HARNESS_COMMAND");
+    expect(readFileSync(harness.ghLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
+    expect(existsSync(harness.statePath)).toBe(false);
+  });
+
+  test("uses the configured executable and args for fix dispatch", () => {
+    const headSha = "1212121212121212121212121212121212121212";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 30, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/30\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(harness, `touch "${harness.workdir}/progress"`, 0, true, "custom-harness");
+
+    const result = runPoller(harness, {
+      RG_HARNESS_COMMAND: JSON.stringify(["custom-harness", "run", "--non-interactive", "--flag"]),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    const invocation = readFileSync(harness.workerLog, "utf8");
+    expect(invocation.startsWith("run --non-interactive --flag ")).toBe(true);
+    expect(invocation).toContain("needs-fix");
+    expect(readState(harness.statePath)).toEqual({
+      30: expect.objectContaining({ status: "completed", attempts: 1 }),
+    });
+  });
+
+  test("stops durably when the configured harness executable is unavailable", () => {
+    const headSha = "3131313131313131313131313131313131313131";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 31, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/31\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+
+    const env = {
+      RG_NOW_MS: "100000",
+      RG_HARNESS_COMMAND: JSON.stringify(["missing-harness-for-test", "exec"]),
+    };
+    const result = runPoller(harness, env);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("unavailable");
+    expect(readState(harness.statePath)).toEqual({
+      31: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: null,
+        nextRetryAt: null,
+        error: expect.stringContaining("unavailable"),
+      }),
+    });
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
+
+    const second = runPoller(harness, { ...env, RG_NOW_MS: "999999" });
+    expect(second.status).toBe(0);
+    expect(readState(harness.statePath)).toEqual({
+      31: expect.objectContaining({
+        status: "escalated",
+        attempts: 1,
+        error: expect.stringContaining("unavailable"),
+      }),
+    });
+  });
+
+  test("stops durably when the configured harness reports an auth failure", () => {
+    const headSha = "3232323232323232323232323232323232323232";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 32, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/32\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(harness, `printf 'Not logged in. Please run codex login.\\n' >&2`, 1, false);
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("auth");
+    expect(readState(harness.statePath)).toEqual({
+      32: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: 1,
+        nextRetryAt: null,
+        error: expect.stringContaining("auth"),
+      }),
+    });
+    expect(readFileSync(harness.workerLog, "utf8").trim().split("\n")).toHaveLength(1);
+
+    const second = runPoller(harness, { RG_NOW_MS: "999999" });
+    expect(second.status).toBe(0);
+    expect(readFileSync(harness.workerLog, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  test("stops durably when the configured harness reports plan usage exhaustion", () => {
+    const headSha = "3333333333333333333333333333333333333333";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 33, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/33\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(harness, `printf 'You have hit your usage limit for this plan.\\n' >&2`, 1, false);
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("usage");
+    expect(readState(harness.statePath)).toEqual({
+      33: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: 1,
+        nextRetryAt: null,
+        error: expect.stringContaining("usage"),
+      }),
+    });
+    const invocation = readFileSync(harness.workerLog, "utf8");
+    expect(invocation.trim().split("\n")).toHaveLength(1);
+    expect(invocation.toLowerCase()).not.toContain("opencode");
+  });
+
   test("ignores a trusted inline review comment instead of treating it as a gate verdict", () => {
     writeGhStub(
       harness,
@@ -324,13 +479,13 @@ esac
       }),
     );
 
-    writeOpencodeStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
+    writeHarnessStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
 
     const result = runPoller(harness);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(existsSync(harness.statePath)).toBe(false);
     expect(readFileSync(harness.ghLog, "utf8")).toContain("repos/acme/repo/pulls/14/comments --paginate --slurp");
   });
@@ -350,7 +505,7 @@ esac
       }),
     );
 
-    writeOpencodeStub(harness, `printf 'boom\nstack trace\nmore noise\n' >&2`, 37, false);
+    writeHarnessStub(harness, `printf 'boom\nstack trace\nmore noise\n' >&2`, 37, false);
 
     const result = runPoller(harness);
 
@@ -380,13 +535,14 @@ esac
       }),
     );
 
-    writeOpencodeStub(harness, `touch "${harness.workdir}/progress"`, 0);
+    writeHarnessStub(harness, `touch "${harness.workdir}/progress"`, 0);
 
     const result = runPoller(harness);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    const workerPrompt = readFileSync(harness.opencodeLog, "utf8");
+    const workerPrompt = readFileSync(harness.workerLog, "utf8");
+    expect(workerPrompt.startsWith("exec ")).toBe(true);
     expect(workerPrompt).toContain("apply from-pr-review to the fix-now findings");
     expect(workerPrompt).not.toContain("receiving-code-review");
     expect(readState(harness.statePath)).toEqual({
@@ -399,7 +555,7 @@ esac
     });
   });
 
-  test("accepts a complete PR-linked disposition ledger for the blocking target", () => {
+  test("completes a disposition-only pass at the unchanged PR head when verified dispositions exist", () => {
     writeGhStub(
       harness,
       JSON.stringify([{ number: 26, headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]),
@@ -411,7 +567,7 @@ esac
         }],
       }),
     );
-    writeOpencodeStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#26\nhead SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nDisposition ledger:\nthread 1 | src/api.ts | finding: Existing blocking finding requires a tracked disposition. | severity: high | disposition: defer | reasoning: non-blocking | left open: tracked\n\nNext action: review-gate https://github.com/acme/repo/pull/26`)} }))'`, 0, false);
+    writeHarnessStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#26\nhead SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nDisposition ledger:\nthread 1 | src/api.ts | finding: Existing blocking finding requires a tracked disposition. | severity: high | disposition: defer | reasoning: non-blocking | left open: tracked\n\nNext action: review-gate https://github.com/acme/repo/pull/26`)} }))'`, 0, false);
 
     const result = runPoller(harness);
 
@@ -442,7 +598,7 @@ next-action: from-pr-review https://github.com/acme/repo/pull/28
         createdAt: "2026-01-01T00:00:00Z",
       }] }),
     );
-    writeOpencodeStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#28
+    writeHarnessStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#28
 head SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 Disposition ledger:
@@ -484,7 +640,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         createdAt: "2026-01-01T00:00:00Z",
       }] }),
     );
-    writeOpencodeStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#29\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\n${ledger}\n\nNext action: review-gate https://github.com/acme/repo/pull/29`)} }))'`, 0, false);
+    writeHarnessStub(harness, `node -e 'const fs=require("node:fs");fs.writeFileSync("${harness.workdir}/disposition.json", JSON.stringify({author:{login:"ptstory"},createdAt:"2026-01-02T00:00:00Z",body:${JSON.stringify(`PR: acme/repo#29\nhead SHA (before → after): ${headSha} → ${headSha}\n\nDisposition ledger:\n${ledger}\n\nNext action: review-gate https://github.com/acme/repo/pull/29`)} }))'`, 0, false);
 
     const result = runPoller(harness, { RG_NOW_MS: "100000" });
 
@@ -563,7 +719,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: handoff },
       ]), "utf8");
       writeFileSync(join(harness.workdir, "staged-pr-body"), liveBody, "utf8");
-      writeOpencodeStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
+      writeHarnessStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
     }
 
     test("completes when the record cites the dispatched trusted verdict and matches the live PR body", () => {
@@ -632,7 +788,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\n${ledgerRow(trustedUrl).trim()}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26` },
       ]), "utf8");
       writeFileSync(join(harness.workdir, "staged-pr-body"), afterBody, "utf8");
-      writeOpencodeStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
+      writeHarnessStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
       const result = runPoller(harness);
       expect(result.status).toBe(0);
       expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
@@ -650,7 +806,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       }] }),
     );
     writeFileSync(harness.comparisonJson, JSON.stringify([{ status: "diverged", ahead_by: 0, files: [{ filename: "src/api.ts" }] }]), "utf8");
-    writeOpencodeStub(harness, `:`, 0, false);
+    writeHarnessStub(harness, `:`, 0, false);
 
     const result = runPoller(harness);
 
@@ -661,7 +817,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     });
   });
 
-  test("marks a zero-exit worker with only a local commit as no-progress", () => {
+  test("records no-progress after a zero-exit worker when the PR head is unchanged and no new replies exist", () => {
     writeGhStub(
       harness,
       JSON.stringify([{ number: 25, headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]),
@@ -673,7 +829,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         }],
       }),
     );
-    writeOpencodeStub(harness, `:`, 0, false);
+    writeHarnessStub(harness, `:`, 0, false);
 
     const result = runPoller(harness, { RG_NOW_MS: "100000" });
 
@@ -708,13 +864,13 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     );
 
     writeFileSync(harness.statePath, JSON.stringify({ 18: "3333333333333333333333333333333333333333" }, null, 2));
-    writeOpencodeStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
+    writeHarnessStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
 
     const result = runPoller(harness);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(readState(harness.statePath)).toEqual({
       18: expect.objectContaining({
         headSha: "3333333333333333333333333333333333333333",
@@ -756,14 +912,14 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     }, null, 2);
 
     writeFileSync(harness.statePath, completedFor(newerAt, 1));
-    writeOpencodeStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
+    writeHarnessStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
     expect(runPoller(harness).status).toBe(0);
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
 
     writeFileSync(harness.statePath, completedFor(olderAt, 0));
-    writeOpencodeStub(harness, "", 0);
+    writeHarnessStub(harness, "", 0);
     expect(runPoller(harness).status).toBe(0);
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
   });
 
   test("uses the stale in-progress timeout instead of the retry backoff", () => {
@@ -803,13 +959,13 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       ),
     );
 
-    writeOpencodeStub(harness, `:`, 0);
+    writeHarnessStub(harness, `:`, 0);
 
     const backoffOnlyResult = runPoller(harness, { RG_NOW_MS: "60001" });
 
     expect(backoffOnlyResult.status).toBe(0);
     expect(backoffOnlyResult.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(readState(harness.statePath)).toEqual({
       19: expect.objectContaining({
         status: "in-progress",
@@ -817,8 +973,8 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       }),
     });
 
-    rmSync(harness.opencodeLog, { force: true });
-    writeFileSync(harness.opencodeLog, "", "utf8");
+    rmSync(harness.workerLog, { force: true });
+    writeFileSync(harness.workerLog, "", "utf8");
     writeFileSync(
       harness.statePath,
       JSON.stringify(
@@ -840,7 +996,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         2,
       ),
     );
-    writeOpencodeStub(harness, `:`, 0);
+    writeHarnessStub(harness, `:`, 0);
 
     const staleResult = runPoller(harness, {
       RG_NOW_MS: "1800001",
@@ -849,7 +1005,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
 
     expect(staleResult.status).toBe(0);
     expect(staleResult.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
     expect(readState(harness.statePath)).toEqual({
       19: expect.objectContaining({
         status: "completed",
@@ -882,7 +1038,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         "8888888888888888888888888888888888888888",
         1,
       );
-      writeOpencodeStub(harness, `printf 'unexpected relaunch\n' >&2`, 91);
+      writeHarnessStub(harness, `printf 'unexpected relaunch\n' >&2`, 91);
 
       const result = runPoller(harness, {
         RG_NOW_MS: "300000",
@@ -891,7 +1047,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
 
       expect(result.status).toBe(0);
       expect(result.stderr).toBe("");
-      expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+      expect(readFileSync(harness.workerLog, "utf8")).toBe("");
       expect(readState(harness.statePath)).toEqual({
         22: expect.objectContaining({
           headSha: "8888888888888888888888888888888888888888",
@@ -918,7 +1074,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     );
 
     writeInProgressState(harness, 23, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1);
-    writeOpencodeStub(harness, `:`, 0);
+    writeHarnessStub(harness, `:`, 0);
 
     const result = runPoller(harness, {
       RG_NOW_MS: "1800001",
@@ -927,7 +1083,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
     expect(readState(harness.statePath)).toEqual({
       23: expect.objectContaining({
         headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -954,7 +1110,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     );
 
     writeInProgressState(harness, 24, "cccccccccccccccccccccccccccccccccccccccc", 1);
-    writeOpencodeStub(harness, `:`, 0);
+    writeHarnessStub(harness, `:`, 0);
     const result = runPoller(harness, {
       RG_NOW_MS: "300001",
       RG_STALE_IN_PROGRESS_TIMEOUT_MS: "300000",
@@ -962,7 +1118,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
     expect(readState(harness.statePath)).toEqual({
       24: expect.objectContaining({
         headSha: "cccccccccccccccccccccccccccccccccccccccc",
@@ -1004,13 +1160,13 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       ),
     );
 
-    writeOpencodeStub(harness, `:`, 0);
+    writeHarnessStub(harness, `:`, 0);
 
     const result = runPoller(harness, { RG_NOW_MS: "2" });
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(readState(harness.statePath)).toEqual({
       20: expect.objectContaining({
         headSha: "6666666666666666666666666666666666666666",
@@ -1051,13 +1207,13 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       ),
     );
 
-    writeOpencodeStub(harness, `printf 'attempt 5 failed\n' >&2`, 37);
+    writeHarnessStub(harness, `printf 'attempt 5 failed\n' >&2`, 37);
 
     const firstRun = runPoller(harness, { RG_NOW_MS: "2" });
 
     expect(firstRun.status).toBe(0);
     expect(firstRun.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
     expect(readState(harness.statePath)).toEqual({
       21: expect.objectContaining({
         headSha: "7777777777777777777777777777777777777777",
@@ -1068,14 +1224,14 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       }),
     });
 
-    rmSync(harness.opencodeLog, { force: true });
-    writeFileSync(harness.opencodeLog, "", "utf8");
+    rmSync(harness.workerLog, { force: true });
+    writeFileSync(harness.workerLog, "", "utf8");
 
     const secondRun = runPoller(harness, { RG_NOW_MS: "3" });
 
     expect(secondRun.status).toBe(0);
     expect(secondRun.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).toBe("");
     expect(readState(harness.statePath)).toEqual({
       21: expect.objectContaining({
         headSha: "7777777777777777777777777777777777777777",
@@ -1116,7 +1272,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       ),
     );
 
-    writeOpencodeStub(
+    writeHarnessStub(
       harness,
       `if ! [ -f "${harness.statePath}" ]; then
   printf 'state missing for fresh record\n' >&2
@@ -1130,7 +1286,7 @@ fi
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
+    expect(readFileSync(harness.workerLog, "utf8")).not.toBe("");
     expect(readState(harness.statePath)).toEqual({
       15: expect.objectContaining({
         headSha: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
