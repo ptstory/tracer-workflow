@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
 import { buildGateFindingLedger } from "../tooling/lib/gate-finding-ledger";
+import { parseGateFindingRow, parseGateReviewMetadata, targetNamedInLocation } from "../tooling/lib/verdict";
 
 type Issue = {
   file: string;
@@ -173,16 +174,27 @@ const STOP_CATEGORIES = new Set<string>(["missing-prerequisite", "ambiguous-requ
 const EXAMPLE_ESCALATION_THRESHOLD = 2;
 const STOP_MODEL_LINE = "- model: none (no escalation, owner decision)";
 
-// The seven illustrative handoff cases #326 requires in verdict-examples.md.
-const DIAGNOSIS_CASE_HEADINGS = [
-  "### Ordinary first failure",
-  "### Second counted implementation-defect (escalation allowed)",
-  "### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)",
-  "### Ordinary high-severity finding at round 0 (no escalation)",
-  "### Prior human-decision heads do not count",
-  "### Mixed metadata-evidence and implementation-defect (the defect governs)",
-  "### Ambiguous requirement (stop, no model)",
-] as const;
+type CaseScenario = {
+  heading: string;
+  priorCountedHeads: number;
+  categories: readonly string[];
+  route: "default" | "escalation" | "stop";
+  countedHeads: number;
+};
+
+// The seven illustrative handoff cases #326 requires in verdict-examples.md, with the
+// scenario each must show. These are fixed here, not read from the handoff, so a case
+// rewritten into a different but internally consistent scenario still fails.
+const DIAGNOSIS_CASES: readonly CaseScenario[] = [
+  { heading: "### Ordinary first failure", priorCountedHeads: 0, categories: ["implementation-defect"], route: "default", countedHeads: 1 },
+  { heading: "### Second counted implementation-defect (escalation allowed)", priorCountedHeads: 1, categories: ["implementation-defect"], route: "escalation", countedHeads: 2 },
+  { heading: "### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)", priorCountedHeads: 0, categories: ["fundamental-semantic"], route: "escalation", countedHeads: 1 },
+  { heading: "### Ordinary high-severity finding at round 0 (no escalation)", priorCountedHeads: 0, categories: ["implementation-defect"], route: "default", countedHeads: 1 },
+  { heading: "### Prior human-decision heads do not count", priorCountedHeads: 0, categories: ["metadata-evidence"], route: "default", countedHeads: 0 },
+  { heading: "### Mixed metadata-evidence and implementation-defect (the defect governs)", priorCountedHeads: 0, categories: ["implementation-defect", "metadata-evidence"], route: "default", countedHeads: 1 },
+  { heading: "### Ambiguous requirement (stop, no model)", priorCountedHeads: 0, categories: ["ambiguous-requirement"], route: "stop", countedHeads: 0 },
+];
+const DIAGNOSIS_CASE_HEADINGS = DIAGNOSIS_CASES.map((scenario) => scenario.heading);
 
 // Wording each of the contract, PROMPT.md and the current GPT instructions must carry.
 const DIAGNOSIS_SOURCE_SNIPPETS: Array<{ field: string; snippet: string; message: string }> = [
@@ -251,14 +263,22 @@ function parseDiagnosisLines(block: string): HandoffDiagnosis[] | null {
   return entries;
 }
 
-// Counts `- [severity] [fix-now] <target> — ...` finding rows per target in a verdict.
-function countFixNowRows(block: string): Map<string, number> {
+// Counts blocking findings per target with the verdict parser itself, so every bullet
+// style it accepts (`-` and `*`) is counted, and lists fix-now rows that name no
+// blocking target.
+function countFixNowFindings(block: string, targets: string[]): { counts: Map<string, number>; unmatched: string[]; complete: boolean } {
   const counts = new Map<string, number>();
-  for (const line of block.split("\n")) {
-    const target = line.match(/^- \[[^\]]+\] \[fix-now\] (.+?) — /)?.[1]?.trim();
-    if (target) counts.set(target, (counts.get(target) ?? 0) + 1);
+  const metadata = parseGateReviewMetadata(block);
+  for (const finding of metadata?.blockingFindings ?? []) {
+    for (const target of finding.targets) counts.set(target, (counts.get(target) ?? 0) + 1);
   }
-  return counts;
+  const unmatched: string[] = [];
+  for (const line of block.split("\n")) {
+    const row = parseGateFindingRow(line);
+    if (row?.disposition !== "fix-now") continue;
+    if (!targets.some((target) => targetNamedInLocation(row.location, target))) unmatched.push(row.location);
+  }
+  return { counts, unmatched, complete: metadata?.blockingFindingsComplete ?? false };
 }
 
 function blockField(block: string, name: string): string | undefined {
@@ -286,7 +306,12 @@ function validateHandoffDiagnosis(label: string, block: string, priorCountedHead
   if (diagnoses.length === 0) push("handoff diagnosis", "`diagnosis:` has no lines");
 
   const targets = (blockField(block, "blocking-set") ?? "").split(",").map((target) => target.trim()).filter(Boolean);
-  const findingRows = countFixNowRows(block);
+  const { counts: findingRows, unmatched, complete } = countFixNowFindings(block, targets);
+  // Full verdict examples are counted from the parser's findings, so a row the parser
+  // cannot read must fail here rather than drop out of the count.
+  if (priorCountedHeads === null && !complete) {
+    push("handoff diagnosis", "the verdict parser reads this example's blocking findings as incomplete");
+  }
   for (const target of targets) {
     const lines = diagnoses.filter((diagnosis) => diagnosis.target === target).length;
     if (lines === 0) push("handoff diagnosis", `no diagnosis line for blocking target ${target}`);
@@ -296,8 +321,8 @@ function validateHandoffDiagnosis(label: string, block: string, priorCountedHead
       push("handoff diagnosis", `blocking target ${target} has ${rows} fix-now findings but ${lines} diagnosis line${lines === 1 ? "" : "s"}`);
     }
   }
-  for (const target of findingRows.keys()) {
-    if (!targets.includes(target)) push("handoff diagnosis", `fix-now finding on ${target} is not in blocking-set`);
+  for (const location of unmatched) {
+    push("handoff diagnosis", `fix-now finding on ${location} is not in blocking-set`);
   }
   for (const diagnosis of diagnoses) {
     if (!targets.includes(diagnosis.target)) push("handoff diagnosis", `diagnosis target ${diagnosis.target} is not in blocking-set`);
@@ -458,6 +483,34 @@ export function validateDiagnosisRules(sources: ContractSources): Issue[] {
       continue;
     }
     issues.push(...validateHandoffDiagnosis(heading.slice(4), block, Number(prior)));
+    const scenario = DIAGNOSIS_CASES.find((candidate) => candidate.heading === heading);
+    if (scenario) issues.push(...validateCaseScenario(scenario, block, Number(prior)));
+  }
+  return issues;
+}
+
+// Checks a case against the scenario #326 requires for it, independent of the routing
+// the handoff derives from its own diagnoses and count.
+function validateCaseScenario(scenario: CaseScenario, block: string, prior: number): Issue[] {
+  const file = "skills/review-gate/references/verdict-examples.md";
+  const label = scenario.heading.slice(4);
+  const issues: Issue[] = [];
+  const push = (field: string, message: string) => issues.push({ file, field, message: `${label}: ${message}` });
+  const categories = [...new Set((parseDiagnosisLines(block) ?? []).map((diagnosis) => diagnosis.category))].sort();
+  const required = [...scenario.categories].sort();
+  if (categories.join(",") !== required.join(",")) {
+    push("handoff case scenario", `diagnosis categories must be ${required.join(", ")}, found ${categories.join(", ") || "none"}`);
+  }
+  if (prior !== scenario.priorCountedHeads) {
+    push("handoff case scenario", `prior counted heads must be ${scenario.priorCountedHeads}, found ${prior}`);
+  }
+  const statedRoute = routeOfModelLine(block.split("\n").find((line) => line.startsWith("- model:")));
+  if (statedRoute !== scenario.route) {
+    push("handoff routing", `the case requires the ${scenario.route} route, found ${statedRoute ?? "no recognised model line"}`);
+  }
+  const stated = blockField(block, "substantive failed heads");
+  if (stated !== String(scenario.countedHeads)) {
+    push("handoff case scenario", `substantive failed heads must be ${scenario.countedHeads}, found ${stated ?? "missing"}`);
   }
   return issues;
 }
