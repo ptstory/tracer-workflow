@@ -10,6 +10,16 @@ export type IdentityObservation =
   | { status: "unknown" }
   | { status: "mixed"; values: string[] };
 
+// A session is an implementer unless it was marked as a reviewer. Records and
+// markers written before roles existed carry no role and read as implementers.
+export type SessionRole = "implementer" | "reviewer";
+
+export const SESSION_ROLES: readonly SessionRole[] = ["implementer", "reviewer"];
+
+export function isSessionRole(value: unknown): value is SessionRole {
+  return typeof value === "string" && (SESSION_ROLES as readonly string[]).includes(value);
+}
+
 export type SessionMarker = {
   version: 1;
   sessionId: string;
@@ -20,6 +30,8 @@ export type SessionMarker = {
   repo: string | null;
   branch: string | null;
   headSha: string | null;
+  // Written only when the session was marked with a role.
+  role?: SessionRole;
 };
 
 export type CrushSession = {
@@ -60,12 +72,20 @@ export type SessionMetrics = {
   skills: string[];
 };
 
-export type Harness = "crush" | "opencode";
+export type Harness = "crush" | "opencode" | "codex";
 
 export type AttemptRecord = SessionMarker &
   SessionMetrics & {
     harness: Harness;
     harnessVersion: string | null;
+    // Present only on reviewer records, which live in review-sessions.jsonl.
+    role?: "reviewer";
+    // Launch options given when a reviewer was marked (Codex logs do not name
+    // the model). Absent when not given.
+    configuredProvider?: string | null;
+    configuredEffort?: string | null;
+    // Codex reviewer records only: the marker that names the saved log.
+    codexMarkerId?: string;
     // OpenCode only: whether the session's checkout was a linked worktree when
     // first observed. null when not observed. Absent on Crush records.
     linkedWorktree?: boolean | null;
@@ -96,7 +116,16 @@ export type AttemptSessionSummary = {
   efforts: Record<string, number>;
 };
 
-export function summarizeAttemptSessions(attempts: AttemptRecord[]): AttemptSessionSummary {
+export function isReviewerSession(attempt: Pick<AttemptRecord, "role">): boolean {
+  return attempt.role === "reviewer";
+}
+
+function implementerAttempts(attempts: AttemptRecord[]): AttemptRecord[] {
+  return attempts.filter((attempt) => !isReviewerSession(attempt));
+}
+
+export function summarizeAttemptSessions(allAttempts: AttemptRecord[]): AttemptSessionSummary {
+  const attempts = implementerAttempts(allAttempts);
   const byHarness: Record<string, number> = {};
   const efforts: Record<string, number> = {};
   let withoutLinkedPr = 0;
@@ -115,6 +144,20 @@ export function allowlistedSessionFields(session: CrushSession, configuredModel:
   return summarizeSession(session, configuredModel);
 }
 
+export type ReviewerIdentity = {
+  provider: string;
+  model: string;
+  effort: string;
+  surface: string;
+};
+
+export const UNKNOWN_REVIEWER: ReviewerIdentity = Object.freeze({
+  provider: "unknown",
+  model: "unknown",
+  effort: "unknown",
+  surface: "unknown",
+});
+
 export type ReviewEvent = {
   repo: string;
   prNumber: number;
@@ -127,6 +170,7 @@ export type ReviewEvent = {
   blockingFindingsComplete: boolean;
   rebaseline: boolean;
   commentedAt: string;
+  reviewer: ReviewerIdentity;
 };
 
 export type LinkedAttempt = AttemptRecord & {
@@ -258,6 +302,39 @@ type RawComment = {
   createdAt?: string;
 };
 
+// OPERATOR.md asks each verdict to carry, below the header fields, one line of
+// the form `reviewer: <provider> | <model> | <effort> | <surface>`. Only a line
+// before the first `### ` section counts, so a quoted line inside findings is
+// ignored. A missing line, more than one line, or a line without exactly four
+// non-empty parts reports every part as unknown. Nothing else from the body is
+// kept.
+export function parseReviewerLine(body: string): ReviewerIdentity {
+  const firstSection = body.search(/^### /m);
+  const header = firstSection < 0 ? body : body.slice(0, firstSection);
+  const lines = [...header.matchAll(/^reviewer:[ \t]*(.*?)[ \t]*$/gm)];
+  if (lines.length !== 1) return { ...UNKNOWN_REVIEWER };
+  const parts = lines[0][1].split("|").map((part) => part.trim());
+  if (parts.length !== 4 || parts.some((part) => part === "")) return { ...UNKNOWN_REVIEWER };
+  const [provider, model, effort, surface] = parts;
+  return { provider, model, effort, surface };
+}
+
+// Review rows written before reviewer identity existed read as unknown.
+export function normalizeReviewEvent(event: ReviewEvent): ReviewEvent {
+  const reviewer = (event as Partial<ReviewEvent>).reviewer;
+  return {
+    ...event,
+    reviewer: reviewer
+      ? {
+          provider: reviewer.provider || "unknown",
+          model: reviewer.model || "unknown",
+          effort: reviewer.effort || "unknown",
+          surface: reviewer.surface || "unknown",
+        }
+      : { ...UNKNOWN_REVIEWER },
+  };
+}
+
 export function reviewEvents(
   repo: string,
   prNumber: number,
@@ -286,6 +363,7 @@ export function reviewEvents(
       blockingFindingsComplete: metadata.blockingFindingsComplete,
       rebaseline: metadata.rebaseline,
       commentedAt: comment.createdAt,
+      reviewer: parseReviewerLine(body),
     });
   }
   return events.sort((a, b) => a.commentedAt.localeCompare(b.commentedAt));
@@ -306,7 +384,7 @@ function modelTransition(previous: AttemptRecord[], current: AttemptRecord): "sa
 }
 
 export function unsuccessfulSessionSummary(attempts: AttemptRecord[]): UnsuccessfulSessionSummary {
-  const unsuccessful = attempts.filter((attempt) => attempt.successful === false);
+  const unsuccessful = implementerAttempts(attempts).filter((attempt) => attempt.successful === false);
   return {
     total: unsuccessful.length,
     unlinked: unsuccessful.filter((attempt) => !attempt.repo || attempt.prNumber === null).length,
@@ -318,7 +396,9 @@ export function buildTaskLifecycle(
   reviews: ReviewEvent[],
 ): TaskLifecycle[] {
   const grouped = new Map<string, AttemptRecord[]>();
-  for (const attempt of attempts) {
+  // Reviewer sessions are never attempts: they are not repairs or escalations,
+  // and their cost and wall time are not part of the implementation lifecycle.
+  for (const attempt of implementerAttempts(attempts)) {
     if (!attempt.repo || attempt.prNumber === null) continue;
     const key = `${attempt.repo}#${attempt.prNumber}`;
     const list = grouped.get(key) ?? [];
@@ -391,6 +471,112 @@ export function buildTaskLifecycle(
   }
 
   return lifecycles.sort((a, b) => a.repo.localeCompare(b.repo) || a.prNumber - b.prNumber);
+}
+
+// A verdict posted more than this long after a reviewer session's last
+// recorded activity is not treated as that session's verdict.
+export const REVIEW_JOIN_GRACE_SECONDS = 15 * 60;
+// Local session clocks and GitHub comment times can disagree slightly.
+export const REVIEW_JOIN_CLOCK_SKEW_SECONDS = 60;
+
+export type JoinedReview = { review: ReviewEvent; session: AttemptRecord | null };
+
+function sessionStart(session: AttemptRecord): number {
+  return Date.parse(session.firstAt ?? session.firstSeenAt);
+}
+
+function sessionEnd(session: AttemptRecord): number {
+  return Date.parse(session.lastAt ?? session.firstAt ?? session.firstSeenAt);
+}
+
+function reviewMatchesSession(review: ReviewEvent, session: AttemptRecord): boolean {
+  if (!isReviewerSession(session) || !session.repo || session.prNumber === null || !session.headSha) return false;
+  if (session.repo.toLowerCase() !== review.repo.toLowerCase() || session.prNumber !== review.prNumber) return false;
+  if (session.headSha.toLowerCase() !== review.headSha.toLowerCase()) return false;
+  const at = Date.parse(review.commentedAt);
+  const start = sessionStart(session);
+  const end = sessionEnd(session);
+  if (![at, start, end].every(Number.isFinite)) return false;
+  return at >= start - REVIEW_JOIN_CLOCK_SKEW_SECONDS * 1000 && at <= end + REVIEW_JOIN_GRACE_SECONDS * 1000;
+}
+
+// A verdict is joined to a reviewer session only when the session is the one
+// reviewer session for that repository, PR and head SHA whose time window holds
+// the verdict, and the verdict is the one such verdict for that session. Any
+// other case leaves both unlinked rather than guessing.
+export function joinReviewSessions(reviews: ReviewEvent[], sessions: AttemptRecord[]): JoinedReview[] {
+  const reviewers = sessions.filter(isReviewerSession);
+  const candidates = reviews.map((review) => reviewers.filter((session) => reviewMatchesSession(review, session)));
+  const matchesPerSession = new Map<AttemptRecord, number>();
+  for (const list of candidates) {
+    for (const session of list) matchesPerSession.set(session, (matchesPerSession.get(session) ?? 0) + 1);
+  }
+  return reviews.map((review, index) => {
+    const list = candidates[index];
+    const session = list.length === 1 && matchesPerSession.get(list[0]) === 1 ? list[0] : null;
+    return { review, session };
+  });
+}
+
+export type ReviewerReportRow = {
+  provider: string;
+  model: string;
+  effort: string;
+  reviews: number;
+  verdicts: Record<string, number>;
+  linkedSessions: number;
+  recordedCost: number | null;
+  costKnownReviews: number;
+  wallSeconds: number | null;
+};
+
+function knownValue(observation: IdentityObservation | undefined): string | null {
+  return observation?.status === "known" ? observation.value : null;
+}
+
+// The verdict's own reviewer line comes first. A part it leaves unknown is
+// taken from the linked session: what the session recorded, then the launch
+// options it was marked with. Without a linked session it stays unknown.
+function reviewerIdentity(review: ReviewEvent, session: AttemptRecord | null): Pick<ReviewerReportRow, "provider" | "model" | "effort"> {
+  const line = normalizeReviewEvent(review).reviewer;
+  const pick = (fromLine: string, observed: string | null, configured: string | null | undefined): string =>
+    fromLine !== "unknown" ? fromLine : observed ?? configured ?? "unknown";
+  return {
+    provider: pick(line.provider, knownValue(session?.observedProvider), session?.configuredProvider),
+    model: pick(line.model, knownValue(session?.observedModel), session?.configuredModel),
+    effort: pick(line.effort, knownValue(session?.observedReasoningEffort), session?.configuredEffort),
+  };
+}
+
+export function summarizeReviewsByReviewer(reviews: ReviewEvent[], sessions: AttemptRecord[]): ReviewerReportRow[] {
+  const rows = new Map<string, ReviewerReportRow & { costs: number[]; walls: number[] }>();
+  for (const { review, session } of joinReviewSessions(reviews, sessions)) {
+    const identity = reviewerIdentity(review, session);
+    const key = JSON.stringify([identity.provider, identity.model, identity.effort]);
+    const row = rows.get(key) ?? { ...identity, reviews: 0, verdicts: {}, linkedSessions: 0, recordedCost: null, costKnownReviews: 0, wallSeconds: null, costs: [], walls: [] };
+    row.reviews++;
+    row.verdicts[review.verdict] = (row.verdicts[review.verdict] ?? 0) + 1;
+    if (session) {
+      row.linkedSessions++;
+      if (session.recordedCost !== null && session.recordedCost !== undefined) row.costs.push(session.recordedCost);
+      if (session.wallSeconds !== null && session.wallSeconds !== undefined) row.walls.push(session.wallSeconds);
+    }
+    rows.set(key, row);
+  }
+  const unknownLast = (row: ReviewerReportRow): number =>
+    row.provider === "unknown" && row.model === "unknown" && row.effort === "unknown" ? 1 : 0;
+  return [...rows.values()]
+    .map(({ costs, walls, ...row }) => ({
+      ...row,
+      verdicts: Object.fromEntries(Object.entries(row.verdicts).sort(([a], [b]) => a.localeCompare(b))),
+      recordedCost: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : null,
+      costKnownReviews: costs.length,
+      wallSeconds: walls.length ? walls.reduce((sum, wall) => sum + wall, 0) : null,
+    }))
+    .sort((a, b) =>
+      unknownLast(a) - unknownLast(b) ||
+      a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model) || a.effort.localeCompare(b.effort),
+    );
 }
 
 export function parseCorrectivePullRequestReferences(body: string, repository: string): string[] {
