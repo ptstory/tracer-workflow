@@ -2,7 +2,8 @@
 
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseHarnessCommand } from "../lib/harness-command";
 import { classifyGoverningIssueReferences } from "../lib/pr-binding";
 
 type Severity = "error" | "warning";
@@ -142,8 +143,20 @@ const LAUNCHD_TARGETS = [
 ] as const;
 
 function getCanonicalCheckoutRoot(repoRoot: string): string {
-  const worktreeMatch = repoRoot.match(/^(.*)\/\.slim\/worktrees\/[^/]+$/);
-  return worktreeMatch ? worktreeMatch[1] : repoRoot;
+  const dotGit = join(repoRoot, ".git");
+  try {
+    if (!lstatSync(dotGit).isFile()) return repoRoot;
+    const match = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
+    if (!match) return repoRoot;
+    const gitdir = resolve(repoRoot, match[1].trim()).replace(/\/+$/, "");
+    const marker = "/worktrees/";
+    const markerIndex = gitdir.lastIndexOf(marker);
+    if (markerIndex < 0) return repoRoot;
+    const commonDir = gitdir.slice(0, markerIndex);
+    return basename(commonDir) === ".git" ? dirname(commonDir) : repoRoot;
+  } catch {
+    return repoRoot;
+  }
 }
 
 function splitList(value: string | undefined): string[] {
@@ -655,6 +668,20 @@ function findExecutableOnPath(command: string, pathValue: string | undefined): s
   }
 
   return null;
+}
+
+function resolveConfiguredExecutable(command: string, pathValue: string | undefined, workdir: string | undefined): string | null {
+  if (command.includes("/")) {
+    const candidate = resolve(workdir ?? process.cwd(), command);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+
+  return findExecutableOnPath(command, pathValue);
 }
 
 const GIT_ENV_INJECTIONS = new Set([
@@ -1417,7 +1444,34 @@ function checkLaunchdPath(repoRoot: string, home: string, plistRelativePath: str
       }
     }
 
-    const requiredExecutables = ["opencode", "gh", "git"];
+    const harnessCommand = parseHarnessCommand(environment.RG_HARNESS_COMMAND);
+    if (!harnessCommand.ok) {
+      findings.push(
+        finding(
+          component,
+          "EnvironmentVariables.RG_HARNESS_COMMAND configures one harness command as a JSON array",
+          harnessCommand.error,
+          "error",
+          "Set RG_HARNESS_COMMAND to a JSON array such as [\"codex\",\"exec\"].",
+        ),
+      );
+    } else {
+      const harnessExecutable = harnessCommand.command.executable;
+      const executable = resolveConfiguredExecutable(harnessExecutable, environment.PATH, workdir);
+      if (!executable) {
+        findings.push(
+          finding(
+            component,
+            `EnvironmentVariables.RG_HARNESS_COMMAND resolves to an executable ${harnessExecutable}`,
+            `PATH=${environment.PATH ?? "<missing>"}`,
+            "error",
+            harnessExecutable.includes("/") ? `Restore ${harnessExecutable}.` : `Add ${harnessExecutable} to PATH.`,
+          ),
+        );
+      }
+    }
+
+    const requiredExecutables = ["gh", "git"];
     for (const executableName of requiredExecutables) {
       const executable = findExecutableOnPath(executableName, environment.PATH);
       if (!executable) {
