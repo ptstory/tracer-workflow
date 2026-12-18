@@ -1102,6 +1102,67 @@ test("doctor reports invalid RG_HARNESS_COMMAND configuration", () => {
   expect(finding?.observed).toContain("must be a valid JSON array");
 });
 
+test.each(["explicit-path", "path-lookup"] as const)("doctor rejects a directory harness executable from %s", (mode) => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/directory-harness-bin");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  const directoryHarness = join(toolBin, "codex");
+  mkdirSync(directoryHarness, { recursive: true });
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify([mode === "explicit-path" ? directoryHarness : "codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+  const finding = report.findings.find((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist" && item.expected.includes("codex"));
+
+  expect(finding).toMatchObject({ severity: "error" });
+  expect(finding?.observed).toContain("PATH=");
+});
+
+test.each(["explicit-path", "path-lookup"] as const)("doctor accepts a symlinked runnable harness executable from %s", (mode) => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/symlink-harness-bin");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  const realHarness = join(home, ".local/harness-target/codex-real");
+  writeExecutable(realHarness, "#!/usr/bin/env bash\nexit 0\n");
+  const symlinkHarness = join(toolBin, "codex");
+  symlinkSync(realHarness, symlinkHarness);
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify([mode === "explicit-path" ? symlinkHarness : "codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+
+  expect(report.findings.some((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist")).toBe(false);
+  expect(report.summary).toEqual({ errors: 0, warnings: 0 });
+});
+
 test("doctor validates the default codex exec harness when RG_HARNESS_COMMAND is unset", () => {
   const { repoRoot, home } = makeRepoRoot();
   writeCleanBaseline(repoRoot);

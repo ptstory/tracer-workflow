@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseHarnessCommand } from "../lib/harness-command";
@@ -653,18 +653,23 @@ function parsePlistEnvironmentVariables(text: string): Record<string, string> {
   );
 }
 
+function isRunnableExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function findExecutableOnPath(command: string, pathValue: string | undefined): string | null {
   if (!pathValue) return null;
 
   for (const segment of pathValue.split(":")) {
     if (!segment) continue;
     const candidate = join(segment, command);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      continue;
-    }
+    if (isRunnableExecutableFile(candidate)) return candidate;
   }
 
   return null;
@@ -673,12 +678,7 @@ function findExecutableOnPath(command: string, pathValue: string | undefined): s
 function resolveConfiguredExecutable(command: string, pathValue: string | undefined, workdir: string | undefined): string | null {
   if (command.includes("/")) {
     const candidate = resolve(workdir ?? process.cwd(), command);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      return null;
-    }
+    return isRunnableExecutableFile(candidate) ? candidate : null;
   }
 
   return findExecutableOnPath(command, pathValue);
