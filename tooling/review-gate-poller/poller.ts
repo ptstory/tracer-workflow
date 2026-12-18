@@ -4,19 +4,21 @@
  *
  * Every run: for each open PR in the target repo, find the latest `## review-gate:`
  * comment, check its head-sha against the PR's current head, and if it's a fresh
- * `needs-fix` verdict we haven't actioned, shell `opencode run` to do the fix pass.
+ * `needs-fix` verdict we haven't actioned, dispatch the configured harness command
+ * (default `codex exec`) to do the fix pass.
  *
  * Runs under launchd on an interval (see com.tracer.review-gate-poller.plist).
  * State is a small JSON file keyed by PR number -> last-actioned SHA, so we don't
  * re-trigger on the same verdict. GitHub holds the verdicts; this file only holds
  * "what did I already act on" so the poller is idempotent.
  *
- * Requires: bun, gh (authenticated), opencode on PATH.
+ * Requires: bun, gh (authenticated), configured harness command on PATH.
  */
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { parseHarnessCommand } from "../lib/harness-command";
 import { evaluateFixPassCompletion, evaluateReviewGateEligibility, hasNewDurableDisposition, recordFailedAttempt, type AttemptState, type BlockingFinding, type CorrectiveReview } from "../lib/review-gate-eligibility";
 import { parseGateComment, parseGateReviewMetadata, reviewerLogins, type Comment, type GateComment } from "../lib/verdict";
 
@@ -26,6 +28,12 @@ const REPO = process.env.RG_REPO; // e.g. "OWNER/REPO"
 const STATE_PATH =
   process.env.RG_STATE_PATH ??
   `${process.env.HOME}/.local/state/review-gate/actioned.json`;
+const parsedHarnessCommand = parseHarnessCommand(process.env.RG_HARNESS_COMMAND);
+if (!parsedHarnessCommand.ok) {
+  console.error(parsedHarnessCommand.error);
+  process.exit(1);
+}
+const HARNESS_COMMAND = parsedHarnessCommand.command;
 
 const DEFAULT_STALE_IN_PROGRESS_TIMEOUT_MS = 30 * 60 * 1000;
 const MIN_STALE_IN_PROGRESS_TIMEOUT_MS = 5 * 60 * 1000;
@@ -215,9 +223,17 @@ function nowMs(): number {
   return Date.now();
 }
 
+function redactSensitiveText(value: string): string {
+  return value
+    .replace(/(Authorization\s*[:=]\s*Bearer\s+)[^\s"'`,;]+/gi, "$1[REDACTED]")
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+    .replace(/((?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|credential|credentials|authorization)["']?)\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}"']+)/gi, "$1[REDACTED]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED]");
+}
+
 function sanitizeText(value: string): string {
   const firstLine = value.split(/\r?\n/).find((line) => line.trim().length > 0) ?? value;
-  return firstLine.trim().slice(0, 500);
+  return redactSensitiveText(firstLine.trim()).slice(0, 500);
 }
 
 function sanitizeError(error: unknown): string {
@@ -233,6 +249,151 @@ function sanitizeError(error: unknown): string {
   if (typeof error === "string" && error.trim()) return sanitizeText(error);
 
   return "unknown error";
+}
+
+type HarnessFailureKind = "unavailable" | "auth" | "usage" | "failed";
+
+class HarnessPassError extends Error {
+  readonly kind: HarnessFailureKind;
+  readonly exitCode: number | null;
+
+  constructor(kind: HarnessFailureKind, message: string, exitCode: number | null) {
+    super(message);
+    this.name = "HarnessPassError";
+    this.kind = kind;
+    this.exitCode = exitCode;
+  }
+}
+
+function rawErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const parts: string[] = [];
+    for (const key of ["stderr", "stdout"] as const) {
+      const value = (error as Record<string, unknown>)[key];
+      if (typeof value === "string") parts.push(value);
+      else if (Buffer.isBuffer(value)) parts.push(value.toString("utf8"));
+    }
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string") parts.push(message);
+    return parts.join("\n");
+  }
+  return typeof error === "string" ? error : "";
+}
+
+type HarnessFailureClassification = {
+  kind: HarnessFailureKind;
+  code: string | null;
+};
+
+const STRUCTURED_AUTH_CODES = new Set([
+  "authentication_error",
+  "auth_error",
+  "unauthorized",
+  "invalid_api_key",
+  "invalid_credentials",
+  "login_required",
+  "not_logged_in",
+  "token_expired",
+  "permission_denied",
+]);
+const STRUCTURED_USAGE_CODES = new Set([
+  "usage_limit_reached",
+  "usage_limit_exceeded",
+  "usage_exhausted",
+  "quota_exceeded",
+  "insufficient_quota",
+  "plan_limit_reached",
+  "plan_exhausted",
+  "billing_hard_limit_reached",
+  "rate_limit_exceeded",
+  "too_many_requests",
+]);
+const STRUCTURED_UNAVAILABLE_CODES = new Set([
+  "command_not_found",
+  "command_unavailable",
+  "harness_unavailable",
+  "executable_not_found",
+  "not_executable",
+]);
+
+function collectStructuredErrorCodes(text: string): string[] {
+  const codes = new Set<string>();
+  const visit = (value: unknown, depth = 0): void => {
+    if (depth > 8 || value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (typeof value !== "object") return;
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      const normalizedKey = key.toLowerCase();
+      if (typeof nested === "string" && ["type", "code", "error", "error_type", "reason", "name"].includes(normalizedKey)) {
+        const token = nested.trim().toLowerCase();
+        if (token) codes.add(token);
+      } else if (nested && typeof nested === "object") {
+        visit(nested, depth + 1);
+      }
+    }
+  };
+
+  const candidates = new Set<string>();
+  const trimmed = text.trim();
+  if (trimmed) candidates.add(trimmed);
+  for (const line of text.split(/\r?\n/)) {
+    const candidate = line.trim();
+    if (candidate.startsWith("{") || candidate.startsWith("[")) candidates.add(candidate);
+  }
+  for (const candidate of candidates) {
+    try {
+      visit(JSON.parse(candidate));
+    } catch {
+      continue;
+    }
+  }
+  return [...codes];
+}
+
+function classifyHarnessFailure(error: unknown): HarnessFailureClassification {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") {
+    return { kind: "unavailable", code: String(code) };
+  }
+
+  const status = exitCodeFrom(error);
+  if (status === 126 || status === 127) return { kind: "unavailable", code: String(status) };
+  if (status === 401 || status === 403) return { kind: "auth", code: String(status) };
+  if (status === 429) return { kind: "usage", code: String(status) };
+
+  const text = rawErrorText(error);
+  const structuredCodes = collectStructuredErrorCodes(text);
+  const structuredUsage = structuredCodes.find((token) => STRUCTURED_USAGE_CODES.has(token));
+  if (structuredUsage) return { kind: "usage", code: structuredUsage };
+  const structuredAuth = structuredCodes.find((token) => STRUCTURED_AUTH_CODES.has(token));
+  if (structuredAuth) return { kind: "auth", code: structuredAuth };
+  const structuredUnavailable = structuredCodes.find((token) => STRUCTURED_UNAVAILABLE_CODES.has(token));
+  if (structuredUnavailable) return { kind: "unavailable", code: structuredUnavailable };
+
+  if (/not logged in|please (?:run )?[^\n]*login|login required|authentication (?:failed|required|error)|unauthorized|invalid[ _-]?api[ _-]?key|api key (?:missing|invalid|expired)|token[ _-]?(?:expired|invalid)|credentials? (?:missing|invalid|expired)|\b401\b/i.test(text)) {
+    return { kind: "auth", code: null };
+  }
+  if (/usage[ _-]?(?:limit|exhausted)|plan[ _-]?(?:limit|exhausted)|quota[ _-]?(?:exceeded|exhausted|limit)|limit[ _-]?reached|out of credits|credits? exhausted|weekly limit|5-hour limit|too many requests|\b429\b|rate[ _-]?limit/i.test(text)) {
+    return { kind: "usage", code: null };
+  }
+  return { kind: "failed", code: null };
+}
+
+function safeHarnessFailureMessage(classification: HarnessFailureClassification, exitCode: number | null): string {
+  const base =
+    classification.kind === "unavailable"
+      ? "configured harness executable is unavailable"
+      : classification.kind === "auth"
+        ? "configured harness reported an authentication failure"
+        : "configured harness reported plan or usage exhaustion";
+  const details = [
+    classification.code ? `code=${classification.code}` : null,
+    exitCode !== null ? `exit=${exitCode}` : null,
+  ].filter(Boolean);
+  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
 }
 
 function exitCodeFrom(error: unknown): number | null {
@@ -323,6 +484,25 @@ function saveState(s: State): void {
 
 // --- action -------------------------------------------------------------------
 
+// Single configured command surface for automated fix dispatch (reviews run through codex-gate).
+function dispatchHarnessPass(prompt: string): void {
+  try {
+    const out = execFileSync(HARNESS_COMMAND.executable, [...HARNESS_COMMAND.args, prompt], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      cwd: process.env.RG_WORKDIR ?? process.cwd(),
+    });
+    console.log(out);
+  } catch (error) {
+    const classification = classifyHarnessFailure(error);
+    const exitCode = exitCodeFrom(error);
+    const message = classification.kind === "failed"
+      ? sanitizeError(error)
+      : safeHarnessFailureMessage(classification, exitCode);
+    throw new HarnessPassError(classification.kind, message, exitCode);
+  }
+}
+
 function triggerFixPass(pr: PR): void {
   const prompt =
     `A review-gate verdict on PR #${pr.number} in ${REPO} is needs-fix ` +
@@ -331,19 +511,13 @@ function triggerFixPass(pr: PR): void {
     `from-pr-review to the fix-now findings, push, and reply per thread. ` +
     `Do not merge. Follow the review-gate verdict-contract.`;
 
-  // opencode run <prompt> — one-shot session in the repo working dir.
   // The poller persists its own state; capture the worker's output for logging.
-  const out = execFileSync("opencode", ["run", prompt], {
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8",
-    cwd: process.env.RG_WORKDIR ?? process.cwd(),
-  });
-  console.log(out);
+  dispatchHarnessPass(prompt);
 }
 
 // --- main ---------------------------------------------------------------------
 
-function main(): void {
+function main(): number {
   reviewerLogins();
   const state = loadState();
   const now = nowMs();
@@ -453,16 +627,29 @@ function main(): void {
       saveState(state);
     } catch (error) {
       const failedAt = nowMs();
+      if (error instanceof HarnessPassError && error.kind !== "failed") {
+        state[key] = {
+          ...state[key],
+          ...recordFailedAttempt(state[key], failedAt, true),
+          updatedAt: failedAt,
+          exitCode: error.exitCode,
+          error: `harness-${error.kind}: ${error.message}`,
+        };
+        saveState(state);
+        console.error(`PR #${pr.number}: configured harness ${error.kind} failure: ${error.message}`);
+        return 1;
+      }
       state[key] = {
         ...state[key],
         ...recordFailedAttempt(state[key], failedAt),
         updatedAt: failedAt,
-        exitCode: exitCodeFrom(error),
-        error: sanitizeError(error),
+        exitCode: error instanceof HarnessPassError ? error.exitCode : exitCodeFrom(error),
+        error: error instanceof HarnessPassError ? error.message : sanitizeError(error),
       };
       saveState(state);
     }
   }
+  return 0;
 }
 
-main();
+process.exitCode = main();

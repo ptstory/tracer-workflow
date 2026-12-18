@@ -15,6 +15,8 @@
         <string>REPLACE_WITH_OWNER_REPO</string>
         <key>RG_WORKDIR</key>
         <string>REPLACE_WITH_WORKDIR</string>
+        <key>RG_HARNESS_COMMAND</key>
+        <string>["codex","exec"]</string>
         <key>TRACER_REVIEWER_LOGINS</key>
         <string>REPLACE_WITH_REVIEWER_LOGIN</string>
         <key>PATH</key>

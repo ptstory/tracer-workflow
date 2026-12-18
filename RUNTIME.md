@@ -11,6 +11,17 @@ This file records portable runtime constraints, not one deployment's current too
 | Review-gate execution | An adopter-selected review surface applying the canonical contract in `skills/review-gate/` |
 | Runtime automation | Optional integrations do not replace GitHub state or change workflow eligibility |
 
+## Runtime automation
+
+The review-gate poller is disabled. It is an optional integration and does not
+change workflow protocol or GitHub authority. The poller dispatches fixes only;
+reviews run through `codex-gate`. Adopters that enable the poller configure one
+command surface with `RG_HARNESS_COMMAND` (a JSON array of non-empty strings);
+the documented default is `codex exec`, used for automated fix dispatch.
+Unavailable commands, authentication failures, and plan or usage exhaustion stop
+the run and are reported; no fallback to another harness, provider, model, or
+paid billing path is permitted.
+
 ## Rules
 
 - Product choices belong in an adopter's deployment configuration when swapping them does not change Tracer semantics.

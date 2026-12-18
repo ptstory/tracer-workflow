@@ -70,8 +70,8 @@ lint or build commands here if the repository introduces them.
 - Bun is inferred from `#!/usr/bin/env bun`, `bun:test` imports, and tooling
   READMEs; TODO: confirm the supported Bun version.
 - Baseline repository CLIs are `bun`, authenticated `gh`, and `git`.
-  Adopter-specific worker CLIs and runtime configuration are not defined by
-  this repository; tooling that has not yet been decoupled is tracked separately.
+  Adopter-specific worker CLIs and runtime configuration are supplied through
+  explicit environment variables documented in tooling READMEs.
 - The repository targets macOS launchd for documented background jobs; TODO:
   confirm supported operating systems beyond macOS.
 - `package.json` and `bun.lock` are present; CI installs dependencies with
@@ -107,7 +107,9 @@ lint or build commands here if the repository introduces them.
 
 ## Generated artifacts
 
-- `.slim/` is an ignored linked-worktree directory; do not commit it.
+- Linked worktrees may live outside the repository as sibling directories or in
+  an adopter-chosen in-repo directory such as `.worktrees/`; do not commit
+  worktree checkouts.
 - The unbacked-work monitor writes `scan.json` and `attention.md` under its
   configured external output directory, normally outside this repository.
 - The review-gate poller stores idempotency state under its configured external

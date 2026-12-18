@@ -147,6 +147,7 @@ function writeTooling(repoRoot: string): void {
     {
       RG_REPO: "acme/example-project",
       RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify(["codex", "exec"]),
       PATH: `${join(repoRoot, ".bun/bin")}:/usr/bin:/bin`,
       HOME: repoRoot,
     },
@@ -256,17 +257,18 @@ function writeInstalledLaunchdTargets(home: string, repoRoot: string, scriptRoot
   const launcherPath = join(scriptRoot, ".bun/bin/bun");
   writeExecutable(launcherPath, "#!/usr/bin/env bash\nexit 0\n");
   writeInstalledLaunchdPlist(home, "tooling/unbacked-work-monitor/com.tracer.unbacked-work-monitor.plist", join(scriptRoot, "tooling/unbacked-work-monitor/unbacked-work-monitor.ts"), launcherPath);
-  const opencodeBin = join(home, ".local/bin");
-  writeExecutable(join(opencodeBin, "opencode"), "#!/usr/bin/env bash\nexit 0\n");
-  writeExecutable(join(opencodeBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
-  writeExecutable(join(opencodeBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  const toolBin = join(home, ".local/bin");
+  writeExecutable(join(toolBin, "codex"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
   writePlist(
     join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
     join(scriptRoot, "tooling/review-gate-poller/poller.ts"),
     {
       RG_REPO: "acme/example-project",
       RG_WORKDIR: scriptRoot,
-      PATH: `${opencodeBin}:/usr/bin:/bin`,
+      RG_HARNESS_COMMAND: JSON.stringify(["codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
       HOME: home,
     },
     launcherPath,
@@ -291,10 +293,14 @@ function buildReportForOpenPullRequests(options: { openPullRequests?: unknown; p
   return { report, repoRoot };
 }
 
-function makeWorktreeRepoRoot(): { canonicalRoot: string; worktreeRoot: string; home: string } {
-  const canonicalRoot = sandbox();
-  const worktreeRoot = join(canonicalRoot, ".slim/worktrees/issue-36-tracer-doctor");
+function makeWorktreeRepoRoot(layout: "sibling" | "in-repo" = "sibling"): { canonicalRoot: string; worktreeRoot: string; home: string } {
+  const canonicalRoot = layout === "sibling" ? join(sandbox(), "tracer-workflow") : sandbox();
+  const worktreeRoot = layout === "sibling"
+    ? join(dirname(canonicalRoot), "tracer-workflow-issue-36-tracer-doctor")
+    : join(canonicalRoot, ".worktrees/issue-36-tracer-doctor");
+  mkdirSync(join(canonicalRoot, ".git/worktrees/issue-36-tracer-doctor"), { recursive: true });
   mkdirSync(worktreeRoot, { recursive: true });
+  writeText(join(worktreeRoot, ".git"), `gitdir: ${join(canonicalRoot, ".git/worktrees/issue-36-tracer-doctor")}\n`);
   const home = join(sandbox(), "home");
   mkdirSync(home, { recursive: true });
   return { canonicalRoot, worktreeRoot, home };
@@ -687,8 +693,8 @@ Pick the next ready-for-agent issue.
   expect(finding?.observed).toContain(realpathSync(join(other.repoRoot, "skills/next")));
 });
 
-test("runtime skill wiring and launchd paths accept canonical checkout targets from a worktree", () => {
-  const { canonicalRoot, worktreeRoot, home } = makeWorktreeRepoRoot();
+test.each(["sibling", "in-repo"] as const)("runtime skill wiring and launchd paths accept canonical checkout targets from a %s worktree", (layout) => {
+  const { canonicalRoot, worktreeRoot, home } = makeWorktreeRepoRoot(layout);
   writeSkills(
     canonicalRoot,
     `---
@@ -953,11 +959,13 @@ test("doctor findings use exactly one action each", () => {
 
 test("review-gate poller reports a missing RG_WORKDIR separately from its script path", () => {
   const { repoRoot, home } = makeRepoRoot();
-  const opencodeBin = sandbox();
+  const toolBin = sandbox();
   writeCleanBaseline(repoRoot);
   makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
   writeInstalledLaunchdTargets(home, repoRoot);
-  writeExecutable(join(opencodeBin, "opencode"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "codex"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
 
   writePlist(
     join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
@@ -965,7 +973,8 @@ test("review-gate poller reports a missing RG_WORKDIR separately from its script
     {
       RG_REPO: "acme/example-project",
       RG_WORKDIR: join(repoRoot, "missing-workdir"),
-      PATH: `${opencodeBin}:/usr/bin:/bin`,
+      RG_HARNESS_COMMAND: JSON.stringify(["codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
       HOME: home,
     },
     join(repoRoot, ".bun/bin/bun"),
@@ -985,7 +994,7 @@ test("review-gate poller reports missing gh on PATH separately from its script p
   makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
   writeInstalledLaunchdTargets(home, repoRoot);
   const toolBin = join(home, ".local/test-bin");
-  writeExecutable(join(toolBin, "opencode"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "codex"), "#!/usr/bin/env bash\nexit 0\n");
   writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
 
   writePlist(
@@ -994,6 +1003,7 @@ test("review-gate poller reports missing gh on PATH separately from its script p
     {
       RG_REPO: "acme/example-project",
       RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify(["codex", "exec"]),
       PATH: `${toolBin}:${join(repoRoot, ".bun/bin")}`,
       HOME: home,
     },
@@ -1006,6 +1016,181 @@ test("review-gate poller reports missing gh on PATH separately from its script p
   expect(finding).toMatchObject({ severity: "error" });
   expect(finding?.expected).toContain("gh");
   expect(finding?.observed).toContain("PATH=");
+});
+
+test("doctor validates configured poller harness on a Crush-only PATH without opencode", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/crush-only-bin");
+  writeExecutable(join(toolBin, "crush"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify(["crush", "run", "--fast"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+
+  expect(report.findings.some((item: any) => item.observed.toLowerCase().includes("opencode"))).toBe(false);
+  expect(report.findings.some((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist")).toBe(false);
+  expect(report.summary).toEqual({ errors: 0, warnings: 0 });
+});
+
+test("doctor reports a missing configured harness executable", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/no-harness-bin");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify(["codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+  const finding = report.findings.find((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist" && item.expected.includes("codex"));
+
+  expect(finding).toMatchObject({ severity: "error" });
+  expect(finding?.observed).toContain("PATH=");
+  expect(finding?.action).toContain("codex");
+  expect(finding?.action.toLowerCase()).not.toContain("opencode");
+});
+
+test("doctor reports invalid RG_HARNESS_COMMAND configuration", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: "codex exec",
+      PATH: `${join(home, ".local/bin")}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+  const finding = report.findings.find((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist" && item.expected.includes("RG_HARNESS_COMMAND"));
+
+  expect(finding).toMatchObject({ severity: "error" });
+  expect(finding?.observed).toContain("must be a valid JSON array");
+});
+
+test.each(["explicit-path", "path-lookup"] as const)("doctor rejects a directory harness executable from %s", (mode) => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/directory-harness-bin");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  const directoryHarness = join(toolBin, "codex");
+  mkdirSync(directoryHarness, { recursive: true });
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify([mode === "explicit-path" ? directoryHarness : "codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+  const finding = report.findings.find((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist" && item.expected.includes("codex"));
+
+  expect(finding).toMatchObject({ severity: "error" });
+  expect(finding?.observed).toContain("PATH=");
+});
+
+test.each(["explicit-path", "path-lookup"] as const)("doctor accepts a symlinked runnable harness executable from %s", (mode) => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const toolBin = join(home, ".local/symlink-harness-bin");
+  writeExecutable(join(toolBin, "gh"), "#!/usr/bin/env bash\nexit 0\n");
+  writeExecutable(join(toolBin, "git"), "#!/usr/bin/env bash\nexit 0\n");
+  const realHarness = join(home, ".local/harness-target/codex-real");
+  writeExecutable(realHarness, "#!/usr/bin/env bash\nexit 0\n");
+  const symlinkHarness = join(toolBin, "codex");
+  symlinkSync(realHarness, symlinkHarness);
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      RG_HARNESS_COMMAND: JSON.stringify([mode === "explicit-path" ? symlinkHarness : "codex", "exec"]),
+      PATH: `${toolBin}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+
+  expect(report.findings.some((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist")).toBe(false);
+  expect(report.summary).toEqual({ errors: 0, warnings: 0 });
+});
+
+test("doctor validates the default codex exec harness when RG_HARNESS_COMMAND is unset", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  writePlist(
+    join(home, "Library/LaunchAgents/com.tracer.review-gate-poller.plist"),
+    join(repoRoot, "tooling/review-gate-poller/poller.ts"),
+    {
+      RG_REPO: "acme/example-project",
+      RG_WORKDIR: repoRoot,
+      PATH: `${join(home, ".local/bin")}:/usr/bin:/bin`,
+      HOME: home,
+    },
+    join(repoRoot, ".bun/bin/bun"),
+  );
+
+  const report = (buildDoctorReport as any)([repoRoot], home, makeDoctorDeps());
+
+  expect(report.findings.some((item: any) => item.component === "launchd:com.tracer.review-gate-poller.plist")).toBe(false);
+});
+
+test("checked-in review-gate poller plist configures codex exec without opencode", () => {
+  const plist = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../tooling/review-gate-poller/com.tracer.review-gate-poller.plist"), "utf8");
+
+  expect(plist).toContain("<key>RG_HARNESS_COMMAND</key>");
+  expect(plist).toContain('["codex","exec"]');
+  expect(plist.toLowerCase()).not.toContain("opencode");
 });
 
 test("filesystem inspection failures stay scoped and later checks still run", () => {
