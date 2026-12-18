@@ -112,8 +112,11 @@ line above stays exactly as templated.
 - model: <executor model, per the routing source>
 - reasoning effort: <effort, per the routing source>
 - session: <fresh | resumed>
+- diagnosis:
+  - <blocking target> — <category> — <evidence link or quoted line>
 - substantive failed heads: <count>
 - routing rationale: <one line>
+- owner decision: <only when a stop category is present>
 ```
 
 Apply the adopter's authoritative runtime-routing source for each repository.
@@ -136,6 +139,52 @@ reviewer-execution failures, and verdicts whose `blocking-set` is exactly
 `PR body`; a PR-body-only verdict being emitted adds 0. State the count
 and a one-line routing rationale that names the rule the routing source
 supplied for this round.
+
+The `diagnosis:` entry is required. It holds one line per blocking finding,
+in the form `<blocking target> — <category> — <evidence link or quoted line>`,
+where the target is spelled exactly as in `blocking-set` and every
+`blocking-set` target has at least one line. Each category comes from this
+list, and its test is the one sentence beside it:
+
+- `implementation-defect`: the code or tests at this head do not do what a
+  clear requirement asks, and the fixer can correct that in this repository.
+- `fundamental-semantic`: the change breaks a semantic, canonical-identity,
+  cross-system integration or contract property that a clear criterion states.
+  Its evidence starts with `criterion:` and quotes or links that criterion;
+  without a cited clear criterion it is `ambiguous-requirement`.
+- `metadata-evidence`: only the PR body, evidence bundle, links or other
+  metadata are wrong or missing, and the change itself is not at fault.
+- `reviewer-error`: the failure comes from the review itself, such as a
+  misread requirement, a wrong earlier finding or broken review tooling, not
+  from the change.
+- `missing-prerequisite`: the fix needs something outside this PR that does
+  not exist yet and the fixer cannot create, such as an unmerged dependency,
+  access, data or configuration.
+- `inadequate-instructions`: the issue, brief or handoff did not give the
+  fixer what it needed, and a clearer instruction, not a stronger model, would
+  fix it.
+- `ambiguous-requirement`: the criterion the finding relies on is unclear,
+  contradictory or amended, so a correct fix cannot be read from the binding
+  scope.
+- `architectural`: a correct fix needs a design or structural change beyond
+  this PR's scope.
+- `human-decision`: the fix needs a product, policy, scope or authority
+  decision that only the owner can make.
+
+The diagnosis decides the count. A head counts only if at least one blocking
+finding is `implementation-defect` or `fundamental-semantic`; when findings are
+mixed, such a finding governs. The exclusions above still apply. Apply the
+adopter's routing source to the diagnoses, not to severity alone: an ordinary
+high-severity `implementation-defect` does not by itself allow escalation, and
+the handoff names an escalation model only when the routing source allows
+escalation for that diagnosis and count.
+
+If any blocking finding is a stop category (`missing-prerequisite`,
+`ambiguous-requirement`, `architectural`, `human-decision`), the handoff names no
+model: it writes `model: none (no escalation, owner decision)` and adds an
+`owner decision:` line saying what the owner must decide before another fix
+pass. Worked cases are in `verdict-examples.md` under "Fixer handoff diagnosis
+cases".
 
 ## Verdict comments are append-only
 
