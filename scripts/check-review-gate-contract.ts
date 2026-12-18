@@ -360,6 +360,37 @@ export function validateDiagnosisRules(sources: ContractSources): Issue[] {
   return issues;
 }
 
+const DIRECTORY_MARKER_SNIPPETS = [
+  "never a bare directory path",
+  "the trailing slash is the only directory marker",
+  "a marked directory target is not actionable",
+];
+
+// Issue #334: a target is a directory only when it carries a trailing slash. The contract,
+// PROMPT and examples must say so, and must no longer forbid every trailing-slash path.
+export function validateDirectoryMarkerRules(sources: ContractSources): Issue[] {
+  const issues: Issue[] = [];
+  const snippets = DIRECTORY_MARKER_SNIPPETS.map((snippet) => ({ field: "directory marker", snippet, message: `missing directory marker rule: ${snippet}` }));
+  for (const [file, text] of [
+    ["skills/review-gate/references/verdict-contract.md", sources.contractText],
+    ["skills/review-gate/PROMPT.md", sources.promptText],
+  ] as const) {
+    issues.push(...validateTextSnippets(file, text, snippets));
+    if (normalizeWhitespace(text).includes("never a bare directory or trailing-slash path")) {
+      issues.push({ file, field: "directory marker", message: "still forbids every trailing-slash path, which is now the directory marker" });
+    }
+  }
+  const examplesFile = "skills/review-gate/references/verdict-examples.md";
+  const section = sources.examplesText.slice(Math.max(0, sources.examplesText.indexOf("## Directory targets")));
+  if (!sources.examplesText.includes("## Directory targets")) {
+    issues.push({ file: examplesFile, field: "directory marker", message: "missing the Directory targets section" });
+  }
+  for (const snippet of ["blocking-set: docs.md/\n", "- [high] [fix-now] docs.md/ — ", "blocking-set: docs.md/index.md"]) {
+    if (!section.includes(snippet)) issues.push({ file: examplesFile, field: "directory marker", message: `Directory targets section is missing ${JSON.stringify(snippet.trim())}` });
+  }
+  return issues;
+}
+
 export function readContractSources(): ContractSources {
   const gpt = currentGptInstructionsText();
   return {
@@ -671,7 +702,7 @@ function validateFindingTargetRules(blocks: string[], contractText: string, prom
     },
     {
       field: "finding targets",
-      snippet: "never a bare directory or trailing-slash path",
+      snippet: "never a bare directory path",
       message: "missing bare-directory blocking target prohibition",
     },
     {
@@ -713,7 +744,7 @@ function validateFindingTargetRules(blocks: string[], contractText: string, prom
     },
     {
       field: "finding targets",
-      snippet: "never a bare directory or trailing-slash path",
+      snippet: "never a bare directory path",
       message: "missing prompt bare-directory prohibition",
     },
   ]));
@@ -865,6 +896,7 @@ function main(): void {
   );
 
   const issues: Issue[] = [
+    ...validateDirectoryMarkerRules(readContractSources()),
     ...validateContractPrompt(requiredFields, conditionalFields, promptText),
     ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, [
       {

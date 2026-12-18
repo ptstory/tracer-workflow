@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { buildGateFindingLedger } from "./gate-finding-ledger";
 
@@ -96,70 +97,52 @@ describe("buildGateFindingLedger", () => {
     }
   });
 
-  test("rejects a missing directory whose name ends in a recognized file extension", () => {
-    // Gate 329 round-2 finding 3 reproduction: a suffix alone is not file intent when the
-    // finding itself says the target is a directory.
-    const expectAmbiguous = (result: ReturnType<typeof build>, target: string) => {
-      expect(result.kind).toBe("unresolved");
-      if (result.kind !== "unresolved") return;
-      expect(result.issues.some((issue) => issue.code === "ambiguous-target" && issue.target === target)).toBe(true);
-    };
-    expectAmbiguous(build(verdictBody("needs-fix", "docs.md", {
-      spec: ["- [high] [fix-now] docs.md — Create the missing docs.md directory."],
-    }), { repositoryFiles: ["src/api.ts"] }), "docs.md");
-    expectAmbiguous(build(verdictBody("needs-fix", "docs.md", {
-      spec: ["- [high] [fix-now] docs.md — Create the missing docs.md directory."],
-    })), "docs.md");
-    expectAmbiguous(build(verdictBody("needs-fix", "guides/notes.json", {
-      spec: ["- [high] [fix-now] `guides/notes.json` — add a folder named `notes.json` for the per-guide notes."],
-    }), { repositoryFiles: ["src/api.ts"] }), "guides/notes.json");
-    expectAmbiguous(build(verdictBody("needs-fix", "assets.yaml", {
-      spec: ["- [medium] [fix-now] assets.yaml — create assets.yaml/ and move the fixtures into it."],
-    }), { repositoryFiles: ["src/api.ts"] }), "assets.yaml");
+  test("refuses a target marked as a directory by its trailing slash, with or without tree evidence", () => {
+    // Issue #334 rows 1 and 2, with the directory targets carrying the marker.
+    for (const wording of ["Create docs.md as directory.", "Create a directory at docs.md and put the pages inside it."]) {
+      for (const repositoryFiles of [["src/api.ts"], undefined]) {
+        const result = build(verdictBody("needs-fix", "docs.md/", {
+          spec: [`- [high] [fix-now] docs.md/ — ${wording}`],
+        }), repositoryFiles === undefined ? {} : { repositoryFiles });
+        expect(result.kind).toBe("unresolved");
+        if (result.kind !== "unresolved") continue;
+        const issue = result.issues.find((candidate) => candidate.target === "docs.md/");
+        expect(issue?.code).toBe("invalid-target");
+        expect(issue?.detail).toContain("marked as a directory by its trailing slash");
+      }
+    }
+  });
 
-    // Legitimate file creation and existing tracked files stay actionable.
-    const creation = build(verdictBody("needs-fix", ".impeccable/config.json", {
-      spec: ["- [high] [fix-now] .impeccable/config.json — create the missing .impeccable directory with this tracked file."],
-    }), { repositoryFiles: ["src/api.ts"] });
-    expect(creation.kind).toBe("ok");
-    const newDoc = build(verdictBody("needs-fix", "docs/new-guide.md", {
-      spec: ["- [medium] [fix-now] docs/new-guide.md — add the guide under the docs directory."],
-    }), { repositoryFiles: ["docs/index.md", "src/api.ts"] });
-    expect(newDoc.kind).toBe("ok");
+  test("treats an unmarked target as a file, whatever the finding's wording says about directories", () => {
+    // Issue #334 rows 3 and 4: the wording mentions a directory but the target carries no marker.
+    const rows: Array<[string, string, string[]]> = [
+      ["docs.md", "Create docs.md as a regular Markdown file; docs.md is not a directory.", ["src/api.ts"]],
+      ["docs/guide.md", "Create the file docs/guide.md; the existing archive/guide.md/ directory is unrelated.", ["archive/guide.md/notes.txt", "src/api.ts"]],
+      // Wording that the removed prose matcher refused: the target is unmarked, so it is a file to create.
+      ["docs.md", "Create docs.md as a directory.", ["src/api.ts"]],
+      ["docs.md", "Create the missing docs.md directory.", []],
+      ["guides/notes.json", "add a folder named `notes.json` for the per-guide notes.", ["src/api.ts"]],
+      ["assets.yaml", "create assets.yaml/ and move the fixtures into it.", ["src/api.ts"]],
+      ["docs/new-guide.md", "add the guide under the docs directory.", ["docs/index.md", "src/api.ts"]],
+      [".impeccable/config.json", "create the missing .impeccable directory with this tracked file.", ["src/api.ts"]],
+    ];
+    for (const [target, wording, repositoryFiles] of rows) {
+      const result = build(verdictBody("needs-fix", target, {
+        spec: [`- [high] [fix-now] ${target} — ${wording}`],
+      }), { repositoryFiles });
+      expect({ target, wording, kind: result.kind }).toEqual({ target, wording, kind: "ok" });
+    }
     const trackedExtensionless = build(verdictBody("needs-fix", "Makefile", {
       spec: ["- [medium] [fix-now] Makefile — the test target skips the tooling directory."],
     }), { repositoryFiles: ["Makefile", "src/api.ts"] });
     expect(trackedExtensionless.kind).toBe("ok");
   });
 
-  test("reads directory intent from nearby wording without rejecting file targets named beside a directory", () => {
-    // Cases from the pre-push break-it pass on the Gate 329 round-2 fixes.
-    const one = (target: string, wording: string) => build(verdictBody("needs-fix", target, {
-      spec: [`- [high] [fix-now] ${target} — ${wording}`],
-    }), { repositoryFiles: ["src/api.ts"] });
-    for (const wording of [
-      "Create docs.md as a directory.",
-      "docs.md must be a directory, not a file.",
-      "Create the docs.md subdirectory.",
-      "Create the docs.md subfolder.",
-      "Create docs.md (a directory) for the pages.",
-      "Create a new directory, docs.md, for the pages.",
-      "Create folder docs.md.",
-      "Create the directory `docs.md`.",
-    ]) {
-      const result = one("docs.md", wording);
-      expect(result.kind === "unresolved" && result.issues.some((issue) => issue.code === "ambiguous-target" && issue.target === "docs.md")).toBe(true);
-    }
-    for (const [target, wording] of [
-      ["docs/guide.md", "Add to the docs folder guide.md describing setup."],
-      ["scripts/deploy.sh", "Create in the scripts dir deploy.sh to run the release."],
-      ["docs/README.md", "Each directory README.md must link back to the index."],
-      ["docs/README.md", "README.md in the docs directory must link back to the index."],
-      ["docs/guide.md", "add docs/guide.md to the docs directory."],
-      ["src/dir.ts", "Create src/dir.ts with the dir helper."],
-    ] as const) {
-      expect(one(target, wording).kind).toBe("ok");
-    }
+  test("the ledger reads no directory words from finding prose", () => {
+    const source = readFileSync(new URL("./gate-finding-ledger.ts", import.meta.url), "utf8");
+    expect(source).not.toContain("wordingNamesTargetAsDirectory");
+    expect(source).not.toMatch(/director(?:y|ies)\|/);
+    expect(source).not.toMatch(/folders?\|/);
   });
 
   test("rejects existing and missing bare directory targets without a slash while preserving extensionless files", () => {

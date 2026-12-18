@@ -29,8 +29,11 @@ Required fields immediately below the marker:
   than a repository file. A repository-relative target may name a file that does
   not exist at the reviewed head; for a missing directory, name at least one
   intended tracked file path inside it (for example `.impeccable/config.json` for
-  a missing `.impeccable/` directory), never a bare directory or trailing-slash
-  path. Required for `blocked` and `needs-fix` when such findings exist, and
+  a missing `.impeccable/` directory), never a bare directory path. When a
+  finding's target is itself a directory, write it with a trailing slash (for
+  example `docs.md/`): the trailing slash is the only directory marker, a target
+  without one is read as a file path whatever the finding's wording says, and a
+  marked directory target is not actionable. Required for `blocked` and `needs-fix` when such findings exist, and
   empty only when there are no `fix-now` findings.
 - `next-action:` — one concrete copy-pasteable command or invocation for the
   verdict state; never empty on newly emitted verdicts. Historical verdicts
