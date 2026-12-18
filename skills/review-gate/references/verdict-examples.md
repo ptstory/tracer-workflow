@@ -522,6 +522,38 @@ next-action: gh pr view 21 --web
 - next eligible ready-for-agent issue
 ```
 
+## Directory targets
+
+A trailing slash is the only way a finding marks its target as a directory.
+The fixer's ledger does not read directory words in the finding's prose, so a
+target without the slash is a file path, and a marked directory target is not
+actionable. To have the fixer create a missing directory, name an intended
+tracked file inside it.
+
+A directory the finding means as a directory, which the ledger refuses:
+
+```text
+blocking-set: docs.md/
+
+- [high] [fix-now] docs.md/ — Create docs.md as a directory for the guide pages.
+```
+
+The same need written so the fixer can act on it:
+
+```text
+blocking-set: docs.md/index.md
+
+- [high] [fix-now] docs.md/index.md — Create the docs.md directory with this index page.
+```
+
+A file target whose wording mentions a directory stays a file:
+
+```text
+blocking-set: docs/guide.md
+
+- [medium] [fix-now] docs/guide.md — Create the file docs/guide.md; the existing archive/guide.md/ directory is unrelated.
+```
+
 ## Fixer handoff diagnosis cases
 
 Each case shows the blocking set and the prior counted-head total the reviewer
