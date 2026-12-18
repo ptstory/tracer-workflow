@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { latestConformingGateVerdict, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
+import { identityKey, verdictRecordIdentity } from "../lib/review-record-identity";
+import { formatPrBodyCorrectionRecord } from "../lib/pr-body-correction-record";
 
 const PR_URL_PATTERN = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/;
 
@@ -19,7 +21,6 @@ type PullRequest = {
 };
 
 type PullRequestTarget = { owner: string; repository: string; number: number };
-type VerdictRecordIdentity = { author: string; bodyHash: string; commentedAt: string; url: string; headSha: string };
 
 function parsePullRequestUrl(value: string): { owner: string; repository: string; number: number } {
   const match = value.match(PR_URL_PATTERN);
@@ -52,21 +53,6 @@ function currentGateVerdict(pullRequest: PullRequest, target: PullRequestTarget)
   return selected?.verdict.headSha === pullRequest.headRefOid.toLowerCase() ? selected : null;
 }
 
-function verdictRecordIdentity(comment: ReviewComment, headSha: string): VerdictRecordIdentity {
-  if (!comment.author?.login || !comment.url) throw new Error("The trusted verdict identity is incomplete");
-  return {
-    author: comment.author.login.toLowerCase(),
-    bodyHash: createHash("sha256").update(comment.body).digest("hex"),
-    commentedAt: comment.createdAt,
-    url: comment.url,
-    headSha: headSha.toLowerCase(),
-  };
-}
-
-function identityKey(identity: VerdictRecordIdentity): string {
-  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-}
-
 function latestVerdictIdentity(pullRequest: PullRequest, target: PullRequestTarget): string | null {
   const current = currentGateVerdict(pullRequest, target);
   return current ? identityKey(verdictRecordIdentity(current.source, current.verdict.headSha)) : null;
@@ -78,14 +64,9 @@ function currentActor(): string {
   return output.toLowerCase();
 }
 
-function escapeHtml(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
-function bodyDifference(beforeBody: string, afterBody: string): string {
+function assertSnapshotSize(beforeBody: string, afterBody: string): void {
   const record = `Before PR body:\n${beforeBody}\n\nAfter PR body:\n${afterBody}`;
   if (record.length > 50000) throw new Error("PR body snapshots are too large to record safely in one review comment");
-  return escapeHtml(record);
 }
 
 function lastUnparseableMarker(comments: ReviewComment[], headSha: string, pullRequestNumber: number): string {
@@ -211,9 +192,15 @@ function main(argv: string[] = process.argv.slice(2)): void {
       const actor = currentActor();
       const beforeBody = readFileSync(beforeBodyFile!, "utf8");
       if (beforeBody === pullRequest.body) throw new Error("The saved PR body is unchanged; no correction evidence was recorded");
-      const beforeHash = createHash("sha256").update(beforeBody).digest("hex");
-      const afterHash = createHash("sha256").update(pullRequest.body).digest("hex");
-      evidenceUrl = publishRecord(target, `<!-- review-gate-body-correction:${pullRequest.headRefOid}:${priorVerdictIdentity}:${beforeHash}:${afterHash} -->\n## Verified Review Gate PR-body correction\n\n- Prior trusted verdict: ${previousVerdict.url}\n- Reviewed head: ${pullRequest.headRefOid}\n- Previous PR body SHA-256: ${beforeHash}\n- Corrected PR body SHA-256: ${afterHash}\n- Record author: ${actor}\n- Exact changed lines are HTML-escaped below.\n\n${bodyDifference(beforeBody, pullRequest.body)}`, pullRequest, priorVerdictIdentity, actor);
+      assertSnapshotSize(beforeBody, pullRequest.body);
+      evidenceUrl = publishRecord(target, formatPrBodyCorrectionRecord({
+        headSha: pullRequest.headRefOid,
+        verdictIdentity: priorVerdictIdentity,
+        verdictUrl: previousVerdict.url,
+        actor,
+        beforeBody,
+        afterBody: pullRequest.body,
+      }), pullRequest, priorVerdictIdentity, actor);
       process.stdout.write(`Verified PR-body correction evidence: ${evidenceUrl}\n`);
     }
 

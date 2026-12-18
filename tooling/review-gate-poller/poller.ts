@@ -63,8 +63,8 @@ function openPRs(): PR[] {
   return JSON.parse(out);
 }
 
-type PRDetails = { labels: { name: string }[]; headRefOid: string };
-type ReviewComment = { user: { login: string } | null; body: string; created_at: string };
+type PRDetails = { labels: { name: string }[]; headRefOid: string; body?: string };
+type ReviewComment = { user: { login: string } | null; body: string; created_at: string; html_url?: string };
 
 function prDetails(n: number, includeComments = false): PRDetails & { comments?: Comment[] } {
   const out = gh([
@@ -74,9 +74,14 @@ function prDetails(n: number, includeComments = false): PRDetails & { comments?:
     "--repo",
     repo,
     "--json",
-    includeComments ? "labels,headRefOid,comments" : "labels,headRefOid",
+    includeComments ? "labels,headRefOid,comments,body" : "labels,headRefOid",
   ]);
   return JSON.parse(out) as PRDetails & { comments?: Comment[] };
+}
+
+function prBodyText(n: number): string | null {
+  const parsed = JSON.parse(gh(["pr", "view", String(n), "--repo", repo, "--json", "body"])) as { body?: unknown };
+  return typeof parsed.body === "string" ? parsed.body : null;
 }
 
 function reviewThreadComments(pullRequestNumber: number): Comment[] {
@@ -86,6 +91,7 @@ function reviewThreadComments(pullRequestNumber: number): Comment[] {
     author: comment.user ? { login: comment.user.login } : null,
     body: comment.body,
     createdAt: comment.created_at,
+    ...(comment.html_url === undefined ? {} : { url: comment.html_url }),
   })));
 }
 
@@ -96,6 +102,7 @@ function inlineReviewComments(pullRequestNumber: number): Comment[] {
     author: comment.user ? { login: comment.user.login } : null,
     body: comment.body,
     createdAt: comment.created_at,
+    ...(comment.html_url === undefined ? {} : { url: comment.html_url }),
   })));
 }
 
@@ -155,17 +162,20 @@ function correctiveReviewHistory(comments: Comment[], pullRequestNumber: number,
   return history;
 }
 
-function blockingFindingsForVerdict(comments: Comment[], verdict: GateComment, pullRequestNumber: number, trustedLogins: readonly string[]): BlockingFinding[] | null {
+// Returns the trusted verdict comment the fix pass is dispatched for, with its blocking
+// findings. The source comment is passed through to completion so a same-head PR-body
+// correction can only be credited against this exact verdict.
+function blockingFindingsForVerdict(comments: Comment[], verdict: GateComment, pullRequestNumber: number, trustedLogins: readonly string[]): { blockingFindings: BlockingFinding[]; source: Comment } | null {
   const matches = comments.flatMap((comment) => {
     if (!comment.author?.login || !trustedLogins.some((login) => login.trim().toLowerCase() === comment.author?.login.toLowerCase())) return [];
     const parsed = parseGateComment([comment], { pullRequestNumber, trustedReviewerLogins: trustedLogins });
     const metadata = parseGateReviewMetadata(comment.body);
     if (parsed.kind !== "parsed" || !metadata || parsed.verdict.headSha !== verdict.headSha || parsed.verdict.verdict !== "needs-fix") return [];
-    return [{ commentedAt: parsed.verdict.commentedAt, blockingFindings: metadata.blockingFindings, blockingFindingsComplete: metadata.blockingFindingsComplete }];
+    return [{ commentedAt: parsed.verdict.commentedAt, blockingFindings: metadata.blockingFindings, blockingFindingsComplete: metadata.blockingFindingsComplete, source: comment }];
   }).sort((left, right) => left.commentedAt.localeCompare(right.commentedAt));
   const latest = matches.at(-1);
-  if (!latest || !latest.blockingFindingsComplete) return null;
-  return latest.blockingFindings;
+  if (!latest || !latest.blockingFindingsComplete || latest.commentedAt !== verdict.commentedAt) return null;
+  return { blockingFindings: latest.blockingFindings, source: latest.source };
 }
 
 function authenticatedLogin(): string {
@@ -192,6 +202,7 @@ function parseAttempt(record: StateRecord | null): AttemptState | null {
     attempts: record.attempts,
     lastAttemptAt: record.lastAttemptAt,
     nextRetryAt: record.nextRetryAt,
+    ...(record.verdictKey === undefined ? {} : { verdictKey: record.verdictKey }),
   };
 }
 
@@ -287,6 +298,7 @@ function normalizeRecord(raw: unknown): StateRecord | null {
     exitCode: typeof record.exitCode === "number" ? record.exitCode : null,
     error: typeof record.error === "string" ? record.error : null,
     resultingSha: typeof record.resultingSha === "string" ? record.resultingSha : null,
+    ...(typeof record.verdictKey === "string" && record.verdictKey ? { verdictKey: record.verdictKey } : {}),
   };
 }
 
@@ -390,6 +402,9 @@ function main(): void {
     console.log(`PR #${pr.number}: needs-fix on ${pr.headRefOid}, triggering fix pass`);
     try {
       const actingLogin = authenticatedLogin();
+      // Captured at the dispatch boundary so a PR-body correction record is checked against
+      // the body the worker actually started from, not against its own before snapshot.
+      const bodyBeforePass = prBodyText(pr.number);
       triggerFixPass(pr);
       const finishedAt = nowMs();
       const updatedDetails = prDetails(pr.number, true);
@@ -403,15 +418,20 @@ function main(): void {
         ? null
         : compareCommits(decision.verdict.headSha, resultingSha);
       const verifiedPrProgress = progressComparison?.status === "ahead" && progressComparison.ahead_by > 0;
-      const blockingFindings = blockingFindingsForVerdict(comments, decision.verdict, pr.number, (process.env.TRACER_REVIEWER_LOGINS ?? "").split(","));
-      const durableDispositionRecorded = blockingFindings !== null && hasNewDurableDisposition(previousComments, updatedComments, {
+      const trustedReviewerLogins = (process.env.TRACER_REVIEWER_LOGINS ?? "").split(",");
+      const dispatched = blockingFindingsForVerdict(comments, decision.verdict, pr.number, trustedReviewerLogins);
+      const durableDispositionRecorded = dispatched !== null && hasNewDurableDisposition(previousComments, updatedComments, {
         repository: repo,
         pullRequestNumber: pr.number,
         authorLogin: actingLogin,
         headSha: decision.verdict.headSha,
         resultingHeadSha: resultingSha,
         changedFilesSinceHead: progressComparison?.files.map((file) => file.filename) ?? [],
-        blockingFindings,
+        blockingFindings: dispatched.blockingFindings,
+        selectedVerdict: dispatched.source,
+        trustedReviewerLogins,
+        prBody: typeof updatedDetails.body === "string" ? updatedDetails.body : null,
+        prBodyBefore: bodyBeforePass,
       });
       const completion = evaluateFixPassCompletion({ exitCode: 0, verifiedPrProgress, durableDispositionRecorded });
       if (completion.kind === "failed") {

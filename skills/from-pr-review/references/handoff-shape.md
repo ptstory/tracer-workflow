@@ -10,11 +10,12 @@ head SHA (before → after): <old> → <new>
 base: main
 
 Disposition ledger:
-  thread <id> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: fix-now        | reasoning: <one line> | done: <commit sha>
-  thread <id> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: follow-up-issue | reasoning: <one line> | issue: #M
-  thread <id> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: defer          | reasoning: <one line> | left open: <reason>
-  thread <id> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: reject         | reasoning: <one line> | reply posted
-  thread <id> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: needs-human    | reasoning: <one line> | handed back
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: fix-now        | reasoning: <one line> | done: <commit sha>
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: fix-now        | reasoning: <one line> | done: PR body <verified correction record URL>
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: follow-up-issue | reasoning: <one line> | issue: #M
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: defer          | reasoning: <one line> | left open: <reason>
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: reject         | reasoning: <one line> | reply posted
+  <source> | <file/area> | finding: <reviewer's wording> | severity: <reviewer severity> | disposition: needs-human    | reasoning: <one line> | handed back
 
 Local evidence (bundle, not a readiness claim):
   <cmd> → <result>
@@ -34,6 +35,15 @@ Readiness: blocked-on: <red/pending check names> and/or <open deferrals>
 
 Next action: <one fresh-session invocation or `nothing — done`>
 ```
+
+## Ledger source identities
+
+- `<source>` is `thread <id>` for a genuine inline thread, `gate <verdict-permalink>#finding-<n>` for a gate-only finding (`<n>` is its 1-based order among the verdict's Standards and Spec finding rows), or `thread <id> + gate <verdict-permalink>#finding-<n>` when one finding maps to both.
+- Never fabricate a thread id. Gate-only rows have no thread id and receive no thread reply or resolution; record their outcomes durably on the PR with source identity and evidence.
+- `<file/area>` is the actionable target or targets, including literal `PR body` or a missing-directory creation path such as `.impeccable/config.json`.
+- A `fix-now` code row's `done:` carries the commit SHA. A `fix-now` `PR body` metadata row's `done: PR body <verified correction record URL>` records the existing verified same-head correction evidence without a code commit; bare `done: PR body` is accepted only alongside a pushed code pass.
+- Cells are `|`-separated, so write a literal `|` inside any ledger cell as `\|` and a literal
+  `\` as `\\`, the same escape `formatDispositionLedgerRow` in `tooling/lib/review-gate-eligibility.ts` writes. A finding worded `a || b` is recorded as `finding: a \|\| b`; an unescaped pipe splits the row into extra cells and the row is rejected. Copy the reviewer's wording otherwise unchanged.
 
 ## Rules for the readiness line
 
@@ -129,4 +139,41 @@ Readiness: ready
 Round 0 finding: PR body Docs line refers to README.md.
 Round 1 evidence: PR body Docs line changed after the prior verdict; README.md did not change.
 Disposition: evaluate the changed PR-body text, not stale based on the unchanged README.md anchor.
+```
+
+### Gate-only finding with no inline thread
+
+```handoff
+PR: acme/repo#123
+head SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+Disposition ledger:
+  gate https://github.com/acme/repo/pull/123#issuecomment-9#finding-1 | src/api.ts | finding: missing auth guard | severity: high | disposition: fix-now | reasoning: verified blocking finding | done: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+Readiness: ready
+Next action: review-gate-autosend https://github.com/acme/repo/pull/123
+```
+
+### Missing-directory creation target
+
+```handoff
+Disposition ledger:
+  gate https://github.com/acme/repo/pull/123#issuecomment-9#finding-1 | .impeccable/config.json | finding: create the missing .impeccable directory with this tracked file | severity: high | disposition: fix-now | reasoning: verified missing-directory target | done: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+```
+
+### PR-body-only gate finding
+
+```handoff
+head SHA (before → after): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa → aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Disposition ledger:
+  gate https://github.com/acme/repo/pull/123#issuecomment-9#finding-1 | PR body | finding: evidence SHA is stale | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body https://github.com/acme/repo/pull/123#issuecomment-20
+Readiness: blocked-on: current-head needs-fix verdict; fresh review after verified PR-body correction
+Next action: review-gate-autosend <PR_URL>
+```
+
+### Overlapping thread and gate finding
+
+```handoff
+Disposition ledger:
+  thread 7 + gate https://github.com/acme/repo/pull/123#issuecomment-9#finding-1 | src/api.ts | finding: missing auth guard | severity: high | disposition: fix-now | reasoning: same ask as thread, judged once | done: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 ```

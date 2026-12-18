@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
+import { buildGateFindingLedger } from "../tooling/lib/gate-finding-ledger";
 
 type Issue = {
   file: string;
@@ -436,6 +437,96 @@ function validateVerdictBlock(block: string, index: number, requiredFields: stri
   return issues;
 }
 
+function validateFindingTargetRules(blocks: string[], contractText: string, promptText: string): Issue[] {
+  const issues: Issue[] = [];
+  const contractFile = "skills/review-gate/references/verdict-contract.md";
+  const promptFile = "skills/review-gate/PROMPT.md";
+  const examplesFile = "skills/review-gate/references/verdict-examples.md";
+
+  issues.push(...validateTextSnippets(contractFile, contractText, [
+    {
+      field: "finding targets",
+      snippet: "A repository-relative target may name a file that does not exist at the reviewed head",
+      message: "missing nonexistent-file blocking target rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "for a missing directory, name at least one intended tracked file path inside it",
+      message: "missing missing-directory creation target rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "never a bare directory or trailing-slash path",
+      message: "missing bare-directory blocking target prohibition",
+    },
+    {
+      field: "finding targets",
+      snippet: "Each finding row names its actionable target(s) in `<file/area>`",
+      message: "missing finding target naming rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "multiple distinct findings may share one target",
+      message: "missing shared-target distinction rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "A `fix-now` finding whose target is missing, ambiguous, a bare directory, or absent from `blocking-set` is not actionable",
+      message: "missing non-actionable target rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "non-`fix-now` findings cannot authorize edits",
+      message: "missing non-fix-now authorization boundary",
+    },
+  ]));
+  issues.push(...validateTextSnippets(promptFile, promptText, [
+    {
+      field: "finding targets",
+      snippet: "Name each `fix-now` finding's target in its `<file/area>` exactly as it appears in `blocking-set`",
+      message: "missing prompt finding target naming rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "multiple distinct findings may share one target",
+      message: "missing prompt shared-target rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "for a missing directory, name the intended tracked file path inside it",
+      message: "missing prompt missing-directory target rule",
+    },
+    {
+      field: "finding targets",
+      snippet: "never a bare directory or trailing-slash path",
+      message: "missing prompt bare-directory prohibition",
+    },
+  ]));
+
+  const needsFixBlocks = blocks.filter((block) => block.startsWith("## review-gate: needs-fix"));
+  if (!needsFixBlocks.some((block) => block.includes("blocking-set: .impeccable/config.json") &&
+    normalizeWhitespace(block).includes("- [high] [fix-now] .impeccable/config.json — create the missing .impeccable directory"))) {
+    issues.push({ file: examplesFile, field: "finding targets", message: "missing missing-directory creation target example" });
+  }
+  for (const [index, block] of needsFixBlocks.entries()) {
+    const headSha = block.match(/^head-sha: ([0-9a-f]{40})$/m)?.[1];
+    const result = buildGateFindingLedger({
+      body: block,
+      permalink: "https://example.invalid/verdict",
+      authorLogin: "reviewer",
+      trustedReviewerLogins: ["reviewer"],
+      prHeadSha: headSha ?? "",
+    });
+    if (result.kind !== "ok") {
+      const detail = result.kind === "unresolved"
+        ? result.issues.map((issue) => `${issue.code}: ${issue.detail}`).join("; ")
+        : `${result.reason}: ${result.detail}`;
+      issues.push({ file: examplesFile, field: "finding targets", message: `needs-fix example ${index + 1} fails ledger intake: ${detail}` });
+    }
+  }
+  return issues;
+}
+
 function validateReadinessExamples(blocks: string[], contractText: string, promptText: string): Issue[] {
   const issues: Issue[] = [];
   const file = "skills/review-gate/references/verdict-examples.md";
@@ -641,6 +732,7 @@ function main(): void {
 
   issues.push(...validateReadinessExamples(blocks, contractText, promptText));
   issues.push(...validateHandoffExamples(blocks, contractText, promptText));
+  issues.push(...validateFindingTargetRules(blocks, contractText, promptText));
 
   const gptInstructions = currentGptInstructionsText();
   if (!gptInstructions) {
