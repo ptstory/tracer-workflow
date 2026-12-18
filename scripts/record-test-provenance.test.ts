@@ -81,6 +81,26 @@ describe("CI test provenance recording", () => {
     expect(provenance.run_attempt).toBe(2);
   });
 
+  test("reads the merge parents in a depth-1 checkout like actions/checkout makes, as on PR 320 run 50237395708", async () => {
+    const fixture = divergedMergeFixture();
+    git(fixture.cwd, ["branch", "-f", "pull-merge", fixture.merge]);
+    const clone = mkdtempSync(join(tmpdir(), "provenance-shallow-"));
+    git(clone, ["clone", "-q", "--depth=1", "--no-tags", "--branch", "pull-merge", `file://${fixture.cwd}`, "."]);
+    expect(git(clone, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+
+    const provenance = await recordTestProvenance(
+      { ...runEnv, PR_HEAD_SHA: fixture.head, PR_BASE_SHA: fixture.eventBase },
+      { git: runGitIn(clone), listJobs: async () => [{ id: 22, name: "test" }] },
+    );
+
+    expect(provenance.errors).toEqual([]);
+    expect(provenance.checkout_model).toBe("merge-ref");
+    expect(provenance.tested_parent_shas).toEqual([fixture.newerBase, fixture.head]);
+    expect(provenance.tested_base_sha).toBe(fixture.newerBase);
+    expect(provenance.tested_base_tree_sha).toBe(git(fixture.cwd, ["rev-parse", `${fixture.newerBase}^{tree}`]));
+    expect(provenance.head_tree_sha).toBe(git(fixture.cwd, ["rev-parse", `${fixture.head}^{tree}`]));
+  });
+
   test("records a head checkout with no tested base", async () => {
     const fixture = divergedMergeFixture();
     git(fixture.cwd, ["checkout", "-q", "--detach", fixture.head]);

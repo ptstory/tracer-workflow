@@ -48,8 +48,14 @@ export async function recordTestProvenance(env: ProvenanceEnv, deps: ProvenanceD
 
   const testedSha = tryGit(["rev-parse", "HEAD"]) ?? "";
   const testedTreeSha = tryGit(["rev-parse", "HEAD^{tree}"]) ?? "";
-  const parentLine = tryGit(["rev-list", "--parents", "-n", "1", "HEAD"]) ?? "";
-  const testedParentShas = parentLine.split(/\s+/).filter(Boolean).slice(1);
+  // Read parents from the commit object itself: in a depth-1 checkout, rev-list and
+  // rev-parse HEAD^n see the shallow graft and report no parents.
+  const commitObject = tryGit(["cat-file", "-p", "HEAD"]) ?? "";
+  const headerEnd = commitObject.indexOf("\n\n");
+  const testedParentShas = (headerEnd === -1 ? commitObject : commitObject.slice(0, headerEnd))
+    .split("\n")
+    .filter((line) => line.startsWith("parent "))
+    .map((line) => line.slice("parent ".length).trim());
   const headSha = env.PR_HEAD_SHA || testedSha;
 
   let checkoutModel: TestReportProvenance["checkout_model"] = "head";
