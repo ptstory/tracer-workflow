@@ -744,8 +744,15 @@ function writeGhStub(
   issueState = "OPEN",
   defaultBranch: string | null = "main",
   defaultBranchByRepo: Record<string, string> = {},
-  commitPullNumber: number | null = null,
+  // The pull requests that contain a commit, as repos/OWNER/REPO/commits/SHA/pulls
+  // lists them. A bare number is one PR whose head is not checked.
+  commitPulls: number | Array<{ number: number; headSha: string }> | null = null,
 ): void {
+  const commitPullList = commitPulls === null
+    ? []
+    : typeof commitPulls === "number"
+      ? [{ number: commitPulls, headSha: "" }]
+      : commitPulls;
   const ghPath = join(bin, "gh");
   const prViews = pullRequests
     .map((pullRequest) => {
@@ -769,7 +776,7 @@ ${prViews}      *) printf '%s\\n' 'null' ;;
     esac
     ;;
   *"issue view"*) printf '%s\\n' '${issueState}' ;;
-  *"api repos/"*"/commits/"*) printf '%s\\n' '${commitPullNumber ?? ""}' ;;
+  *"api repos/"*"/commits/"*) printf '%s\\n' '${JSON.stringify(commitPullList)}' ;;
 ${repoDefaults}  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
   *) printf '%s\\n' 'null' ;;
 esac
@@ -2386,7 +2393,7 @@ describe("reviewer sessions: break-it cases", () => {
     }
   });
 
-  test("an OpenCode session marked as a reviewer after it linked as an implementer drops a PR at another head", () => {
+  test("an OpenCode session marked as a reviewer after it linked as an implementer drops a PR found only by its branch name", () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-late-reviewer-"));
     const home = join(root, "home");
     const bin = join(root, "bin");
@@ -2427,5 +2434,152 @@ describe("reviewer sessions: break-it cases", () => {
     expect(failed).toMatchObject({ cumulativeInputTokens: null, cumulativeOutputTokens: null });
     const withMark = summarizeCodexLog(`\uFEFF${[started, turnStarted, completed].join("\n")}`);
     expect(withMark).toMatchObject({ threadId: "t1", turns: 1, cumulativeInputTokens: 100, cumulativeOutputTokens: 10 });
+  });
+});
+
+describe("reviewer sessions: the PR head moved before the first sync", () => {
+  const movedHead = "e".repeat(40);
+
+  function codexLog(path: string, threadId: string): void {
+    writeFileSync(path, [
+      { type: "thread.started", thread_id: threadId },
+      { type: "turn.started" },
+      { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 0 } },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+    const finished = new Date("2026-11-01T10:20:00Z");
+    utimesSync(path, finished, finished);
+  }
+
+  function setup(prefix: string): { root: string; home: string; bin: string; repository: string; telemetryRoot: string; head: string } {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    mkdirSync(home);
+    mkdirSync(bin);
+    mkdirSync(repository);
+    initGitFixture(repository, "issue-331");
+    const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    return { root, home, bin, repository, telemetryRoot: join(root, "telemetry"), head };
+  }
+
+  // The PR's head has moved on past the reviewed commit, and it carries both the
+  // needs-fix verdict on the reviewed commit and a later verdict on the new head.
+  function movedPullRequest(head: string, number = 12): Record<string, unknown> {
+    return samplePullRequest({
+      number,
+      headRefOid: movedHead,
+      comments: [
+        { author: { login: "reviewer" }, createdAt: "2026-11-01T10:15:00Z", body: verdictBody({ verdict: "needs-fix", headSha: head, round: 0 }) },
+        { author: { login: "reviewer" }, createdAt: "2026-11-02T10:15:00Z", body: verdictBody({ verdict: "merge-candidate", headSha: movedHead, round: 1 }) },
+      ],
+    });
+  }
+
+  test("a Codex reviewer links to the PR that contains the reviewed commit and joins only that commit's verdict", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-moved-head-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeGhStub(bin, [movedPullRequest(head)], "OPEN", "main", {}, [{ number: 12, headSha: movedHead }]);
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-moved");
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--provider", "OpenAI", "--model", "gpt-x", "--effort", "high", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+
+      const [record] = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect(record).toMatchObject({ sessionId: "codex-moved", prNumber: 12, headSha: head });
+      const report = JSON.parse(execFileSync("bun", [telemetryCli, "report", "--no-sync", "--json"], { encoding: "utf8", env: environment }));
+      const linked = report.reviewsByReviewer.find((row: { model: string }) => row.model === "gpt-x");
+      expect(linked).toMatchObject({ provider: "OpenAI", effort: "high", reviews: 1, verdicts: { "needs-fix": 1 }, linkedSessions: 1 });
+      const unlinked = report.reviewsByReviewer.find((row: { model: string }) => row.model === "unknown");
+      expect(unlinked).toMatchObject({ reviews: 1, verdicts: { "merge-candidate": 1 }, linkedSessions: 0 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a Crush reviewer links to the PR that contains the reviewed commit after the head moved", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("crush-moved-head-");
+    try {
+      writeGhStub(bin, [movedPullRequest(head)], "OPEN", "main", {}, [{ number: 12, headSha: movedHead }]);
+      writeCrushStub(bin, {
+        "crush-rev": { meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-11-01T10:12:00Z", model: "model-b", provider: "provider-b" }] },
+      });
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), CRUSH_CWD: repository, TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--role", "reviewer"], { cwd: repository, env: { ...environment, CRUSH_SESSION_ID: "crush-rev" } });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "crush-rev", prNumber: 12, headSha: head });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a reviewed commit that two PRs contain, neither at that head, stays unlinked", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-two-prs-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeGhStub(
+        bin,
+        [movedPullRequest(head, 12), movedPullRequest(head, 13)],
+        "OPEN",
+        "main",
+        {},
+        [{ number: 12, headSha: movedHead }, { number: 13, headSha: "f".repeat(40) }],
+      );
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-ambiguous");
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "codex-ambiguous", prNumber: null });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("of two PRs that contain the reviewed commit, the one whose head is that commit is linked", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-stacked-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      // Detached, so the branch lookup finds nothing and only the commit lookup decides.
+      execFileSync("git", ["-C", repository, "checkout", "--quiet", "--detach", head]);
+      writeGhStub(
+        bin,
+        [samplePullRequest({ number: 12, headRefName: "other-branch", headRefOid: head }), movedPullRequest(head, 13)],
+        "OPEN",
+        "main",
+        {},
+        [{ number: 13, headSha: movedHead }, { number: 12, headSha: head }],
+      );
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-stacked");
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db"));
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "codex-stacked", prNumber: 12 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an unlinked reviewer session from an earlier sync links once the PR is found", () => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-relink-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      writeGhStub(bin, [movedPullRequest(head)], "OPEN", "main", {}, null);
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-relink");
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db"));
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ prNumber: null });
+
+      writeGhStub(bin, [movedPullRequest(head)], "OPEN", "main", {}, [{ number: 12, headSha: movedHead }]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "codex-relink", prNumber: 12 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -314,8 +314,9 @@ function prView(repo: string, number: number, cwd: string): PRInfo | null {
 }
 
 type FindPrOptions = {
-  // Reviewer sessions review one head, so only a PR at that head is theirs.
-  requireExactHead?: boolean;
+  // Reviewer sessions review one commit. They link to the one PR that contains
+  // it, even after that PR's head has moved on, and never by branch name alone.
+  reviewer?: boolean;
   // Whether the marker's checkout still belongs to its repository, so its
   // origin/HEAD may decide the default branch.
   useLocalEvidence?: boolean;
@@ -330,7 +331,7 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
   // (for example a PR opened from another fork's main), so it links only to a
   // PR whose head is the session's own head SHA. When the default branch cannot
   // be determined, the caller's eligibility check has already decided.
-  let exactOnly = options.requireExactHead === true ? true : null;
+  let exactOnly = options.reviewer === true ? true : null;
   const requiresExactHead = (): boolean => {
     if (exactOnly === null) {
       const defaultBranch = (options.useLocalEvidence ? defaultBranchFromGit(cwd) : null) ??
@@ -369,21 +370,49 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
   }
 
   if (!marker.headSha) return null;
-  const numberRaw = safeExec(
+  const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd);
+  if (options.reviewer) {
+    // The verdict is joined to the session by exact SHA later, so the PR only
+    // has to be the one that holds the reviewed commit. A PR whose head is that
+    // commit wins over PRs stacked on it; otherwise more than one PR is
+    // ambiguous and the session stays unlinked.
+    const atHead = containing.filter((entry) => entry.headSha === marker.headSha);
+    const chosen = atHead.length === 1 ? atHead[0] : atHead.length === 0 && containing.length === 1 ? containing[0] : null;
+    return chosen ? prView(marker.repo, chosen.number, cwd) : null;
+  }
+  const first = containing[0];
+  if (!first) return null;
+  const pr = prView(marker.repo, first.number, cwd);
+  if (pr && pr.headRefOid !== marker.headSha && requiresExactHead()) return null;
+  return pr;
+}
+
+// The pull requests in a repository that contain a commit, with each one's
+// current head. An empty list when GitHub returns nothing readable.
+function pullsContainingCommit(repo: string, sha: string, cwd: string): Array<{ number: number; headSha: string }> {
+  const raw = safeExec(
     "gh",
     [
       "api",
-      `repos/${marker.repo}/commits/${marker.headSha}/pulls`,
+      `repos/${repo}/commits/${sha}/pulls?per_page=100`,
       "--jq",
-      ".[0].number // empty",
+      "[.[] | {number, headSha: .head.sha}]",
     ],
     cwd,
   );
-  const number = Number(numberRaw);
-  if (!Number.isInteger(number) || number <= 0) return null;
-  const pr = prView(marker.repo, number, cwd);
-  if (pr && pr.headRefOid !== marker.headSha && requiresExactHead()) return null;
-  return pr;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is { number: number; headSha: string } =>
+        typeof entry === "object" && entry !== null &&
+        Number.isInteger((entry as { number?: unknown }).number) && (entry as { number: number }).number > 0 &&
+        typeof (entry as { headSha?: unknown }).headSha === "string",
+    );
+  } catch {
+    return [];
+  }
 }
 
 function writeAllowanceObservation(args: string[]): void {
@@ -576,7 +605,7 @@ function opencodeAttempt(
     pr = prView(previous.repo, previous.prNumber, cwd);
   } else if (!previous || previous.prNumber === null) {
     if (role === "reviewer") {
-      pr = findPr(marker, { requireExactHead: true, useLocalEvidence });
+      pr = findPr(marker, { reviewer: true, useLocalEvidence });
     } else if (eligibleForPullRequest(cwd, marker.repo, marker.branch, directoryExists, pinnedLinkedWorktree === true)) {
       pr = findPr(marker, { useLocalEvidence });
     }
@@ -647,7 +676,7 @@ function codexAttempt(marker: CodexMarker, previous: AttemptRecord | undefined):
   const cwd = markerExecCwd(sessionMarker);
   const pr = previous && previous.repo && previous.prNumber !== null
     ? prView(previous.repo, previous.prNumber, cwd)
-    : findPr(sessionMarker, { requireExactHead: true });
+    : findPr(sessionMarker, { reviewer: true });
   const unknown = { status: "unknown" } as const;
   return {
     attempt: {
@@ -755,7 +784,7 @@ function sync(): SyncResult {
     const metrics = allowlistedSessionFields(session, marker.configuredModel);
     const reviewer = marker.role === "reviewer";
     const useLocalEvidence = existsSync(marker.cwd) && checkoutBelongsToRepo(marker.cwd, marker.repo);
-    const pr = findPr(marker, { requireExactHead: reviewer, useLocalEvidence });
+    const pr = findPr(marker, { reviewer, useLocalEvidence });
     const previous = previousAttempts.get(crushKey);
     const linkage = linkAttempt(marker, pr, previous, markerExecCwd(marker));
     const { role: _markerRole, ...markerFields } = marker;
