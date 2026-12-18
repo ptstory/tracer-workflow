@@ -132,12 +132,22 @@ function escapeRegExp(value: string): string {
 function wordingNamesTargetAsDirectory(wording: string, target: string): boolean {
   const text = wording.replace(/`/g, "");
   const name = target.slice(target.lastIndexOf("/") + 1);
-  const kind = "(?:directory|directories|folder|folders|dir)";
+  const kind = "(?:sub)?(?:directory|directories|folder|folders|dir)";
   return [...new Set([target, name])].some((candidate) => {
     const t = `(?<![\\w.\\-])${escapeRegExp(candidate)}`;
-    return new RegExp(`${t}/?\\s+${kind}\\b`, "i").test(text) ||
-      new RegExp(`\\b${kind}\\s+(?:named\\s+|called\\s+)?${t}/?(?![\\w/-]|\\.\\w)`, "i").test(text) ||
-      new RegExp(`${t}/`).test(text);
+    const end = "/?(?![\\w/-]|\\.\\w)";
+    return [
+      // "docs.md directory", "docs.md/ subfolder"
+      `${t}/?\\s+${kind}\\b`,
+      // "docs.md as a directory", "docs.md must be a directory", "docs.md (a directory)", "docs.md, a folder"
+      `${t}/?[\\s(,]+(?:(?:as|is|must|should|will|be|become|becomes|not|to)\\s+){0,3}(?:a|an)\\s+(?:new\\s+|empty\\s+)?${kind}\\b`,
+      // "the directory docs.md", "create folder docs.md", "a new directory, docs.md": the
+      // directory word must introduce the target itself, not a different directory's name.
+      `(?<![\\w-])(?:a|an|the|new|missing|empty|create|add|make|mkdir)\\s+(?:(?:new|missing|empty)\\s+)*${kind},?\\s+(?:named\\s+|called\\s+)?${t}${end}`,
+      `\\b${kind}\\s+(?:named|called)\\s+${t}${end}`,
+      // "docs.md/" written with a trailing slash
+      `${t}/`,
+    ].some((pattern) => new RegExp(pattern, "i").test(text));
   });
 }
 

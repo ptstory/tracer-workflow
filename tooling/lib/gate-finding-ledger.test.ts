@@ -132,6 +132,36 @@ describe("buildGateFindingLedger", () => {
     expect(trackedExtensionless.kind).toBe("ok");
   });
 
+  test("reads directory intent from nearby wording without rejecting file targets named beside a directory", () => {
+    // Cases from the pre-push break-it pass on the Gate 329 round-2 fixes.
+    const one = (target: string, wording: string) => build(verdictBody("needs-fix", target, {
+      spec: [`- [high] [fix-now] ${target} — ${wording}`],
+    }), { repositoryFiles: ["src/api.ts"] });
+    for (const wording of [
+      "Create docs.md as a directory.",
+      "docs.md must be a directory, not a file.",
+      "Create the docs.md subdirectory.",
+      "Create the docs.md subfolder.",
+      "Create docs.md (a directory) for the pages.",
+      "Create a new directory, docs.md, for the pages.",
+      "Create folder docs.md.",
+      "Create the directory `docs.md`.",
+    ]) {
+      const result = one("docs.md", wording);
+      expect(result.kind === "unresolved" && result.issues.some((issue) => issue.code === "ambiguous-target" && issue.target === "docs.md")).toBe(true);
+    }
+    for (const [target, wording] of [
+      ["docs/guide.md", "Add to the docs folder guide.md describing setup."],
+      ["scripts/deploy.sh", "Create in the scripts dir deploy.sh to run the release."],
+      ["docs/README.md", "Each directory README.md must link back to the index."],
+      ["docs/README.md", "README.md in the docs directory must link back to the index."],
+      ["docs/guide.md", "add docs/guide.md to the docs directory."],
+      ["src/dir.ts", "Create src/dir.ts with the dir helper."],
+    ] as const) {
+      expect(one(target, wording).kind).toBe("ok");
+    }
+  });
+
   test("rejects existing and missing bare directory targets without a slash while preserving extensionless files", () => {
     const repositoryFiles = [".impeccable/existing.md", "src/api.ts", "tracer-adoption:v1", "tooling/lib/review-gate-eligibility.ts"];
     const existingDirectory = build(verdictBody("needs-fix", ".impeccable", {
