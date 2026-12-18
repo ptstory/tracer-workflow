@@ -22,15 +22,23 @@ import {
   normalizeGitHubRemote,
   parseCorrectivePullRequestReferences,
   reviewEvents,
+  summarizeAttemptSessions,
   unsuccessfulSessionSummary,
   trustedReviewerLogins,
   validateAllowanceObservation,
   type AllowanceObservation,
   type AttemptRecord,
   type CrushSession,
+  type Harness,
   type ReviewEvent,
   type SessionMarker,
 } from "./lib";
+import {
+  defaultOpenCodeStorePath,
+  readOpenCodeStore,
+  summarizeOpenCodeSession,
+  type OpenCodeSessionMetadata,
+} from "./opencode";
 
 const ROOT =
   process.env.TRACER_MODEL_TELEMETRY_ROOT ??
@@ -227,11 +235,195 @@ function writeAllowanceObservation(args: string[]): void {
   process.stdout.write(`Recorded one unattributable account-level allowance observation in batch ${observation.batchId}.\n`);
 }
 
+function normalizeAttempt(record: AttemptRecord): AttemptRecord {
+  const legacy = record as Partial<AttemptRecord> & AttemptRecord;
+  return {
+    ...legacy,
+    harness: legacy.harness ?? "crush",
+    harnessVersion: legacy.harnessVersion ?? null,
+    parentSessionId: legacy.parentSessionId ?? null,
+    activeSeconds: legacy.activeSeconds ?? null,
+    toolErrors: legacy.toolErrors ?? 0,
+    compactionCount: legacy.compactionCount ?? 0,
+    operatorMessages: legacy.operatorMessages ?? null,
+    cumulativeInputTokens: legacy.cumulativeInputTokens ?? null,
+    cumulativeOutputTokens: legacy.cumulativeOutputTokens ?? null,
+    cumulativeReasoningTokens: legacy.cumulativeReasoningTokens ?? null,
+    cumulativeCacheReadTokens: legacy.cumulativeCacheReadTokens ?? null,
+    cumulativeCacheWriteTokens: legacy.cumulativeCacheWriteTokens ?? null,
+  };
+}
+
+function linkedWorktree(cwd: string): boolean {
+  const gitDir = safeExec("git", ["rev-parse", "--git-dir"], cwd);
+  const commonDir = safeExec("git", ["rev-parse", "--git-common-dir"], cwd);
+  if (!gitDir || !commonDir) return false;
+  return resolve(cwd, gitDir) !== resolve(cwd, commonDir);
+}
+
+function defaultBranchFromGit(cwd: string): string | null {
+  const originHead = safeExec("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd);
+  return originHead ? originHead.replace(/^origin\//, "") : null;
+}
+
+function defaultBranchFromGitHub(repo: string | null, cwd: string): string | null {
+  if (!repo) return null;
+  const branch = safeExec("gh", ["api", `repos/${repo}`, "--jq", ".default_branch"], cwd)?.trim();
+  return branch && branch !== "null" ? branch : null;
+}
+
+// Local Git metadata is evidence only when the checkout still belongs to the
+// pinned repository. A removed directory falls back to an unrelated cwd (home),
+// and a reused path can hold a different repository; neither may decide
+// eligibility for the pinned repository.
+function checkoutBelongsToRepo(cwd: string, repo: string | null): boolean {
+  if (!repo) return false;
+  const local = gitContext(cwd).repo;
+  return local !== null && local.toLowerCase() === repo.toLowerCase();
+}
+
+function branchIsNonDefault(
+  repo: string | null,
+  branch: string | null,
+  cwd: string,
+  useLocalEvidence: boolean,
+): boolean {
+  if (!branch) return false;
+  const defaultBranch = (useLocalEvidence ? defaultBranchFromGit(cwd) : null) ?? defaultBranchFromGitHub(repo, cwd);
+  return defaultBranch !== null && defaultBranch !== branch;
+}
+
+// Linked-worktree status is observed once, from the checkout that first
+// supplied the session's pinned repo, branch and head. A later checkout at the
+// same path, even one with the same origin, is a different checkout and must
+// not change whether the historical session is eligible.
+function eligibleForPullRequest(
+  cwd: string,
+  repo: string | null,
+  branch: string | null,
+  directoryExists: boolean,
+  pinnedLinkedWorktree: boolean,
+): boolean {
+  const useLocalEvidence = directoryExists && checkoutBelongsToRepo(cwd, repo);
+  if (pinnedLinkedWorktree) return true;
+  return branchIsNonDefault(repo, branch, cwd, useLocalEvidence);
+}
+
+function linkAttempt(
+  marker: SessionMarker,
+  pr: PRInfo | null,
+  previous: AttemptRecord | undefined,
+  cwd: string,
+): Pick<
+  AttemptRecord,
+  | "prNumber"
+  | "issueNumbers"
+  | "issueStates"
+  | "reopenedIssueNumbers"
+  | "correctivePullRequestNumbers"
+  | "prState"
+  | "prMergedAt"
+> {
+  const prior =
+    previous !== undefined &&
+    (previous.repo ?? null) === marker.repo &&
+    (pr === null || (previous.prNumber ?? null) === pr.number)
+      ? previous
+      : undefined;
+  const issueNumbers = pr
+    ? (pr.closingIssuesReferences ?? [])
+        .map((issue) => issue.number)
+        .filter((number): number is number => typeof number === "number")
+        .sort((a, b) => a - b)
+    : prior?.issueNumbers ?? [];
+
+  const issueStates: Record<string, string> = {};
+  if (marker.repo) {
+    for (const issueNumber of issueNumbers) {
+      const state = safeExec("gh", ["issue", "view", String(issueNumber), "--repo", marker.repo, "--json", "state", "--jq", ".state"], cwd);
+      if (state) issueStates[String(issueNumber)] = state;
+    }
+  }
+  const reopenedIssueNumbers = issueNumbers.filter((number) =>
+    prior?.issueStates?.[String(number)] === "CLOSED" && issueStates[String(number)] === "OPEN",
+  );
+  const correctivePullRequestNumbers = pr && marker.repo
+    ? [...parseCorrectivePullRequestReferences(pr.body ?? "", marker.repo), ...(pr.comments ?? []).flatMap((comment) => parseCorrectivePullRequestReferences(comment.body ?? "", marker.repo!))]
+    : prior?.correctivePullRequestNumbers ?? [];
+  return {
+    prNumber: pr?.number ?? prior?.prNumber ?? null,
+    issueNumbers,
+    issueStates: Object.keys(issueStates).length ? issueStates : prior?.issueStates ?? {},
+    reopenedIssueNumbers: [...new Set([...(prior?.reopenedIssueNumbers ?? []), ...reopenedIssueNumbers])],
+    correctivePullRequestNumbers: [...new Set(correctivePullRequestNumbers)].sort(),
+    prState: pr?.state ?? prior?.prState ?? null,
+    prMergedAt: pr?.mergedAt ?? prior?.prMergedAt ?? null,
+  };
+}
+
+function opencodeAttempt(
+  session: OpenCodeSessionMetadata,
+  previous: AttemptRecord | undefined,
+): { attempt: AttemptRecord; pr: PRInfo | null } {
+  const summary = summarizeOpenCodeSession(session);
+  const directory = session.directory;
+  const directoryExists = directory.length > 0 && existsSync(directory);
+  let git: Pick<SessionMarker, "repo" | "branch" | "headSha"> = { repo: null, branch: null, headSha: null };
+  // null: not observed (directory absent at first sync, or a record written
+  // before this field existed). Treated as no linked-worktree evidence.
+  let pinnedLinkedWorktree: boolean | null = null;
+  if (previous) {
+    git = {
+      repo: previous.repo ?? null,
+      branch: previous.branch ?? null,
+      headSha: previous.headSha ?? null,
+    };
+    pinnedLinkedWorktree = previous.linkedWorktree ?? null;
+  } else if (directoryExists) {
+    git = gitContext(directory);
+    pinnedLinkedWorktree = git.repo !== null ? linkedWorktree(directory) : null;
+  }
+  const marker: SessionMarker = {
+    version: 1,
+    sessionId: session.sessionId,
+    cwd: directoryExists ? directory : previous?.cwd ?? directory,
+    projectDir: null,
+    configuredModel: null,
+    firstSeenAt: new Date(session.timeCreated ?? session.timeUpdated ?? 0).toISOString(),
+    ...git,
+  };
+  const cwd = markerExecCwd(marker);
+  let pr: PRInfo | null = null;
+  if (previous && previous.repo && previous.prNumber !== null) {
+    pr = prView(previous.repo, previous.prNumber, cwd);
+  } else if (!previous || previous.prNumber === null) {
+    if (eligibleForPullRequest(cwd, marker.repo, marker.branch, directoryExists, pinnedLinkedWorktree === true)) {
+      pr = findPr(marker);
+    }
+  }
+  const linkage = linkAttempt(marker, pr, previous, cwd);
+  return {
+    attempt: {
+      ...marker,
+      ...summary,
+      harness: "opencode",
+      harnessVersion: session.version,
+      linkedWorktree: pinnedLinkedWorktree,
+      capturedAt: marker.firstSeenAt,
+      ...linkage,
+    },
+    pr,
+  };
+}
+
 function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
   const crush = crushExecutable();
   mkdirSync(MARKERS_DIR, { recursive: true });
   const previousAttempts = new Map(
-    readJsonl<AttemptRecord>(ATTEMPTS_PATH).map((record) => [record.sessionId, record]),
+    readJsonl<AttemptRecord>(ATTEMPTS_PATH).map((record) => {
+      const normalized = normalizeAttempt(record);
+      return [`${normalized.harness}:${normalized.sessionId}`, normalized];
+    }),
   );
   const previousReviews = readJsonl<ReviewEvent>(REVIEWS_PATH);
   const previousAllowanceObservations = readJsonl<AllowanceObservation>(ALLOWANCE_PATH);
@@ -254,15 +446,23 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
     list.push(review);
     reviewsByPr.set(key, list);
   }
+  const recordReviews = (repo: string | null, pr: PRInfo | null): void => {
+    if (!repo || !pr || allowlist.size === 0) return;
+    const key = `${repo}#${pr.number}`;
+    reviewsByPr.set(key, reviewEvents(repo, pr.number, pr.comments ?? [], allowlist));
+  };
 
+  const seenAttemptKeys = new Set<string>();
   for (const marker of markers) {
+    const crushKey = `crush:${marker.sessionId}`;
+    seenAttemptKeys.add(crushKey);
     const raw = safeExec(
       crush,
       ["session", "show", marker.sessionId, "--json"],
       markerExecCwd(marker),
     );
     if (!raw) {
-      const previous = previousAttempts.get(marker.sessionId);
+      const previous = previousAttempts.get(crushKey);
       if (previous) attempts.push(previous);
       else process.stderr.write(`warning: could not read Crush session ${marker.sessionId} in ${marker.cwd}\n`);
       continue;
@@ -271,44 +471,55 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
     const session = JSON.parse(raw) as CrushSession;
     const metrics = allowlistedSessionFields(session, marker.configuredModel);
     const pr = findPr(marker);
-    const previous = previousAttempts.get(marker.sessionId);
-    const issueNumbers = pr
-      ? (pr.closingIssuesReferences ?? [])
-          .map((issue) => issue.number)
-          .filter((number): number is number => typeof number === "number")
-          .sort((a, b) => a - b)
-      : previous?.issueNumbers ?? [];
-
-    const issueStates: Record<string, string> = {};
-    if (marker.repo) {
-      for (const issueNumber of issueNumbers) {
-        const state = safeExec("gh", ["issue", "view", String(issueNumber), "--repo", marker.repo, "--json", "state", "--jq", ".state"], markerExecCwd(marker));
-        if (state) issueStates[String(issueNumber)] = state;
-      }
-    }
-    const reopenedIssueNumbers = issueNumbers.filter((number) =>
-      previous?.issueStates?.[String(number)] === "CLOSED" && issueStates[String(number)] === "OPEN",
-    );
-    const correctivePullRequestNumbers = pr && marker.repo
-      ? [...parseCorrectivePullRequestReferences(pr.body ?? "", marker.repo), ...(pr.comments ?? []).flatMap((comment) => parseCorrectivePullRequestReferences(comment.body ?? "", marker.repo!))]
-      : previous?.correctivePullRequestNumbers ?? [];
+    const previous = previousAttempts.get(crushKey);
+    const linkage = linkAttempt(marker, pr, previous, markerExecCwd(marker));
     attempts.push({
       ...marker,
       ...metrics,
+      harness: "crush",
+      harnessVersion: null,
+      parentSessionId: null,
+      activeSeconds: null,
+      toolErrors: 0,
+      compactionCount: 0,
+      operatorMessages: null,
+      cumulativeInputTokens: null,
+      cumulativeOutputTokens: null,
+      cumulativeReasoningTokens: null,
+      cumulativeCacheReadTokens: null,
+      cumulativeCacheWriteTokens: null,
       capturedAt: marker.firstSeenAt,
-      prNumber: pr?.number ?? previous?.prNumber ?? null,
-      issueNumbers,
-      issueStates: Object.keys(issueStates).length ? issueStates : previous?.issueStates ?? {},
-      reopenedIssueNumbers: [...new Set([...(previous?.reopenedIssueNumbers ?? []), ...reopenedIssueNumbers])],
-      correctivePullRequestNumbers: [...new Set(correctivePullRequestNumbers)].sort(),
-      prState: pr?.state ?? previous?.prState ?? null,
-      prMergedAt: pr?.mergedAt ?? previous?.prMergedAt ?? null,
+      ...linkage,
     });
+    recordReviews(marker.repo, pr);
+  }
 
-    if (marker.repo && pr && allowlist.size > 0) {
-      const key = `${marker.repo}#${pr.number}`;
-      reviewsByPr.set(key, reviewEvents(marker.repo, pr.number, pr.comments ?? [], allowlist));
+  const preservePreviousOpenCode = (): void => {
+    for (const [key, record] of previousAttempts) {
+      if (record.harness !== "opencode" || seenAttemptKeys.has(key)) continue;
+      seenAttemptKeys.add(key);
+      attempts.push(record);
     }
+  };
+  const opencodeRead = readOpenCodeStore(defaultOpenCodeStorePath());
+  if (opencodeRead.status === "ok") {
+    for (const session of opencodeRead.sessions) {
+      const key = `opencode:${session.sessionId}`;
+      if (seenAttemptKeys.has(key)) continue;
+      seenAttemptKeys.add(key);
+      const { attempt, pr } = opencodeAttempt(session, previousAttempts.get(key));
+      attempts.push(attempt);
+      recordReviews(attempt.repo, pr);
+    }
+    preservePreviousOpenCode();
+  } else if (opencodeRead.status === "error") {
+    const preserved = [...previousAttempts.values()].filter((record) => record.harness === "opencode");
+    process.stderr.write(
+      `warning: OpenCode store ${opencodeRead.problem}; preserving ${preserved.length} earlier OpenCode record(s)\n`,
+    );
+    preservePreviousOpenCode();
+  } else {
+    preservePreviousOpenCode();
   }
 
   if (allowlist.size === 0) {
@@ -318,7 +529,7 @@ function sync(): { attempts: AttemptRecord[]; reviews: ReviewEvent[] } {
   }
 
   attempts.sort((a, b) =>
-    (a.firstAt ?? a.firstSeenAt).localeCompare(b.firstAt ?? b.firstSeenAt),
+    (a.firstAt ?? a.firstSeenAt).localeCompare(b.firstAt ?? b.firstSeenAt) || a.sessionId.localeCompare(b.sessionId),
   );
   const reviews = [...reviewsByPr.values()]
     .flat()
@@ -352,9 +563,10 @@ export function report(args: string[]): void {
       };
   const lifecycles = buildTaskLifecycle(data.attempts, data.reviews);
   const unsuccessful = unsuccessfulSessionSummary(data.attempts);
+  const sessions = summarizeAttemptSessions(data.attempts);
 
   if (args.includes("--json")) {
-    process.stdout.write(`${JSON.stringify({ lifecycles, unsuccessfulSessions: unsuccessful }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ lifecycles, unsuccessfulSessions: unsuccessful, sessions }, null, 2)}\n`);
     return;
   }
 
@@ -384,6 +596,13 @@ export function report(args: string[]): void {
   const attributableObservations = attributableAllowanceObservations(allowanceObservations);
   process.stdout.write(`Account-level allowance observations: ${allowanceObservations.length}\n`);
   process.stdout.write(`Attributable allowance observations: ${attributableObservations.length}\n`);
+  const formatCounts = (counts: Record<string, number>): string => {
+    const entries = Object.entries(counts).sort(([a], [b]) => a.localeCompare(b));
+    return entries.length ? entries.map(([key, value]) => `${key}=${value}`).join(", ") : "-";
+  };
+  process.stdout.write(`Sessions by harness:         ${formatCounts(sessions.byHarness)}\n`);
+  process.stdout.write(`Sessions without linked PR:  ${sessions.withoutLinkedPr}\n`);
+  process.stdout.write(`Observed effort:             ${formatCounts(sessions.efforts)}\n`);
 
   if (!lifecycles.length) return;
   process.stdout.write("\nrepo#pr                                      gate       merged     unsuccessful repair escalation reviews cost\n");
