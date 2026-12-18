@@ -846,6 +846,19 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
       }),
     });
     expect(readFileSync(harness.ghLog, "utf8")).toContain("labels,headRefOid");
+
+    const beforeRetry = runPoller(harness, { RG_NOW_MS: "159999" });
+    expect(beforeRetry.status).toBe(0);
+    expect(beforeRetry.stderr).toBe("");
+    expect(readFileSync(harness.workerLog, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(readState(harness.statePath)).toEqual({
+      25: expect.objectContaining({
+        status: "failed",
+        attempts: 1,
+        error: "no-progress",
+        nextRetryAt: 160000,
+      }),
+    });
   });
 
   test("migrates legacy string state to completed without relaunching", () => {
