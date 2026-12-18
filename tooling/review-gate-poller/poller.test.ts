@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { formatPrBodyCorrectionRecord } from "../lib/pr-body-correction-record";
+import { identityKey, verdictRecordIdentity } from "../lib/review-record-identity";
+import { gateVerdictKey } from "../lib/review-gate-eligibility";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const defaultGitHeadSha = "9999999999999999999999999999999999999999";
@@ -59,15 +62,20 @@ if (cmd === "pr" && subcmd === "list") {
   const pr = prs.find((item) => item.number === Number(args[0]));
   const targetHeadPath = ${JSON.stringify(join(h.workdir, "target-head"))};
   const headRefOid = fs.existsSync(targetHeadPath) ? fs.readFileSync(targetHeadPath, "utf8").trim() : pr.headRefOid;
-  if (args[0] === "26" && args.includes("labels,headRefOid,comments") && fs.existsSync(${JSON.stringify(join(h.workdir, "disposition.json"))})) {
-    details.comments.push(JSON.parse(fs.readFileSync(${JSON.stringify(join(h.workdir, "disposition.json"))}, "utf8")));
+  const withComments = args.some((arg) => arg.startsWith("labels,headRefOid,comments"));
+  if (args[0] === "26" && withComments && fs.existsSync(${JSON.stringify(join(h.workdir, "disposition.json"))})) {
+    const posted = JSON.parse(fs.readFileSync(${JSON.stringify(join(h.workdir, "disposition.json"))}, "utf8"));
+    details.comments.push(...(Array.isArray(posted) ? posted : [posted]));
+  }
+  if (withComments && fs.existsSync(${JSON.stringify(join(h.workdir, "pr-body"))})) {
+    details.body = fs.readFileSync(${JSON.stringify(join(h.workdir, "pr-body"))}, "utf8");
   }
   process.stdout.write(JSON.stringify({ ...details, headRefOid, labels: details.labels ?? [{ name: "gate:needs-fix" }] }));
 } else if (cmd === "api" && subcmd === "user") {
   process.stdout.write("ptstory\\n");
 } else if (cmd === "api" && subcmd.includes("/issues/") && subcmd.includes("/comments")) {
   const comments = JSON.parse(${JSON.stringify(viewJson)}).comments ?? [];
-  process.stdout.write(JSON.stringify([comments.map((comment) => ({ user: comment.author, body: comment.body, created_at: comment.createdAt }))]));
+  process.stdout.write(JSON.stringify([comments.map((comment) => ({ user: comment.author, body: comment.body, created_at: comment.createdAt, ...(comment.url ? { html_url: comment.url } : {}) }))]));
 } else if (cmd === "api" && subcmd.includes("/pulls/") && subcmd.endsWith("/comments")) {
   const inlineComments = JSON.parse(${JSON.stringify(viewJson)}).inlineComments ?? [];
   process.stdout.write(JSON.stringify([inlineComments]));
@@ -494,6 +502,143 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
     });
   });
 
+  describe("same-head PR-body correction", () => {
+    const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const trustedUrl = "https://github.com/acme/repo/pull/26#issuecomment-1";
+    const untrustedUrl = "https://github.com/acme/repo/pull/26#issuecomment-2";
+    const correctionUrl = "https://github.com/acme/repo/pull/26#issuecomment-30";
+    const beforeBody = "Evidence head: <stale> & old";
+    const afterBody = "Evidence head: <fresh> & new";
+    const verdictBody = `## review-gate: needs-fix\nhead-sha: ${head}\nreview-round: 0\nreviewed-files: 1\nblocking-set: PR body\nnext-action: from-pr-review https://github.com/acme/repo/pull/26\n\n### Spec\n- **[high] [fix-now] PR body (evidence)** — Evidence SHA is stale.\n`;
+    const trustedVerdict = { author: { login: "review-bot" }, createdAt: "2026-01-01T00:00:00Z", url: trustedUrl, body: verdictBody };
+    const untrustedVerdict = { author: { login: "mallory" }, createdAt: "2026-01-01T00:00:00Z", url: untrustedUrl, body: verdictBody };
+
+    const ledgerRow = (verdictUrl: string) => `  gate ${verdictUrl}#finding-1 | PR body | finding: Evidence SHA is stale. | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}`;
+    // The complete handoff shape from skills/from-pr-review/references/handoff-shape.md.
+    const fullHandoff = (verdictUrl: string) => [
+      "PR: acme/repo#26",
+      `head SHA (before → after): ${head} → ${head}`,
+      "base: main",
+      "",
+      "Disposition ledger:",
+      ledgerRow(verdictUrl),
+      "",
+      "Local evidence (bundle, not a readiness claim):",
+      "  bun test → 12 pass, 0 fail",
+      "  bun run typecheck → exit 0",
+      "",
+      `Check-run gate (head SHA ${head}):`,
+      "  test : success",
+      "  required-all-green: true",
+      "  Readiness evidence path: available",
+      "",
+      "Follow-up issues created: none",
+      "",
+      "Readiness: blocked-on: current-head needs-fix verdict; fresh review after verified PR-body correction",
+      "",
+      "Next action: review-gate-autosend https://github.com/acme/repo/pull/26",
+    ].join("\n");
+
+    function stage(
+      citedVerdict: typeof trustedVerdict,
+      liveBody = afterBody,
+      options: { actualBeforeBody?: string; claimedBeforeBody?: string; handoff?: string } = {},
+    ): void {
+      writeGhStub(
+        harness,
+        JSON.stringify([{ number: 26, headRefOid: head }]),
+        JSON.stringify({ body: options.actualBeforeBody ?? beforeBody, comments: [trustedVerdict, untrustedVerdict] }),
+      );
+      const record = formatPrBodyCorrectionRecord({
+        headSha: head,
+        verdictIdentity: identityKey(verdictRecordIdentity(citedVerdict, head)),
+        verdictUrl: citedVerdict.url,
+        actor: "ptstory",
+        beforeBody: options.claimedBeforeBody ?? beforeBody,
+        afterBody,
+      });
+      const handoff = options.handoff ?? `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\ngate ${citedVerdict.url}#finding-1 | PR body | finding: Evidence SHA is stale. | severity: high | disposition: fix-now | reasoning: verified metadata correction | done: PR body ${correctionUrl}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26`;
+      writeFileSync(join(harness.workdir, "staged-disposition.json"), JSON.stringify([
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:00Z", url: correctionUrl, body: record },
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: handoff },
+      ]), "utf8");
+      writeFileSync(join(harness.workdir, "staged-pr-body"), liveBody, "utf8");
+      writeOpencodeStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
+    }
+
+    test("completes when the record cites the dispatched trusted verdict and matches the live PR body", () => {
+      stage(trustedVerdict);
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readFileSync(harness.ghLog, "utf8")).toContain("labels,headRefOid,comments,body");
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
+    });
+
+    test("rejects a record that substitutes an untrusted verdict for the dispatched one", () => {
+      stage(untrustedVerdict);
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("rejects a record whose corrected snapshot does not match the live PR body", () => {
+      stage(trustedVerdict, "Evidence head: something else");
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("rejects an invented before snapshot with recomputed hashes when the actual PR body never changed", () => {
+      // Gate 329 round-2 reproduction: the actual body is already the "after" text before the pass
+      // and stays identical through it, while the record claims a different previous body.
+      stage(trustedVerdict, afterBody, { actualBeforeBody: afterBody, claimedBeforeBody: "Evidence head: <invented> & never live" });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readFileSync(harness.ghLog, "utf8")).toMatch(/pr view 26 --repo acme\/repo --json body\n/);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("rejects a before snapshot that differs from the body captured before the pass", () => {
+      stage(trustedVerdict, afterBody, { actualBeforeBody: "Evidence head: <stale> & different old" });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "failed", error: "no-progress" }) });
+    });
+
+    test("credits a genuine correction carried in the complete documented handoff", () => {
+      stage(trustedVerdict, afterBody, { handoff: fullHandoff(trustedUrl) });
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
+    });
+
+    test("credits a genuine correction when GitHub stores the pre-pass body with CRLF line endings", () => {
+      const crlfBefore = "Evidence head: <stale>\r\n& old";
+      writeGhStub(
+        harness,
+        JSON.stringify([{ number: 26, headRefOid: head }]),
+        JSON.stringify({ body: crlfBefore, comments: [trustedVerdict, untrustedVerdict] }),
+      );
+      const record = formatPrBodyCorrectionRecord({
+        headSha: head,
+        verdictIdentity: identityKey(verdictRecordIdentity(trustedVerdict, head)),
+        verdictUrl: trustedUrl,
+        actor: "ptstory",
+        beforeBody: "Evidence head: <stale>\n& old",
+        afterBody,
+      });
+      writeFileSync(join(harness.workdir, "staged-disposition.json"), JSON.stringify([
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:00Z", url: correctionUrl, body: record },
+        { author: { login: "ptstory" }, createdAt: "2026-01-02T00:00:01Z", body: `PR: acme/repo#26\nhead SHA (before → after): ${head} → ${head}\n\nDisposition ledger:\n${ledgerRow(trustedUrl).trim()}\n\nNext action: review-gate-autosend https://github.com/acme/repo/pull/26` },
+      ]), "utf8");
+      writeFileSync(join(harness.workdir, "staged-pr-body"), afterBody, "utf8");
+      writeOpencodeStub(harness, `cp "${harness.workdir}/staged-disposition.json" "${harness.workdir}/disposition.json"\ncp "${harness.workdir}/staged-pr-body" "${harness.workdir}/pr-body"`, 0, false);
+      const result = runPoller(harness);
+      expect(result.status).toBe(0);
+      expect(readState(harness.statePath)).toEqual({ 26: expect.objectContaining({ status: "completed" }) });
+    });
+  });
+
   test("does not infer verified PR progress from an unmerged or incomparable target head", () => {
     writeGhStub(
       harness,
@@ -577,6 +722,48 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         attempts: 1,
       }),
     });
+  });
+
+  test("keeps a completed same-head attempt bound to its verdict across runs, so only a newer verdict relaunches", () => {
+    const head = "3434343434343434343434343434343434343434";
+    const verdictBody = (round: number) => `## review-gate: needs-fix\nhead-sha: ${head}\nreview-round: ${round}\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/27\n`;
+    const olderAt = "2026-01-01T00:00:00Z";
+    const newerAt = "2026-01-02T00:00:00Z";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 27, headRefOid: head }]),
+      JSON.stringify({
+        comments: [
+          { author: { login: "review-bot" }, body: verdictBody(0), createdAt: olderAt },
+          { author: { login: "review-bot" }, body: verdictBody(1), createdAt: newerAt },
+        ],
+      }),
+    );
+    const completedFor = (commentedAt: string, reviewRound: number) => JSON.stringify({
+      27: {
+        headSha: head,
+        status: "completed",
+        attempts: 1,
+        createdAt: 1,
+        lastAttemptAt: 1,
+        updatedAt: 1,
+        nextRetryAt: null,
+        exitCode: null,
+        error: null,
+        resultingSha: head,
+        verdictKey: gateVerdictKey({ verdict: "needs-fix", headSha: head, reviewRound, reviewedFiles: 1, commentedAt }),
+      },
+    }, null, 2);
+
+    writeFileSync(harness.statePath, completedFor(newerAt, 1));
+    writeOpencodeStub(harness, `printf 'unexpected launch\\n' >&2`, 91);
+    expect(runPoller(harness).status).toBe(0);
+    expect(readFileSync(harness.opencodeLog, "utf8")).toBe("");
+
+    writeFileSync(harness.statePath, completedFor(olderAt, 0));
+    writeOpencodeStub(harness, "", 0);
+    expect(runPoller(harness).status).toBe(0);
+    expect(readFileSync(harness.opencodeLog, "utf8")).not.toBe("");
   });
 
   test("uses the stale in-progress timeout instead of the retry backoff", () => {

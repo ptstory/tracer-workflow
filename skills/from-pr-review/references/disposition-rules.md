@@ -1,6 +1,6 @@
 # Review finding dispositions
 
-For each review-thread ledger row, preserve the reviewer's ask in their own words and restate what change they are requesting. Verify the finding against the actual code and the PR's binding issue before deciding whether it is correct for this codebase. Use the canonical disposition vocabulary and round-aware rules in the verdict contract referenced by `../SKILL.md`.
+For each ledger row (unresolved inline thread, gate-only finding, or merged thread/gate row), preserve the reviewer's ask or gate finding in their own words and restate what change they are requesting. Verify the finding against the actual code and the PR's binding issue before deciding whether it is correct for this codebase. A gate finding's original disposition, severity, and target(s) are input to this judgment, not permission to skip it; non-`fix-now` rows and rows without an unambiguous actionable target cannot authorize edits. Use the canonical disposition vocabulary and round-aware rules in the verdict contract referenced by `../SKILL.md`.
 
 Assign exactly one disposition to each row, with one line of reasoning grounded in the code and binding issue:
 
@@ -10,4 +10,4 @@ Assign exactly one disposition to each row, with one line of reasoning grounded 
 - `reject`: a finding contradicted by the code or binding issue; reply with the evidence.
 - `needs-human`: a finding whose meaning, correctness, or scope cannot be established without a human decision. Do not guess.
 
-Record the disposition before any fix work. In thread replies, state the evidence and action or reason plainly; do not thank the reviewer or agree performatively.
+Record the disposition before any fix work. In thread replies, state the evidence and action or reason plainly; do not thank the reviewer or agree performatively. For gate-only rows, record that same evidence durably on the PR under the row's gate finding identity; only genuine inline threads receive replies or resolution.

@@ -23,11 +23,15 @@ Required fields immediately below the marker:
 - `head-sha:` — full 40-character commit SHA
 - `review-round:` — integer, 0-based
 - `reviewed-files:` — integer
-- `blocking-set:` — comma-separated targets for every `fix-now` finding; use
-  repo-relative file paths for code/document findings and the literal `PR body`
-  for PR-body contract violations, which are fixed in PR metadata rather than a
-  repository file. Required for `blocked` and `needs-fix` when such findings
-  exist, and empty only when there are no `fix-now` findings.
+- `blocking-set:` — comma-separated distinct targets for every `fix-now`
+  finding; use repo-relative file paths for code/document findings and the literal
+  `PR body` for PR-body contract violations, which are fixed in PR metadata rather
+  than a repository file. A repository-relative target may name a file that does
+  not exist at the reviewed head; for a missing directory, name at least one
+  intended tracked file path inside it (for example `.impeccable/config.json` for
+  a missing `.impeccable/` directory), never a bare directory or trailing-slash
+  path. Required for `blocked` and `needs-fix` when such findings exist, and
+  empty only when there are no `fix-now` findings.
 - `next-action:` — one concrete copy-pasteable command or invocation for the
   verdict state; never empty on newly emitted verdicts. Historical verdicts
   emitted before this field was required remain valid without it for round
@@ -90,6 +94,48 @@ references and the reviewed SHA substituted:
   inspect or resolve the named blocker.
 - `needs-human`: `next-action: gh pr view N --web` so a human can make the
   named decision. Never send an automated fixer to this state.
+
+### Fixer handoff (`needs-fix` only)
+
+Every `needs-fix` verdict comment also carries, in its human-readable body, a
+handoff block the operator can launch the fixer from without looking anything
+up. This block is descriptive prose, not a parser field: it adds no required
+field below the marker, and readers ignore its contents. The `next-action:`
+line above stays exactly as templated.
+
+```
+### Fixer handoff
+- repository: <owner/name>
+- issue: #<n> <issue URL>
+- PR: #<n> <PR URL>
+- harness: <harness that should run the fixer, per the routing source>
+- model: <executor model, per the routing source>
+- reasoning effort: <effort, per the routing source>
+- session: <fresh | resumed>
+- substantive failed heads: <count>
+- routing rationale: <one line>
+```
+
+Apply the adopter's authoritative runtime-routing source for each repository.
+This contract references that source without reproducing its values: no routing
+table, threshold, harness, model, or default effort is copied into this
+repository. If the adopter's routing source cannot be read, say
+`routing: unavailable` in the block, identify the missing source, and do not
+guess a harness, model, or effort; fill in independent fields where possible.
+
+The failed-head count is issue-wide across every PR for the issue: the number
+of distinct heads with substantive failed verdicts in the trusted verdict
+history, **including the verdict being emitted**. The handoff is written
+before this verdict exists in that history, so compute the count
+prospectively: take the prior eligible distinct heads and add this head
+once if this verdict is an eligible substantive failure, giving
+`prior eligible distinct heads + 1` (a first substantive failed head
+counts 1; a second counts 2, never 1, so escalation is not delayed a
+round). It excludes reruns of unchanged heads, infrastructure and
+reviewer-execution failures, and verdicts whose `blocking-set` is exactly
+`PR body`; a PR-body-only verdict being emitted adds 0. State the count
+and a one-line routing rationale that names the rule the routing source
+supplied for this round.
 
 ## Verdict comments are append-only
 
@@ -196,6 +242,13 @@ Each finding carries a disposition. The disposition vocabulary is exactly:
 `scope-creep` is **not** a disposition in this contract. Scope-excluded findings
 are `follow-up-issue`.
 
+Each finding row names its actionable target(s) in `<file/area>` exactly as the
+target token(s) appear in `blocking-set`; multiple distinct findings may share
+one target, and a finding's identity within a verdict is its 1-based order among
+the finding rows in `### Standards` then `### Spec`. A `fix-now` finding whose
+target is missing, ambiguous, a bare directory, or absent from `blocking-set`
+is not actionable; non-`fix-now` findings cannot authorize edits.
+
 ## Stale-finding rule
 
 On round `N > 0`, a finding against code that has not changed since round 0 is
@@ -258,11 +311,11 @@ For tracer-workflow, CI publishes a runner-generated Bun JUnit artifact from the
 configuration.
 
 - Docs-only allowlist: `README.md`, `RUNTIME.md`, `STACK.md`, and `docs/**`.
-  `RADAR.md` is excluded because its append-only contract is checked separately.
-  `CONTEXT.md`, `WORKFLOW.md`, `AGENTS.md`, `.agents/repo-context.md` (delegated
-  operational and safety policy), `skills/**`, `actions/**`, `prompts/**`, workflow
-  and Review Gate contract files, and all other paths are not allowlisted. File
-  extensions do not grant an exception.
+  These paths remain allowlisted only while they contain portable adopter-neutral
+  documentation. `CONTEXT.md`, `WORKFLOW.md`, `AGENTS.md`, `.agents/repo-context.md`
+  (delegated operational and safety policy), `skills/**`, `actions/**`, `prompts/**`,
+  workflow and Review Gate contract files, and all other paths are not allowlisted.
+  File extensions do not grant an exception.
 - Docs-only path: when every changed path matches the docs-only allowlist, replace
   changed-path exercise with all applicable required checks green at the current
   head (when configured), a passing `pr-body` check at the current head, and a
@@ -298,6 +351,16 @@ configuration.
 - Merge remains HITL by default. An explicitly authorized repository auto-merge workflow may merge only a current `merge-candidate` for the exact reviewed head after independently revalidating the trusted verdict, blocking labels, current-head required checks (or the contract's no-required-check path), and exact-head guard. A verdict is not merge authorization outside that configured path. `needs-human`, explicit human-only findings, one-way-door decisions, and any other stated human approval remain HITL.
 
 On round `N > 0`, compare the current evidence bundle with the prior round's bundle. For any claim of added or changed coverage, require new or modified test node IDs in the diff since the previously reviewed SHA, and verify those exact IDs are present in the latest applicable, provenance-validated runner-generated output showing they passed at the current head. A changed test ID with a green current-head result is consistent even when the aggregate test count is unchanged; this includes replacing an invalid test with a valid one. A claim that lacks matching changed test IDs or current-head green runner output is an evidence inconsistency: report it as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve `blocked` for missing or incomplete current-head CI/readiness evidence needed to determine the check-run gate.
+
+## Real responses and new test files
+
+A PR that parses output from another service, tool, or export must show one real response it was run against or state that it is unverified. The PR body carries this on its `Real response:` Evidence line, as `skills/from-issue/references/pr-body-contract.md` describes. A synthetic or hand-written fixture is not a real response.
+
+- Neither a real response nor `unverified: <reason>` on such a PR is a `fix-now` finding with target `PR body`.
+- Evidence or prose that claims the parser was checked against real output, with no real response named, is an evidence inconsistency and a `fix-now` finding.
+- With `unverified: <reason>`, record the gap in the Review Record and do not record `runtime-verification: pass` for the parsing path. If an acceptance criterion requires real output, the unmet-criterion rules in this contract apply.
+
+A new test file that is absent from the current-head CI runner output is a `fix-now` finding, whatever local runs show. This covers every test file the PR adds, renames, or copies. Check each file named on the `New test files in CI:` Evidence line against the linked current-head run. When the runner output cannot be read, say so in the Review Record and apply the readiness rules above; do not treat local output as a substitute. Target the runner config or workflow file that leaves the test out, not the test file.
 
 ## Verdict precedence
 

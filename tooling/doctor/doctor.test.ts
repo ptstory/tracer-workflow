@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { aggregateTracerAdoptionInvariantVerdicts, buildDoctorReport, evaluateTracerAdoptionState, readTracerAdoptionContract, renderDoctorText } from "./doctor";
+import { aggregateTracerAdoptionInvariantVerdicts, buildDoctorReport, evaluateTracerAdoptionState, ghSafeEnv, gitSafeEnv, githubRepoArg, parseGithubRepoSlug, readTracerAdoptionContract, renderDoctorText } from "./doctor";
 
 const TRACER_ADOPTION_CONTRACT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../tracer-adoption:v1"), "utf8");
 const TRACER_ADOPTION_LABELS = (JSON.parse(TRACER_ADOPTION_CONTRACT) as { labels: Array<{ actual: string }> }).labels.map(({ actual }) => actual);
@@ -218,7 +218,11 @@ function makeDoctorDeps(fixtures: Record<string, { remoteUrl?: string; labels?: 
       }
 
       if (command === "gh") {
-        const repoSlug = args[args.indexOf("--repo") + 1];
+        const repoArg = args[args.indexOf("--repo") + 1];
+        if (!repoArg?.startsWith("github.com/")) {
+          return { status: 1, stdout: "", stderr: `bare --repo ${repoArg ?? "<missing>"} resolved through Enterprise host enterprise.invalid` };
+        }
+        const repoSlug = repoArg.slice("github.com/".length);
         const fixture = slugFixtures.get(repoSlug);
         if (!fixture) return { status: 1, stdout: "", stderr: `unknown repo slug: ${repoSlug}` };
         if (args[0] === "pr" && args[1] === "list") {
@@ -1051,6 +1055,16 @@ printf '%s\n' 'git@github.com:ptstory/tracer-workflow.git'
 `);
   writeExecutable(join(stubBin, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
+repo=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--repo" ]; then repo="$arg"; fi
+  previous="$arg"
+done
+if [[ "$repo" != github.com/* ]]; then
+  printf '%s\n' "bare --repo $repo resolved through Enterprise host enterprise.invalid" >&2
+  exit 1
+fi
 if [ "$1" = "pr" ]; then
   printf '%s\n' '[]'
 else
@@ -1087,6 +1101,16 @@ printf '%s\n' 'git@github.com:ptstory/tracer-workflow.git'
 `);
   writeExecutable(join(stubBin, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
+repo=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--repo" ]; then repo="$arg"; fi
+  previous="$arg"
+done
+if [[ "$repo" != github.com/* ]]; then
+  printf '%s\n' "bare --repo $repo resolved through Enterprise host enterprise.invalid" >&2
+  exit 1
+fi
 if [ "$1" = "pr" ]; then
   printf '%s\n' '[]'
 else
@@ -1229,6 +1253,27 @@ test("missing GitHub labels are reported for a repo with access", () => {
   expect(finding?.observed).toContain("missing labels: needs-info, ready-for-agent, ready-for-human, wontfix");
 });
 
+test("GitHub label lookup requests the 1000-label limit", () => {
+  const { repoRoot, home } = makeRepoRoot();
+  writeCleanBaseline(repoRoot);
+  makeCanonicalRuntimeSymlinks(home, join(repoRoot, "skills/next"));
+  writeInstalledLaunchdTargets(home, repoRoot);
+  const baseDeps = makeDoctorDeps({ [repoRoot]: { remoteUrl: CANONICAL_REMOTE_URL } });
+  const labelListArgs: string[][] = [];
+
+  (buildDoctorReport as any)([repoRoot], home, {
+    runCommand(command: string, args: string[]) {
+      if (command === "gh" && args[0] === "label" && args[1] === "list") labelListArgs.push(args);
+      return baseDeps.runCommand(command, args);
+    },
+  });
+
+  expect(labelListArgs.length).toBeGreaterThan(0);
+  for (const args of labelListArgs) {
+    expect(args[args.indexOf("--limit") + 1]).toBe("1000");
+  }
+});
+
 test("GitHub access failure is reported distinctly when repo label lookup fails", () => {
   const { repoRoot, home } = makeRepoRoot();
   writeCleanBaseline(repoRoot);
@@ -1264,4 +1309,80 @@ test("one repo failing label access does not block another repo's label comparis
 
   expect(report.findings.some((item: any) => item.component === `repo-labels:${clean.repoRoot}`)).toBe(false);
   expect(report.findings.some((item: any) => item.component === `repo-label-access:${blocked.repoRoot}`)).toBe(true);
+});
+
+test.each([
+  "https://github.com/acme/example.git",
+  "https://github.com/acme/example",
+  "https://github.com/acme/example/",
+  "https://GITHUB.COM/acme/example.git",
+  "https://www.github.com/acme/example.git",
+  "https://user@github.com:443/acme/example.git",
+  "http://github.com/acme/example.git/",
+  "ssh://github.com/acme/example.git",
+  "ssh://git@github.com:22/acme/example/",
+  "git://github.com/acme/example.git",
+  "git+ssh://git@github.com:22/acme/example.git",
+  "git@github.com:acme/example.git",
+  "git@GITHUB.COM:acme/example",
+  "github.com:acme/example/",
+  "www.github.com:acme/example.git",
+])("parseGithubRepoSlug accepts strict origin %s", (origin) => {
+  expect(parseGithubRepoSlug(origin)).toBe("acme/example");
+});
+
+test.each([
+  "https://evil.example/github.com/acme/example.git",
+  "https://notgithub.com/acme/example.git",
+  "https://github.com/acme/example/extra.git",
+  "git@github.com:acme/example/extra.git",
+  "https://github.com/acme",
+  "ftp://github.com/acme/example.git",
+])("parseGithubRepoSlug rejects origin %s", (origin) => {
+  expect(parseGithubRepoSlug(origin)).toBeNull();
+});
+
+test("githubRepoArg binds a validated slug to github.com", () => {
+  expect(githubRepoArg("acme/example")).toBe("github.com/acme/example");
+});
+
+test("shared environment helpers remove Git overrides and GH_HOST/GH_REPO", () => {
+  const baseEnv = {
+    PATH: "/usr/bin",
+    GIT_DIR: "/tmp/other/.git",
+    GIT_WORK_TREE: "/tmp/target",
+    GIT_COMMON_DIR: "/tmp/other",
+    GIT_INDEX_FILE: "/tmp/other/index",
+    GIT_OBJECT_DIRECTORY: "/tmp/other/objects",
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: "/tmp/alternates",
+    GIT_NAMESPACE: "ns",
+    GIT_CEILING_DIRECTORIES: "/tmp",
+    GIT_DISCOVERY_ACROSS_FILESYSTEM: "1",
+    GIT_CONFIG: "/tmp/gitconfig",
+    GIT_CONFIG_GLOBAL: "/tmp/global",
+    GIT_CONFIG_SYSTEM: "/tmp/system",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_PARAMETERS: "'a'='b'",
+    GIT_CONFIG_KEY_0: "a",
+    GIT_CONFIG_VALUE_0: "b",
+    GH_HOST: "evil.example",
+    GH_REPO: "acme/other",
+    KEEP: "yes",
+  } as NodeJS.ProcessEnv;
+
+  const gitEnv = gitSafeEnv(baseEnv);
+  expect(gitEnv.PATH).toBe("/usr/bin");
+  expect(gitEnv.KEEP).toBe("yes");
+  expect(gitEnv.GIT_CONFIG_COUNT).toBeUndefined();
+  expect(gitEnv.GIT_CONFIG_KEY_0).toBeUndefined();
+  expect(gitEnv.GIT_CONFIG_VALUE_0).toBeUndefined();
+  for (const key of Object.keys(baseEnv)) {
+    if (key.startsWith("GIT_")) expect(gitEnv[key]).toBeUndefined();
+  }
+
+  const ghEnv = ghSafeEnv(baseEnv);
+  expect(ghEnv.PATH).toBe("/usr/bin");
+  expect(ghEnv.KEEP).toBe("yes");
+  expect(ghEnv.GH_HOST).toBeUndefined();
+  expect(ghEnv.GH_REPO).toBeUndefined();
 });

@@ -7,13 +7,15 @@ value, slice contract, HITL/AFK, and plane.
 
 **Planes.** Planning/review and execution are worker responsibilities; GitHub
 issues, PRs, commits, comments, and check runs form the durable coordination
-layer and source of truth. Current tool bindings live in `RUNTIME.md`. Session
-transcripts are disposable.
+layer and source of truth. Portable runtime integration boundaries live in
+`RUNTIME.md`; each adopter selects its own bindings. Session transcripts are
+disposable.
 
 If you're reading this because you forgot what the workflow was: the chain is
 below, the skills are in `skills/`, the plain reusable prompts are in `prompts/`,
-and the four repo-owned rules are the evidence-bundle contract, the slice-contract
-rule, the check-run gate, and durable blocker / verified-failure recovery.
+and the five repo-owned rules are the evidence-bundle contract, the slice-contract
+rule, the check-run gate, durable blocker / verified-failure recovery, and
+draft-means-stopped.
 `from-issue` is the execution stage for a `ready-for-agent` issue, or for a
 validated pasted implementation handoff / durable agent brief that has been
 accepted as equivalent execution input; it resumes the same issue/worktree when
@@ -104,7 +106,7 @@ or a validated pasted durable agent brief are all execution inputs once
 validated; the later review stages are separate contracts, not nested inside
 `from-issue`.
 
-## The four repo-owned rules
+## The five repo-owned rules
 
 Tracer adds these rules because the adopted skills trust reported command output.
 That creates a narrated-confidence failure mode.
@@ -135,6 +137,17 @@ request the contract first.
 
 **4. Durable blocker / verified-failure recovery.** If a blocker is durable or a failure is verified and cannot be recovered in the current worktree, `from-issue` stops with a blocker handoff that names the blocker, the failure, and the next recovery contract. It does not flatten that recovery into review, check-run, or merge. The terminal outcomes are limited to: PR opened with closing issue reference + evidence bundle; existing PR/worktree resumed and advanced; explicit durable blocker naming the exact missing prerequisite or decision; verified failure with the exact recovery state persisted.
 
+**5. Draft means stopped.** A PR's draft state means exactly one thing: the
+implementing agent did not finish. A normally completed run (`from-issue`
+acceptance criteria addressed, verification run, current-head CI result
+recorded; a completed `from-pr-review` fix pass) opens or marks the PR ready
+for review, never as a draft. A run that ends at a stop condition with pushed
+partial work (blocked, needs a human decision, verification failing, out of
+scope) leaves the PR a draft and posts one PR comment naming the stop
+condition and the single next action. If a target repo's own contributing
+rules require drafts, follow the repo and note it in the PR body. This is the
+only statement of the rule; skills and the PR-body contract point here.
+
 > Case study: Issue 6 / PR 8 failed because the downstream slice was allowed to
 > proceed before the upstream contract it depended on was made explicit.
 
@@ -145,7 +158,7 @@ comment, or check-run state, then writes its output as another GitHub artifact.
 No stage requires session memory from a previous stage. The workflow can resume
 from any stage in any tool by pointing that stage at the relevant GitHub
 artifact. The same property keeps it tool-agnostic across runtime
-implementations; current bindings are recorded in `RUNTIME.md`.
+implementations; portable integration boundaries are recorded in `RUNTIME.md`.
 
 Reviewer: fresh session every round. Fixer: a new session for every needs-fix
 round, never the session that implemented the PR. Round state lives on GitHub
@@ -209,5 +222,12 @@ Anything touching write endpoints, auth paths, public surface, or live infra
   artifact with a deterministic parity marker and observable read-back.
 - Upstream planning method: `to-tickets` may be used to create issues; direct
   issue filing is also supported. Tracer does not ship a planning skill.
-- Per-repo contract: each project gets an `AGENTS.md` / `WORKFLOW.md` pointer and
-  its label mapping via `setup-matt-pocock-skills`.
+
+## Per-repo contract
+
+setup-matt-pocock-skills
+
+Each project gets an `AGENTS.md` / `WORKFLOW.md` pointer and its label
+mapping. `setup-tracer` applies the canonical `tracer-adoption:v1` contract,
+labels, and triage mapping to one target repository and finishes with
+`tooling/doctor` proof.

@@ -153,8 +153,91 @@ rebaseline: yes
 - fix-now findings resolved
 
 ### Post-merge
-- confirm Closes #456 closed the issue
+- confirm Closes #312 closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #312 https://github.com/ptstory/tracer-workflow/issues/312
+- PR: #456 https://github.com/ptstory/tracer-workflow/pull/456
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 1
+- routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
+```
+
+## needs-fix (routing source unavailable)
+
+```verdict
+## review-gate: needs-fix
+
+head-sha: cd0123456789abcdef0123456789abcdef012345
+review-round: 1
+reviewed-files: 5
+blocking-set: src/config.ts
+next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/457
+
+### Standards
+- [high] [fix-now] src/config.ts — missing validation on the write path.
+
+### Spec
+- No blocking findings.
+
+### Merge preconditions
+- head is still cd0123456789abcdef0123456789abcdef012345
+- fix-now findings resolved
+
+### Post-merge
+- confirm Closes #313 closed the issue
+- next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #313 https://github.com/ptstory/tracer-workflow/issues/313
+- PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
+- routing: unavailable (the reviewer's authoritative adopter-specific routing source could not be read; harness, model, and effort not guessed)
+- session: fresh
+- substantive failed heads: 2
+- routing rationale: authoritative routing source unreadable; prospective count is prior eligible distinct heads + 1, including this verdict
+```
+
+## needs-fix (missing directory creation target)
+
+```verdict
+## review-gate: needs-fix
+
+head-sha: 3323456789abcdef0123456789abcdef01234567
+review-round: 0
+reviewed-files: 2
+blocking-set: .impeccable/config.json
+next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/458
+
+### Standards
+- No blocking findings.
+
+### Spec
+- [high] [fix-now] .impeccable/config.json — create the missing .impeccable directory with this intended tracked file.
+
+### Merge preconditions
+- head is still 3323456789abcdef0123456789abcdef01234567
+- fix-now findings resolved
+
+### Post-merge
+- confirm Closes #314 closed the issue
+- next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #314 https://github.com/ptstory/tracer-workflow/issues/314
+- PR: #458 https://github.com/ptstory/tracer-workflow/pull/458
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 1
+- routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
 ```
 
 ## needs-fix (draft PR with PR-body contract violation)
@@ -181,6 +264,17 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/124
 ### Post-merge
 - confirm Closes #123 closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #123 https://github.com/ptstory/tracer-workflow/issues/123
+- PR: #124 https://github.com/ptstory/tracer-workflow/pull/124
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 0
+- routing rationale: PR-body-only verdict adds 0 to the prospective count; source is the reviewer's adopter-specific routing configuration
 ```
 
 ## needs-human (one-way door, otherwise clean)
@@ -233,6 +327,17 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/789
 ### Post-merge
 - confirm Closes #789 closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #789 https://github.com/ptstory/tracer-workflow/issues/789
+- PR: #789 https://github.com/ptstory/tracer-workflow/pull/789
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 1
+- routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
 
 ## blocked (stale head)
@@ -334,6 +439,17 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/101
 ### Post-merge
 - confirm Closes #101 closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #101 https://github.com/ptstory/tracer-workflow/issues/101
+- PR: #101 https://github.com/ptstory/tracer-workflow/pull/101
+- harness: <adopter-selected harness>
+- model: <model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- substantive failed heads: 1
+- routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
 
 ## needs-human (agent-unremediable browser evidence)

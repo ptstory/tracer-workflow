@@ -95,12 +95,23 @@ rebaseline-reason: <exact operator-provided reason when this is an explicit same
 ### Post-merge
 - confirm Closes #<n> closed the issue
 - next eligible ready-for-agent issue
+
+### Fixer handoff (needs-fix only)
+- repository: <owner/name>
+- issue: #<n> <issue URL>
+- PR: #<n> <PR URL>
+- harness: <per routing source>
+- model: <per routing source>
+- reasoning effort: <per routing source>
+- session: <fresh | resumed>
+- substantive failed heads: <count>
+- routing rationale: <one line>
 ```
 
 Rules:
 - The `head-sha`, `review-round`, `reviewed-files`, `blocking-set`, and
   `next-action` lines are mandatory. Emit them exactly in that parser shape.
-- Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. It is empty only when there are no `fix-now` findings.
+- Emit `blocking-set:` on every verdict. For `blocked` or `needs-fix`, list every `fix-now` target once, preserving all code findings as repo-relative paths and representing PR-body contract violations as the literal `PR body`. Name each `fix-now` finding's target in its `<file/area>` exactly as it appears in `blocking-set`; multiple distinct findings may share one target. A repo-relative target may name a file that does not exist at the reviewed head: for a missing directory, name the intended tracked file path inside it (for example `.impeccable/config.json`), never a bare directory or trailing-slash path. It is empty only when there are no `fix-now` findings.
 - Conditional fields are emitted only when applicable:
   - Emit `rebaseline: yes` only on a fresh round-0 review after a late-created or
     materially amended binding issue, or when an explicit operator rebaseline
@@ -128,6 +139,24 @@ Rules:
   - `needs-human`: `next-action: gh pr view N --web` for a human to inspect
     and decide the named policy, scope, or circuit-breaker question; never
     launch an automated fix pass.
+- On every `needs-fix` verdict, add the `### Fixer handoff` block shown in the
+  comment format above to the human-readable body. It is descriptive prose,
+  not a parser field, and never replaces or alters the `next-action:` line.
+  Fill it from the adopter's authoritative runtime-routing source for the
+  repository; reference that source without reproducing its routing table. The
+  block carries repository, issue, PR, harness, model, reasoning effort, session
+  (fresh or resumed), the
+  issue-wide substantive failed-head count (distinct heads with substantive
+  failed verdicts across every PR for the issue, excluding unchanged-head
+  reruns, infrastructure/reviewer-execution failures, and verdicts whose
+  `blocking-set` is exactly `PR body`), including the verdict being
+  emitted, computed prospectively as prior eligible distinct heads + 1 for
+  this head when this verdict is an eligible substantive failure (first
+  substantive failed head: 1; second: 2, never 1, so escalation is not
+  delayed a round; a `PR body`-only verdict adds 0),
+  and a one-line routing rationale. If
+  the routing source cannot be read, write `routing: unavailable` in the
+  block, name the missing source, and do not guess a model or effort.
 - Derive `review-round` as the number of prior conforming verdict comments for
   the current spec baseline. For historical comments emitted before this
   `next-action:` requirement, count a trusted comment with the marker and the
@@ -242,6 +271,8 @@ Rules:
   once they are cleared. Explicit human-only findings and the circuit breaker
   take precedence over `fix-now`.
 - The Evidence section is only a pointer to verify, never evidence itself.
+- A PR that parses output from another service, tool, or export must show one real response it was run against or state that it is unverified. A synthetic or hand-written fixture is not a real response. With neither on such a PR, emit a `fix-now` finding on `PR body`; with `unverified: <reason>`, record the gap and do not record runtime verification `pass` for the parsing path. See "Real responses and new test files" in the verdict contract.
+- A new test file that is absent from the current-head CI runner output is a `fix-now` finding, whatever local runs show. Check each file on the `New test files in CI:` Evidence line against the linked current-head run, and target the runner config or workflow that leaves it out.
 - Use `skills/from-issue/references/pr-body-contract.md` for the PR body contract.
   Judge whether the Docs line adequately lists updated documentation or explains
   why none was needed. If a PR changes behavior and the Docs line is missing or

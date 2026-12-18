@@ -10,8 +10,9 @@ type GateComment = {
   rebaselineReason?: string;
 };
 
-type Comment = { author: { login: string } | null; body: string; createdAt: string };
-type ReviewFinding = { target: string; severity: string; finding: string };
+type Comment = { author: { login: string } | null; body: string; createdAt: string; url?: string };
+type ReviewFinding = { targets: string[]; severity: string; finding: string };
+type GateFindingRow = { severity: string; disposition: string; location: string; finding: string };
 type ParseGateOptions = {
   pullRequestNumber?: number;
   trustedReviewerLogins?: readonly string[];
@@ -140,6 +141,31 @@ function parseGateReviewMetadata(body: string): { blockingTargets: string[] | nu
   };
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function targetNamedInLocation(location: string, target: string): boolean {
+  const normalized = location.replace(/`/g, "");
+  if (target === "PR body") {
+    return /(?:^|[^A-Za-z0-9_./-])PR body(?=$|[^A-Za-z0-9_./-])/.test(normalized);
+  }
+  const pattern = new RegExp(`(?:^|[^A-Za-z0-9_./-])${escapeRegExp(target)}(?=$|[^A-Za-z0-9_./-])`);
+  return pattern.test(normalized);
+}
+
+function parseGateFindingRow(rawLine: string): GateFindingRow | null {
+  const line = rawLine.trim();
+  const match = line.match(/^[-*] (?:\*\*)?\[([^\]]+)\] \[([^\]]+)\] (.+?)(?:\*\*)?\s+—\s+(.+?)\s*$/);
+  if (!match) return null;
+  const severity = match[1].trim();
+  const disposition = match[2].trim();
+  const location = match[3].trim();
+  const finding = match[4].trim();
+  if (!severity || !disposition || !location || !finding) return null;
+  return { severity, disposition, location, finding };
+}
+
 function parseBlockingFindings(body: string, blockingTargets: string[] | null): { findings: ReviewFinding[]; complete: boolean } {
   const standardsHeadings = [...body.matchAll(/^### (?:Standards|Spec)\s*$/gm)].map((match) => match.index ?? -1);
   const laterHeadings = [...body.matchAll(/^### /gm)].map((match) => match.index ?? -1);
@@ -150,21 +176,19 @@ function parseBlockingFindings(body: string, blockingTargets: string[] | null): 
   for (const headingIndex of standardsHeadings) {
     const nextHeading = laterHeadings.find((index) => index > headingIndex) ?? body.length;
     const section = body.slice(headingIndex, nextHeading);
-    fixNowRowCount += [...section.matchAll(/^[-*].*\[fix-now\].*$/gm)].length;
-    const matches = [...section.matchAll(/^[-*] (?:\*\*)?\[([^\]]+)\] \[fix-now\] (.+?)(?:\*\*)?\s+—\s+(.+?)\s*$/gm)];
-    parsedFixNowRowCount += matches.length;
-    for (const match of matches) {
-      const severity = match[1].trim();
-      const location = match[2].replace(/`/g, "").trim();
-      const finding = match[3].trim();
-      if (!severity || !location || !finding || !blockingTargets) continue;
-      const targets = blockingTargets.filter((target) => location.includes(target));
+    for (const rawLine of section.split("\n")) {
+      const line = rawLine.trim();
+      if (/^[-*].*\[fix-now\].*$/.test(line)) fixNowRowCount += 1;
+      const row = parseGateFindingRow(line);
+      if (!row || row.disposition !== "fix-now") continue;
+      parsedFixNowRowCount += 1;
+      const targets = blockingTargets ? blockingTargets.filter((target) => targetNamedInLocation(row.location, target)) : [];
       if (targets.length === 0) unmatchedFixNowRowCount += 1;
-      for (const target of targets) findings.push({ target, severity, finding });
+      if (targets.length > 0) findings.push({ targets, severity: row.severity, finding: row.finding });
     }
   }
   const complete = blockingTargets !== null && fixNowRowCount === parsedFixNowRowCount && unmatchedFixNowRowCount === 0 &&
-    blockingTargets.every((target) => findings.some((finding) => finding.target === target));
+    blockingTargets.every((target) => findings.some((finding) => finding.targets.includes(target)));
   return { findings, complete };
 }
 
@@ -202,5 +226,5 @@ function latestConformingGateComment(comments: Comment[], options: ParseGateOpti
   return latestConformingGateVerdict(comments, options)?.verdict ?? null;
 }
 
-export type { Verdict, GateComment, Comment, ParseGateOptions };
-export { latestConformingGateComment, latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins };
+export type { Verdict, GateComment, Comment, ParseGateOptions, ReviewFinding };
+export { latestConformingGateComment, latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateFindingRow, parseGateReviewMetadata, reviewerLogins, targetNamedInLocation };
