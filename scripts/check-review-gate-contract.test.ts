@@ -32,6 +32,20 @@ function fields(issues: Array<{ file: string; field: string; message: string }>,
   return issues.filter((issue) => issue.file === file).map((issue) => issue.field);
 }
 
+// Returns one illustrative case's section, from its heading to the end of its handoff fence.
+function caseSection(examplesText: string, heading: string): string {
+  const start = examplesText.indexOf(heading);
+  if (start === -1) throw new Error(`fixture setup: no case ${heading}`);
+  const end = examplesText.indexOf("\n```\n", examplesText.indexOf("```handoff", start)) + 5;
+  return examplesText.slice(start, end);
+}
+
+function replaceFirst(text: string, from: string, to: string): string {
+  const pattern = new RegExp(from.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"));
+  if (!pattern.test(text)) throw new Error(`fixture setup: text does not contain ${from}`);
+  return text.replace(pattern, to);
+}
+
 const CONTRACT = "skills/review-gate/references/verdict-contract.md";
 const PROMPT = "skills/review-gate/PROMPT.md";
 const EXAMPLES = "skills/review-gate/references/verdict-examples.md";
@@ -154,6 +168,93 @@ describe("fixer handoff diagnosis rules", () => {
     const issues = validateDiagnosisRules({ ...base, examplesText: base.examplesText.replace(section, broken) });
     expect(fields(issues, EXAMPLES)).toContain("handoff escalation");
   });
+
+  test("fails when a target has two fix-now rows but one diagnosis line", () => {
+    const base = sources();
+    const examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n- [medium] [fix-now] src/auth.ts — write path skips the audit log.",
+    );
+    const issues = validateDiagnosisRules({ ...base, examplesText });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff diagnosis" && issue.message.includes("src/auth.ts has 2 fix-now findings but 1 diagnosis line"))).toBe(true);
+  });
+
+  test("passes when a repeated fix-now target has one diagnosis line per finding", () => {
+    const base = sources();
+    let examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n- [medium] [fix-now] src/auth.ts — write path skips the audit log.",
+    );
+    const diagnosisLine = '  - src/auth.ts — implementation-defect — "missing auth guard on write path" (Standards)\n';
+    const at = examplesText.indexOf(diagnosisLine);
+    expect(at).toBeGreaterThan(-1);
+    examplesText = examplesText.slice(0, at + diagnosisLine.length) + '  - src/auth.ts — implementation-defect — "write path skips the audit log" (Standards)\n' + examplesText.slice(at + diagnosisLine.length);
+    expect(validateDiagnosisRules({ ...base, examplesText })).toEqual([]);
+  });
+
+  test("fails when a fix-now row's target has no diagnosis line and is not in blocking-set", () => {
+    const base = sources();
+    const examplesText = replaceFirst(
+      base.examplesText,
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.",
+      "- [high] [fix-now] src/auth.ts — missing auth guard on write path.\n- [high] [fix-now] src/session.ts — session is never closed.",
+    );
+    const issues = validateDiagnosisRules({ ...base, examplesText });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff diagnosis" && issue.message.includes("src/session.ts"))).toBe(true);
+  });
+
+  test("fails when a case's handoff is deleted and the next case's fence would be borrowed", () => {
+    const base = sources();
+    const section = caseSection(base.examplesText, "### Ordinary first failure");
+    const kept = section.slice(0, section.indexOf("```handoff"));
+    const issues = validateDiagnosisRules({ ...base, examplesText: base.examplesText.replace(section, kept) });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff diagnosis examples" && issue.message.includes("Ordinary first failure"))).toBe(true);
+  });
+
+  test("fails when the round-0 fundamental-semantic case routes to the default model", () => {
+    const base = sources();
+    const section = caseSection(base.examplesText, "### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)");
+    const broken = replaceAll(section, "<escalation model from", "<default model from");
+    const issues = validateDiagnosisRules({ ...base, examplesText: base.examplesText.replace(section, broken) });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff routing" && issue.message.includes("Fundamental-semantic at round 0"))).toBe(true);
+  });
+
+  test("fails when the second counted implementation-defect case routes to the default model", () => {
+    const base = sources();
+    const section = caseSection(base.examplesText, "### Second counted implementation-defect (escalation allowed)");
+    const broken = replaceAll(section, "<escalation model from", "<default model from");
+    const issues = validateDiagnosisRules({ ...base, examplesText: base.examplesText.replace(section, broken) });
+    expect(issues.some((issue) => issue.file === EXAMPLES && issue.field === "handoff routing" && issue.message.includes("Second counted implementation-defect"))).toBe(true);
+  });
+
+  for (const [label, key, mutate] of [
+    [
+      "the contract",
+      "contractText",
+      (text: string) => replaceFirst(text, "- `architectural`: a correct fix needs a design or structural change beyond\n  this PR's scope.\n", ""),
+    ],
+    [
+      "PROMPT.md",
+      "promptText",
+      (text: string) => replaceFirst(text, "`inadequate-instructions`, `ambiguous-requirement`, `architectural`,", "`inadequate-instructions`, `ambiguous-requirement`,"),
+    ],
+    [
+      "the current GPT instructions",
+      "gptText",
+      (text: string) => replaceFirst(text, "`inadequate-instructions`, `ambiguous-requirement`, `architectural`,", "`inadequate-instructions`, `ambiguous-requirement`,"),
+    ],
+  ] as const) {
+    test(`fails when ${label} drops architectural from its category list but keeps the stop rule`, () => {
+      const base = sources();
+      const mutated = mutate(base[key]);
+      expect(mutated).toContain("`architectural`");
+      const target = key === "contractText" ? CONTRACT : key === "promptText" ? PROMPT : base.gptPath;
+      const issues = validateDiagnosisRules({ ...base, [key]: mutated });
+      expect(issues.some((issue) => issue.file === target && issue.field === "handoff diagnosis categories" && issue.message.includes("architectural"))).toBe(true);
+    });
+  }
 
   test("fails when one of the seven illustrative cases is missing", () => {
     const base = sources();

@@ -251,8 +251,27 @@ function parseDiagnosisLines(block: string): HandoffDiagnosis[] | null {
   return entries;
 }
 
+// Counts `- [severity] [fix-now] <target> — ...` finding rows per target in a verdict.
+function countFixNowRows(block: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const line of block.split("\n")) {
+    const target = line.match(/^- \[[^\]]+\] \[fix-now\] (.+?) — /)?.[1]?.trim();
+    if (target) counts.set(target, (counts.get(target) ?? 0) + 1);
+  }
+  return counts;
+}
+
 function blockField(block: string, name: string): string | undefined {
   return block.match(new RegExp(`^-?\\s*${name}:\\s*(.*)$`, "m"))?.[1]?.trim();
+}
+
+type HandoffRoute = "default" | "escalation" | "stop";
+
+function routeOfModelLine(modelLine: string | undefined): HandoffRoute | null {
+  if (modelLine === STOP_MODEL_LINE) return "stop";
+  if (modelLine?.startsWith("- model: <escalation model from")) return "escalation";
+  if (modelLine?.startsWith("- model: <default model from")) return "default";
+  return null;
 }
 
 function validateHandoffDiagnosis(label: string, block: string, priorCountedHeads: number | null): Issue[] {
@@ -267,8 +286,18 @@ function validateHandoffDiagnosis(label: string, block: string, priorCountedHead
   if (diagnoses.length === 0) push("handoff diagnosis", "`diagnosis:` has no lines");
 
   const targets = (blockField(block, "blocking-set") ?? "").split(",").map((target) => target.trim()).filter(Boolean);
+  const findingRows = countFixNowRows(block);
   for (const target of targets) {
-    if (!diagnoses.some((diagnosis) => diagnosis.target === target)) push("handoff diagnosis", `no diagnosis line for blocking target ${target}`);
+    const lines = diagnoses.filter((diagnosis) => diagnosis.target === target).length;
+    if (lines === 0) push("handoff diagnosis", `no diagnosis line for blocking target ${target}`);
+    // One line per blocking finding: a target with several fix-now rows needs as many lines.
+    const rows = findingRows.get(target) ?? 0;
+    if (lines > 0 && rows > 0 && lines !== rows) {
+      push("handoff diagnosis", `blocking target ${target} has ${rows} fix-now findings but ${lines} diagnosis line${lines === 1 ? "" : "s"}`);
+    }
+  }
+  for (const target of findingRows.keys()) {
+    if (!targets.includes(target)) push("handoff diagnosis", `fix-now finding on ${target} is not in blocking-set`);
   }
   for (const diagnosis of diagnoses) {
     if (!targets.includes(diagnosis.target)) push("handoff diagnosis", `diagnosis target ${diagnosis.target} is not in blocking-set`);
@@ -304,37 +333,105 @@ function validateHandoffDiagnosis(label: string, block: string, priorCountedHead
   if (!modelLine && !unavailable) push("handoff diagnosis", "fixer handoff has no model line");
 
   if (priorCountedHeads !== null) {
-    const expected = priorCountedHeads + (counted ? 1 : 0);
+    // Each illustrative case has one correct route under the routing source the
+    // examples assume, so the case must name exactly that placeholder.
+    const countAfter = priorCountedHeads + (counted ? 1 : 0);
+    const expectedRoute: HandoffRoute = stopped
+      ? "stop"
+      : categories.includes("fundamental-semantic") || (counted && countAfter >= EXAMPLE_ESCALATION_THRESHOLD)
+        ? "escalation"
+        : "default";
+    const statedRoute = routeOfModelLine(modelLine);
+    if (statedRoute !== expectedRoute) {
+      push("handoff routing", `expected the ${expectedRoute} route, found ${statedRoute ?? "no recognised model line"}`);
+    }
+    const expected = countAfter;
     const stated = blockField(block, "substantive failed heads");
     if (stated !== String(expected)) push("handoff counted heads", `substantive failed heads should be ${expected} (prior ${priorCountedHeads}, this head ${counted ? "counts" : "does not count"}), found ${stated ?? "missing"}`);
   }
   return issues;
 }
 
-function parseHandoffCaseBlocks(examplesText: string): Map<string, string> {
-  const cases = new Map<string, string>();
+// A case's section runs from its heading to the next heading outside a fence, so a
+// case whose fence was removed cannot borrow the next case's handoff.
+function caseSectionLines(examplesText: string, heading: string): string[] | null {
+  const lines = examplesText.split("\n");
+  const start = lines.indexOf(heading);
+  if (start === -1) return null;
+  const section: string[] = [];
+  let inFence = false;
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith("```")) inFence = !inFence;
+    else if (!inFence && /^#{2,3} /.test(line)) break;
+    section.push(line);
+  }
+  return section;
+}
+
+function parseHandoffCaseBlocks(examplesText: string): Map<string, string[]> {
+  const cases = new Map<string, string[]>();
   for (const heading of DIAGNOSIS_CASE_HEADINGS) {
-    const start = examplesText.indexOf(`\n${heading}\n`);
-    if (start === -1) continue;
-    const block = examplesText.slice(start).match(/```handoff\n([\s\S]*?)```/)?.[1];
-    if (block) cases.set(heading, block.replace(/\n$/, ""));
+    const section = caseSectionLines(examplesText, heading);
+    if (!section) continue;
+    const blocks = section.join("\n").match(/^```handoff\n[\s\S]*?^```$/gm) ?? [];
+    cases.set(heading, blocks.map((block) => block.replace(/^```handoff\n/, "").replace(/\n```$/, "")));
   }
   return cases;
 }
 
+const CONTRACT_CATEGORY_LIST_ANCHOR = "Each category comes from this";
+const PROMPT_CATEGORY_LIST_ANCHOR = "Use only the contract's categories and their one-sentence tests:";
+const GPT_CATEGORY_LIST_ANCHOR = "with a contract category:";
+
+// The contract declares the categories as `- \`category\`: test` bullets after its anchor line.
+function contractCategoryList(text: string): string[] | null {
+  const lines = text.split("\n");
+  const anchor = lines.findIndex((line) => line.includes(CONTRACT_CATEGORY_LIST_ANCHOR));
+  if (anchor === -1) return null;
+  const list: string[] = [];
+  for (const line of lines.slice(anchor + 1)) {
+    const category = line.match(/^- `([^`]+)`:/)?.[1];
+    if (category) list.push(category);
+    else if (list.length > 0 && line.trim() !== "" && !line.startsWith("  ")) break;
+  }
+  return list;
+}
+
+// PROMPT.md and the GPT instructions declare the categories inline, from the anchor to the first full stop.
+function inlineCategoryList(text: string, anchor: string): string[] | null {
+  const flat = text.replace(/\s+/g, " ");
+  const start = flat.indexOf(anchor.replace(/\s+/g, " "));
+  if (start === -1) return null;
+  const rest = flat.slice(start + anchor.length);
+  const declared = rest.slice(0, rest.indexOf("."));
+  return [...declared.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+}
+
+function validateCategoryList(file: string, list: string[] | null): Issue[] {
+  const field = "handoff diagnosis categories";
+  if (!list) return [{ file, field, message: "missing the declared diagnosis category list" }];
+  const issues: Issue[] = [];
+  for (const category of DIAGNOSIS_CATEGORIES) {
+    if (!list.includes(category)) issues.push({ file, field, message: `declared category list is missing ${category}` });
+  }
+  for (const category of list) {
+    if (!(DIAGNOSIS_CATEGORIES as readonly string[]).includes(category)) issues.push({ file, field, message: `declared category list has unknown category ${category}` });
+  }
+  if (issues.length === 0 && list.join(",") !== DIAGNOSIS_CATEGORIES.join(",")) {
+    issues.push({ file, field, message: `declared category list is out of order: ${list.join(", ")}` });
+  }
+  return issues;
+}
+
 export function validateDiagnosisRules(sources: ContractSources): Issue[] {
   const issues: Issue[] = [];
-  const categorySnippets = DIAGNOSIS_CATEGORIES.map((category) => ({
-    field: "handoff diagnosis categories",
-    snippet: `\`${category}\``,
-    message: `missing diagnosis category ${category}`,
-  }));
-  for (const [file, text] of [
-    ["skills/review-gate/references/verdict-contract.md", sources.contractText],
-    ["skills/review-gate/PROMPT.md", sources.promptText],
-    [sources.gptPath, sources.gptText],
+  for (const [file, text, list] of [
+    ["skills/review-gate/references/verdict-contract.md", sources.contractText, contractCategoryList(sources.contractText)],
+    ["skills/review-gate/PROMPT.md", sources.promptText, inlineCategoryList(sources.promptText, PROMPT_CATEGORY_LIST_ANCHOR)],
+    [sources.gptPath, sources.gptText, inlineCategoryList(sources.gptText, GPT_CATEGORY_LIST_ANCHOR)],
   ] as const) {
-    issues.push(...validateTextSnippets(file, text, [...DIAGNOSIS_SOURCE_SNIPPETS, ...categorySnippets]));
+    issues.push(...validateTextSnippets(file, text, DIAGNOSIS_SOURCE_SNIPPETS));
+    issues.push(...validateCategoryList(file, list));
   }
 
   const examplesFile = "skills/review-gate/references/verdict-examples.md";
@@ -345,11 +442,16 @@ export function validateDiagnosisRules(sources: ContractSources): Issue[] {
 
   const cases = parseHandoffCaseBlocks(sources.examplesText);
   for (const heading of DIAGNOSIS_CASE_HEADINGS) {
-    const block = cases.get(heading);
-    if (!block) {
+    const blocks = cases.get(heading);
+    if (!blocks) {
       issues.push({ file: examplesFile, field: "handoff diagnosis examples", message: `missing illustrative handoff case: ${heading.slice(4)}` });
       continue;
     }
+    if (blocks.length !== 1) {
+      issues.push({ file: examplesFile, field: "handoff diagnosis examples", message: `${heading.slice(4)}: expected one handoff fence in its own section, found ${blocks.length}` });
+      continue;
+    }
+    const block = blocks[0];
     const prior = blockField(block, "prior counted heads");
     if (!prior || !isNonNegativeInteger(prior)) {
       issues.push({ file: examplesFile, field: "handoff counted heads", message: `${heading.slice(4)}: missing \`prior counted heads:\` context line` });
