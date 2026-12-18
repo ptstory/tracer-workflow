@@ -1251,6 +1251,7 @@ function makeIsolatedSource(): string {
   for (const relativePath of [
     "tracer-adoption:v1",
     "tooling/doctor/doctor.ts",
+    "tooling/lib/harness-command.ts",
     "tooling/lib/pr-binding.ts",
     "skills/setup-tracer/references/wayfinding-operations.md",
   ]) {
