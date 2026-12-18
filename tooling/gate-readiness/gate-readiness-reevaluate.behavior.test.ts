@@ -184,7 +184,7 @@ describe("gate-readiness reevaluation resolve-ci-pr step", () => {
     expect(result.output).toBe("");
   });
 
-  test("does not read the event path from the github.event_path expression", () => {
-    expect(workflow).not.toMatch(/\$\{\{\s*github\.event_path\s*\}\}/);
+  test("never mentions the github.event_path context, in code or comments (#341)", () => {
+    expect(workflow).not.toContain("github.event_path");
   });
 });

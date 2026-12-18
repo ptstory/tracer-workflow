@@ -30,8 +30,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Read the runner's GITHUB_EVENT_PATH. A step env entry set from the github.event_path
-          # expression context arrived empty in this workflow on every workflow_run run (#341).
+          # Read the event payload path from the runner's GITHUB_EVENT_PATH variable. A step env
+          # entry set from the expression context arrived empty here on every workflow_run run (#341).
           event_path="${GITHUB_EVENT_PATH:-}"
           if [ -z "$event_path" ]; then
             printf 'resolve-ci-pr: GITHUB_EVENT_PATH is not set\n' >&2
