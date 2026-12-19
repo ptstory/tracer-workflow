@@ -141,7 +141,7 @@ jobs:
             base_ref="$(printf '%s' "$live_pr_json" | jq -r '.base.ref // empty')"
             pr_url="$(printf '%s' "$live_pr_json" | jq -r '.html_url // empty')"
             comments_raw="$(gh api --paginate "repos/$repo/issues/$pr_number/comments?per_page=100")"
-            comments_json="$(printf '%s' "$comments_raw" | jq -s 'add // [] | sort_by(.created_at // "", .id // 0)')"
+            comments_json="$(printf '%s' "$comments_raw" | jq -s 'add // [] | sort_by([.created_at // "", .id // 0, .body // ""])')"
             has_merge_candidate_label="$(printf '%s' "$live_pr_json" | jq -r '([.labels[]?.name | ascii_downcase] | index("gate:merge-candidate")) != null')"
             latest_verdict="$(printf '%s' "$comments_json" | TRACER_REVIEWER_LOGINS="${TRACER_REVIEWER_LOGINS:-}" bun tooling/lib/verdict-cli.ts "$pr_number")"
             gate_parse_status="$(printf '%s' "$latest_verdict" | jq -r '.status')"

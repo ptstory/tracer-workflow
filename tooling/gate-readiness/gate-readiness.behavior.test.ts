@@ -591,7 +591,7 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
 
     expect(result.status, result.stderr).toBe(0);
     expect(commentLog).toContain("- review gate verdict: needs-human");
-    expect(commentLog).toContain("- latest valid verdict: needs-human (head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, review-round: 1, reviewed-files: 2)");
+    expect(commentLog).toContain("- latest valid verdict: needs-human (head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, review-round: 2, reviewed-files: 2)");
   });
 
   test("a pre-cutoff trusted verdict missing blocking-set parses as valid", () => {

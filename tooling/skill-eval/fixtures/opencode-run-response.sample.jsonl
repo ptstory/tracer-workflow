@@ -1,0 +1,3 @@
+{"type":"step_start","timestamp":1797641563277,"sessionID":"sample","part":{"id":"sample","sessionID":"sample","messageID":"sample","type":"step-start"}}
+{"type":"text","timestamp":1797641563312,"sessionID":"sample","part":{"id":"sample","sessionID":"sample","messageID":"sample","type":"text","text":"OK","time":{"start":1797641563279,"end":1797641563312}}}
+{"type":"step_finish","timestamp":1797641563324,"sessionID":"sample","part":{"id":"sample","sessionID":"sample","messageID":"sample","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":5324,"output":5,"reasoning":0,"cache":{"read":0,"write":0}}}}

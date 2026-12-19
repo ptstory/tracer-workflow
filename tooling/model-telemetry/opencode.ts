@@ -45,6 +45,7 @@ export type OpenCodeSessionMetadata = {
   timeUpdated: number | null;
   messages: OpenCodeMessageMetadata[];
   toolParts: OpenCodeToolPartMetadata[];
+  skillNames: string[];
 };
 
 export type OpenCodeSummary = {
@@ -173,6 +174,40 @@ export function readOpenCodeStore(storePath: string): OpenCodeStoreReadResult {
       )
       .all() as Array<Record<string, unknown>>;
 
+    // Skill names only: completed skill tool calls, skill activation messages and
+    // skills attached to user messages. Tool inputs, outputs and texts are never selected.
+    const skillRows = db
+      .query(
+        `SELECT session_id, json_extract(data, '$.state.metadata.name') AS name
+         FROM session_part
+         WHERE type = 'tool'
+           AND json_extract(data, '$.name') = 'skill'
+           AND json_extract(data, '$.state.status') = 'completed'
+           AND json_type(data, '$.state.metadata.name') = 'text'
+         UNION ALL
+         SELECT session_id, json_extract(data, '$.name') AS name
+         FROM session_message
+         WHERE type = 'skill' AND json_type(data, '$.name') = 'text'
+         UNION ALL
+         SELECT message.session_id, json_extract(attachment.value, '$.name') AS name
+         FROM session_message AS message, json_each(message.data, '$.skills') AS attachment
+         WHERE message.type = 'user'
+           AND json_type(message.data, '$.skills') = 'array'
+           AND attachment.type = 'object'
+           AND json_type(attachment.value, '$.name') = 'text'`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const skillNamesBySession = new Map<string, Set<string>>();
+    for (const row of skillRows) {
+      const sessionId = stringOrNull(row.session_id);
+      const name = stringOrNull(row.name);
+      if (!sessionId || !name) continue;
+      const names = skillNamesBySession.get(sessionId) ?? new Set<string>();
+      names.add(name);
+      skillNamesBySession.set(sessionId, names);
+    }
+
     const messagesBySession = new Map<string, OpenCodeMessageMetadata[]>();
     for (const row of messageRows) {
       const sessionId = stringOrNull(row.session_id);
@@ -223,6 +258,7 @@ export function readOpenCodeStore(storePath: string): OpenCodeStoreReadResult {
         timeUpdated: numberOrNull(row.time_updated),
         messages: messagesBySession.get(sessionId) ?? [],
         toolParts: partsBySession.get(sessionId) ?? [],
+        skillNames: [...(skillNamesBySession.get(sessionId) ?? [])].sort(),
       };
     });
     return { status: "ok", sessions };
@@ -327,7 +363,7 @@ export function summarizeOpenCodeSession(session: OpenCodeSessionMetadata): Open
     cumulativeCacheWriteTokens: session.tokensCacheWrite,
     recordedCost: session.cost,
     successful: null,
-    skills: [],
+    skills: [...new Set(session.skillNames)].sort(),
     parentSessionId: session.parentSessionId,
   };
 }

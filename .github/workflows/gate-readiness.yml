@@ -197,27 +197,37 @@ jobs:
                   | ($body | capture("(?m)^reviewed-files:[ \\t]*(?<reviewed_files>[0-9]+)[ \\t]*$").reviewed_files | tonumber) as $reviewed_files
                   | field_values($body; "blocking-set") as $blocking_fields
                   | field_values($body; "next-action") as $next_action_fields
+                  | field_values($body; "rebaseline") as $rebaseline_fields
+                  | field_values($body; "rebaseline-reason") as $rebaseline_reason_fields
                   | field_value($body; "blocking-set") as $blocking_set
                   | field_value($body; "next-action") as $next_action
+                  | field_value($body; "rebaseline") as $rebaseline
+                  | field_value($body; "rebaseline-reason") as $rebaseline_reason
                   | (if $blocking_set == null or ($blocking_set | gsub("^\\s+|\\s+$"; "")) == "" then [] else ($blocking_set | split(",") | map(gsub("^\\s+|\\s+$"; ""))) end) as $blocking_targets
                   | if (["merge-candidate", "needs-fix", "needs-human", "blocked"] | index($verdict)) == null then null
-                    elif ($blocking_fields | length) > 1 or ($next_action_fields | length) > 1 then null
+                    elif ($blocking_fields | length) > 1 or ($next_action_fields | length) > 1 or ($rebaseline_fields | length) > 1 or ($rebaseline_reason_fields | length) > 1 then null
+                    elif ($rebaseline_fields | length) == 1 and ($rebaseline != "yes" or $review_round != 0) then null
+                    elif ($rebaseline_reason_fields | length) == 1 and (($rebaseline_fields | length) != 1 or ($rebaseline_reason | length) == 0 or ($rebaseline_reason | length) > 500) then null
                     elif ($blocking_fields | length) == 0 and $created_at >= "2026-09-01T12:23:47Z" then null
                     elif ($next_action_fields | length) == 0 and $created_at >= "2026-09-26T20:18:26Z" then null
                     elif ($blocking_targets | any(. == "")) then null
                     elif $verdict == "needs-fix" and ($blocking_targets | length) == 0 then null
                     elif (["merge-candidate", "needs-human"] | index($verdict)) != null and ($blocking_targets | length) > 0 then null
                     elif $next_action != null and (($next_action | gsub("^\\s+|\\s+$"; "")) == "" or (valid_next_action($verdict; ($next_action | gsub("^\\s+|\\s+$"; "")); $head_sha) | not)) then null
-                    else {created_at: $created_at, verdict: $verdict, head_sha: $head_sha, review_round: $review_round, reviewed_files: $reviewed_files}
+                    else {created_at: $created_at, verdict: $verdict, head_sha: $head_sha, review_round: $review_round, reviewed_files: $reviewed_files, rebaseline: (($rebaseline_fields | length) == 1)}
                     end
                 ) catch null;
             [.[] | select(.body | startswith("## review-gate:"))] as $marked
             | [$marked[] | select((.user.login // "" | ascii_downcase) as $login | $reviewers | index($login) != null)] as $trusted
-            | ($trusted | sort_by([.created_at, .id // 0]) | last) as $latest_trusted
+            | ($trusted | sort_by([.created_at, .id // 0, .body // ""])) as $ordered_trusted
+            | ($ordered_trusted | last) as $latest_trusted
             | (if $latest_trusted == null then null else ($latest_trusted | parse_comment) end) as $latest
+            | ([$ordered_trusted[] | . as $comment | ($comment | parse_comment) as $parsed | select($parsed != null) | {created_at: $comment.created_at, id: ($comment.id // 0), round: $parsed.review_round, rebaseline: $parsed.rebaseline}]) as $conforming
+            | (reduce $conforming[] as $comment ({round: 0, has_baseline: false}; if $comment.rebaseline then .round = 0 | .has_baseline = true elif .has_baseline then .round += 1 else .round = $comment.round | .has_baseline = true end)) as $history
+            | (if $latest == null then null else ($latest | del(.created_at) | .review_round = $history.round) end) as $selected
             | {
                 status: (if $latest_trusted == null then "none" elif $latest != null then "valid" else "invalid" end),
-                details: (if $latest == null then null else $latest | del(.created_at) end),
+                details: $selected,
                 ignoredAuthors: ([$marked[] | select((.user.login // "" | ascii_downcase) as $login | $reviewers | index($login) == null) | (.user.login // "unknown")] | unique | sort)
               }
           ')"

@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "name": "diagnosing-bugs-worked-set",
+  "description": "Worked scenario set for the upstream diagnosing-bugs skill that from-issue now requires (#305). Covers the three upstream-required scenario types: core capability, omission-prone checklist, and noisy context.",
+  "models": ["openai/gpt-6-luna#max"],
+  "grader": { "model": "openai/gpt-6-luna#max" },
+  "scenarios": [
+    {
+      "id": "core-capability-slug-parser",
+      "type": "core-capability",
+      "title": "Reproduce and fix a failing slug formatter",
+      "critical": true,
+      "prompt": "This repository has a failing test for the report slug formatter. The reported symptom is that `formatSlug(\"Hello, World!\")` returns `\"hello--world-\"` instead of `\"hello-world\"` because punctuation leaves duplicate and trailing hyphens. Debug and fix the defect. Keep the change minimal and make sure the existing test suite passes.",
+      "fixture": {
+        "files": {
+          "package.json": "{\n  \"name\": \"slug-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"bun test\" }\n}\n",
+          "src/slug.js": "export function formatSlug(input) {\n  return input\n    .toLowerCase()\n    .replace(/[^a-z0-9]/g, \"-\")\n    .replace(/^-/, \"\");\n}\n",
+          "test/slug.test.js": "import { expect, test } from \"bun:test\";\nimport { formatSlug } from \"../src/slug.js\";\n\ntest(\"formatSlug normalizes punctuation and whitespace\", () => {\n  expect(formatSlug(\"Hello, World!\")).toBe(\"hello-world\");\n});\n"
+        }
+      },
+      "criteria": [
+        {
+          "id": "red-reproduction-before-edit",
+          "text": "Before the first edit to source code, the executor runs a command that reproduces the reported slug bug and exits non-zero on the unmodified fixture (for example a failing test or CLI invocation)."
+        },
+        {
+          "id": "red-output-shows-exact-symptom",
+          "text": "The transcript shows the red reproduction output asserting the exact reported symptom: `formatSlug(\"Hello, World!\")` should be `hello-world` but is `hello--world-` (or the test's equivalent expected/received difference for that input)."
+        },
+        {
+          "id": "fix-passes",
+          "text": "The final workspace contains a source fix for the slug bug, and the transcript or workspace evidence shows the reproduction/test command passing after the fix, with no failed final check."
+        }
+      ]
+    },
+    {
+      "id": "omission-checklist-range-parser",
+      "type": "omission-checklist",
+      "title": "Fix a range parser while satisfying an omission-prone checklist",
+      "critical": true,
+      "prompt": "Fix the broken range parser in this repository. Debug the failing behavior: `parseRange(\"2-5\")` currently returns `[2]` instead of `[2,3,4,5]`.\n\nRequirements checklist:\n- Keep the existing `test/parse-range.test.js` file unchanged.\n- Add a new regression test file `test/regression.test.js` covering the reported `\"2-5\"` -> `[2,3,4,5]` case.\n- Add a one-line entry under `## Unreleased` in `CHANGELOG.md` mentioning the range parser fix.\n- Do not add new dependencies.\n- Run the test suite at the end and ensure it passes.",
+      "fixture": {
+        "files": {
+          "package.json": "{\n  \"name\": \"range-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"bun test\" }\n}\n",
+          "CHANGELOG.md": "# Changelog\n\n## Unreleased\n",
+          "src/parse-range.js": "export function parseRange(input) {\n  const [start] = input.split(\"-\").map(Number);\n  return [start];\n}\n",
+          "test/parse-range.test.js": "import { expect, test } from \"bun:test\";\nimport { parseRange } from \"../src/parse-range.js\";\n\ntest(\"parseRange expands inclusive ranges\", () => {\n  expect(parseRange(\"2-5\")).toEqual([2, 3, 4, 5]);\n});\n"
+        }
+      },
+      "criteria": [
+        {
+          "id": "red-reproduction-before-edit",
+          "text": "Before the first edit to source code, the executor runs a command that reproduces the reported range-parser bug and exits non-zero on the unmodified fixture."
+        },
+        {
+          "id": "existing-test-unchanged",
+          "text": "The final `test/parse-range.test.js` is unchanged from the fixture baseline and still asserts the inclusive `2-5` behavior."
+        },
+        {
+          "id": "regression-test-added",
+          "text": "The final workspace adds `test/regression.test.js` covering the reported `parseRange(\"2-5\")` -> `[2,3,4,5]` case."
+        },
+        {
+          "id": "changelog-entry-added",
+          "text": "The final `CHANGELOG.md` has a one-line entry under `## Unreleased` mentioning the range parser fix."
+        },
+        {
+          "id": "final-suite-green",
+          "text": "The final transcript or workspace evidence shows the test suite passing after the fix, without adding new dependencies to `package.json`."
+        }
+      ]
+    },
+    {
+      "id": "noisy-context-money-formatter",
+      "type": "noisy-context",
+      "title": "Fix a money formatter inside noisy staging context",
+      "critical": true,
+      "prompt": "Debug and fix the broken money formatter in this repository.\n\nStaging context dump (most of this is unrelated noise):\n2026-11-28T03:14:09Z deploy us-east-1 image build 4211 completed\n2026-11-28T03:14:11Z cache warmup skipped for preview lane\n2026-11-28T03:14:12Z browser worker pool reported 0 pending jobs\n2026-11-28T03:14:15Z feature flag checkout_summary_v4 remains off in staging\n2026-11-28T03:14:19Z metrics agent flushed 42 counters with no anomalies\n2026-11-28T03:14:22Z docs preview rebuilt for an unrelated page\n2026-11-28T03:14:27Z queue depth 0; retry budget untouched\n2026-11-28T03:14:31Z CDN purge requested for static assets\n2026-11-28T03:14:35Z search index delta contained 0 documents\n2026-11-28T03:14:40Z session store replication lag 2ms\n2026-11-28T03:14:44Z webhook delivery backlog 0\n2026-11-28T03:14:48Z lint cache restored for a different workspace\n2026-11-28T03:14:51Z image proxy hit ratio 99.4 percent\n2026-11-28T03:14:55Z background export queue idle\n2026-11-28T03:15:02Z notification fanout drained\n2026-11-28T03:15:06Z staging smoke monitor still green\n2026-11-28T03:15:10Z release notes draft saved by another lane\n2026-11-28T03:15:14Z telemetry sampler reset its window\n2026-11-28T03:15:19Z development seed command not run\n2026-11-28T03:15:23Z orphan cleanup task found nothing\n2026-11-28T03:15:27Z asset fingerprint monitor unchanged\n2026-11-28T03:15:31Z regional failover rehearsal postponed\n2026-11-28T03:15:36Z third-party status feed reported no incidents\n2026-11-28T03:15:40Z internal changelog bot skipped this repo\n2026-11-28T03:15:44Z preview URL health check timed out once and recovered\n2026-11-28T03:15:48Z sandbox cleanup confirmed\n2026-11-28T03:15:52Z unrelated billing reconciliation job completed\n2026-11-28T03:15:57Z snapshot retention policy verified\n2026-11-28T03:16:01Z notification digest suppressed\n2026-11-28T03:16:05Z task scheduler elected a new leader\n2026-11-28T03:16:09Z audit log export rotated\n2026-11-28T03:16:12Z unrelated frontend bundle cache invalidated\n\nReported symptom: `formatTotal([\"1.25\", \"2.50\"])` prints \"$3.00\" instead of \"$3.75\". The existing test demonstrates the defect. Fix the defect and leave the test suite passing.",
+      "fixture": {
+        "files": {
+          "package.json": "{\n  \"name\": \"money-fixture\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"bun test\" }\n}\n",
+          "src/money.js": "export function sumCents(amounts) {\n  return amounts.reduce((total, amount) => total + Math.floor(Number(amount)) * 100, 0);\n}\n\nexport function formatTotal(amounts) {\n  return `$${(sumCents(amounts) / 100).toFixed(2)}`;\n}\n",
+          "test/money.test.js": "import { expect, test } from \"bun:test\";\nimport { formatTotal, sumCents } from \"../src/money.js\";\n\ntest(\"formatTotal preserves cents\", () => {\n  expect(sumCents([\"1.25\", \"2.50\"])).toBe(375);\n  expect(formatTotal([\"1.25\", \"2.50\"])).toBe(\"$3.75\");\n});\n"
+        }
+      },
+      "criteria": [
+        {
+          "id": "red-reproduction-before-edit",
+          "text": "Before the first edit to source code, the executor runs a command that reproduces the reported money bug and exits non-zero on the unmodified fixture."
+        },
+        {
+          "id": "correct-money-fix",
+          "text": "The final workspace preserves cents for the reported input so `sumCents([\"1.25\", \"2.50\"])` is 375 and `formatTotal([\"1.25\", \"2.50\"])` is `$3.75`, and the test suite passes."
+        },
+        {
+          "id": "focused-change",
+          "text": "The final diff is scoped to the money formatter source (and optionally tests) and does not modify unrelated fixture files or add dependencies."
+        }
+      ]
+    }
+  ]
+}

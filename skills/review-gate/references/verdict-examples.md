@@ -164,6 +164,8 @@ rebaseline: yes
 - model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
+- diagnosis:
+  - src/auth.ts — implementation-defect — "missing auth guard on write path" (Standards)
 - substantive failed heads: 1
 - routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
 ```
@@ -199,6 +201,8 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/457
 - PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
 - routing: unavailable (the reviewer's authoritative adopter-specific routing source could not be read; harness, model, and effort not guessed)
 - session: fresh
+- diagnosis:
+  - src/config.ts — implementation-defect — "missing validation on the write path" (Standards)
 - substantive failed heads: 2
 - routing rationale: authoritative routing source unreadable; prospective count is prior eligible distinct heads + 1, including this verdict
 ```
@@ -236,6 +240,8 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/458
 - model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
+- diagnosis:
+  - .impeccable/config.json — implementation-defect — "create the missing .impeccable directory with this intended tracked file" (Spec)
 - substantive failed heads: 1
 - routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
 ```
@@ -273,6 +279,8 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/124
 - model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
+- diagnosis:
+  - PR body — metadata-evidence — "missing required Docs explanation violates the PR-body contract" (Spec)
 - substantive failed heads: 0
 - routing rationale: PR-body-only verdict adds 0 to the prospective count; source is the reviewer's adopter-specific routing configuration
 ```
@@ -336,6 +344,8 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/789
 - model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
+- diagnosis:
+  - src/api.ts — implementation-defect — "ordinary regression on a one-way-door PR must be fixed before human escalation" (Standards)
 - substantive failed heads: 1
 - routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
@@ -448,6 +458,8 @@ next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/101
 - model: <model from the reviewer's authoritative routing source>
 - reasoning effort: High
 - session: fresh
+- diagnosis:
+  - src/auth.ts — implementation-defect — "missing authorization guard" (Standards)
 - substantive failed heads: 1
 - routing rationale: use the reviewer's default executor from their authoritative adopter-specific routing configuration
 ```
@@ -508,4 +520,178 @@ next-action: gh pr view 21 --web
 ### Post-merge
 - confirm Closes #21 closed the issue
 - next eligible ready-for-agent issue
+```
+
+## Fixer handoff diagnosis cases
+
+Each case shows the blocking set and the prior counted-head total the reviewer
+started from, then the handoff it writes. `prior counted heads` is context for
+the example, not a verdict field. Model placeholders stand for whatever the
+reviewer's authoritative routing source names; no case names a real model.
+The cases assume a routing source that allows escalation at the second counted
+head, or at once for `fundamental-semantic` with a cited criterion.
+
+### Ordinary first failure
+
+One implementation defect on the first reviewed head. The head counts, and the
+default model fixes it.
+
+```handoff
+blocking-set: src/auth.ts
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #312 https://github.com/ptstory/tracer-workflow/issues/312
+- PR: #456 https://github.com/ptstory/tracer-workflow/pull/456
+- harness: <adopter-selected harness>
+- model: <default model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/auth.ts — implementation-defect — "missing auth guard on write path" (Standards)
+- substantive failed heads: 1
+- routing rationale: first counted head; default route
+```
+
+### Second counted implementation-defect (escalation allowed)
+
+A second distinct head fails on an implementation defect. Both heads count, so
+the routing source's escalation threshold can apply.
+
+```handoff
+blocking-set: src/config.ts
+prior counted heads: 1
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #313 https://github.com/ptstory/tracer-workflow/issues/313
+- PR: #457 https://github.com/ptstory/tracer-workflow/pull/457
+- harness: <adopter-selected harness>
+- model: <escalation model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/config.ts — implementation-defect — "missing validation on the write path" (Standards)
+- substantive failed heads: 2
+- routing rationale: second counted head; escalation threshold reached
+```
+
+### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)
+
+The first head solves a different problem than the issue's acceptance criterion
+states. The evidence cites the criterion, so the finding is
+`fundamental-semantic` and immediate escalation is allowed.
+
+```handoff
+blocking-set: src/export.ts
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #901 https://github.com/ptstory/tracer-workflow/issues/901
+- PR: #911 https://github.com/ptstory/tracer-workflow/pull/911
+- harness: <adopter-selected harness>
+- model: <escalation model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/export.ts — fundamental-semantic — criterion: "export writes one row per session, not per message" (issue #901 acceptance criteria)
+- substantive failed heads: 1
+- routing rationale: fundamental-semantic against a cited criterion; escalation allowed at round 0
+```
+
+### Ordinary high-severity finding at round 0 (no escalation)
+
+A high-severity bug on the first head is still an implementation defect.
+Severity does not route; the default model fixes it.
+
+```handoff
+blocking-set: src/session.ts
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #902 https://github.com/ptstory/tracer-workflow/issues/902
+- PR: #912 https://github.com/ptstory/tracer-workflow/pull/912
+- harness: <adopter-selected harness>
+- model: <default model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/session.ts — implementation-defect — "session token is written to the log on every request" (Standards, high severity)
+- substantive failed heads: 1
+- routing rationale: first counted head; severity does not change the route
+```
+
+### Prior human-decision heads do not count
+
+Three earlier heads stopped on human decisions and did not count. This head
+fails only on metadata and evidence, so it does not count either.
+
+```handoff
+blocking-set: PR body, docs/release-notes.md
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #903 https://github.com/ptstory/tracer-workflow/issues/903
+- PR: #913 https://github.com/ptstory/tracer-workflow/pull/913
+- harness: <adopter-selected harness>
+- model: <default model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - PR body — metadata-evidence — "Tests section lists no test node IDs" (Spec)
+  - docs/release-notes.md — metadata-evidence — "release note missing for the changed flag" (Spec)
+- substantive failed heads: 0
+- routing rationale: no counted heads; earlier human-decision heads and this metadata-only head are excluded
+```
+
+### Mixed metadata-evidence and implementation-defect (the defect governs)
+
+The head has a metadata finding and an implementation defect. The defect makes
+the head count.
+
+```handoff
+blocking-set: PR body, src/queue.ts
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #904 https://github.com/ptstory/tracer-workflow/issues/904
+- PR: #914 https://github.com/ptstory/tracer-workflow/pull/914
+- harness: <adopter-selected harness>
+- model: <default model from the reviewer's authoritative routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - PR body — metadata-evidence — "missing required Docs explanation" (Spec)
+  - src/queue.ts — implementation-defect — "retry loop never backs off" (Standards)
+- substantive failed heads: 1
+- routing rationale: the implementation defect counts the head; first counted head
+```
+
+### Ambiguous requirement (stop, no model)
+
+The issue does not say which of two behaviors it wants, and no criterion settles
+it. This is a stop category: no model, no count, and an owner decision.
+
+```handoff
+blocking-set: src/dedupe.ts
+prior counted heads: 0
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #905 https://github.com/ptstory/tracer-workflow/issues/905
+- PR: #915 https://github.com/ptstory/tracer-workflow/pull/915
+- harness: <adopter-selected harness>
+- model: none (no escalation, owner decision)
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/dedupe.ts — ambiguous-requirement — "issue #905 does not say whether duplicates keep the first or the last timestamp" (Spec)
+- substantive failed heads: 0
+- routing rationale: stop category; no fixer route until the owner decides
+- owner decision: keep the first or the last timestamp for duplicate rows
 ```

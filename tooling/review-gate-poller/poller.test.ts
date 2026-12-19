@@ -532,6 +532,110 @@ esac
     });
   });
 
+  test("keeps a generic harness failure retryable on PR #401 and PR #429", () => {
+    for (const prNumber of [401, 429]) {
+      const headSha = `${prNumber}`.padEnd(40, "1");
+      writeGhStub(
+        harness,
+        JSON.stringify([{ number: prNumber, headRefOid: headSha }]),
+        JSON.stringify({
+          comments: [{
+            author: { login: "review-bot" },
+            body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/${prNumber}\n`,
+            createdAt: "2026-01-01T00:00:00Z",
+          }],
+        }),
+      );
+      writeHarnessStub(harness, `printf 'temporary worker failure\\n' >&2`, 1, false);
+
+      const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      const record = (readState(harness.statePath) as Record<string, { headSha: string; status: string; attempts: number; exitCode: number | null; nextRetryAt: number | null }>)[String(prNumber)];
+      expect(record).toEqual(
+        expect.objectContaining({ headSha, status: "failed", attempts: 1, exitCode: 1 }),
+      );
+      expect(record.nextRetryAt).toBeGreaterThan(100000);
+    }
+  });
+
+  test("stops durably on pretty-printed structured usage exhaustion without relaunching", () => {
+    const headSha = "4343434343434343434343434343434343434343";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 43, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/43\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(
+      harness,
+      `printf '%s\\n' '{' '"error": {' '"code": "insufficient_quota"' '}' '}' >&2`,
+      1,
+      false,
+    );
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("usage");
+    expect(readState(harness.statePath)).toEqual({
+      43: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: 1,
+        nextRetryAt: null,
+        error: expect.stringContaining("insufficient_quota"),
+      }),
+    });
+
+    const rerun = runPoller(harness, { RG_NOW_MS: "999999999" });
+    expect(rerun.status).toBe(0);
+    expect(readFileSync(harness.workerLog, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  test("stops durably on a line-delimited structured usage error", () => {
+    const headSha = "4444444444444444444444444444444444444444";
+    writeGhStub(
+      harness,
+      JSON.stringify([{ number: 44, headRefOid: headSha }]),
+      JSON.stringify({
+        comments: [{
+          author: { login: "review-bot" },
+          body: `## review-gate: needs-fix\nhead-sha: ${headSha}\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/44\n`,
+          createdAt: "2026-01-01T00:00:00Z",
+        }],
+      }),
+    );
+    writeHarnessStub(
+      harness,
+      `printf '%s\\n' 'worker starting' '{"error":{"code":"insufficient_quota"}}' >&2`,
+      1,
+      false,
+    );
+
+    const result = runPoller(harness, { RG_NOW_MS: "100000" });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("usage");
+    expect(readState(harness.statePath)).toEqual({
+      44: expect.objectContaining({
+        headSha,
+        status: "escalated",
+        attempts: 1,
+        exitCode: 1,
+        nextRetryAt: null,
+        error: expect.stringContaining("insufficient_quota"),
+      }),
+    });
+  });
+
   test("ignores a trusted inline review comment instead of treating it as a gate verdict", () => {
     writeGhStub(
       harness,

@@ -189,19 +189,19 @@ describe("parseGateComment", () => {
   test("derives review rounds from trusted history and resets them at rebaseline", () => {
     const body = (declaredRound: number, rebaseline = false) => `## review-gate: merge-candidate\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: ${declaredRound}\nreviewed-files: 1\nblocking-set:\nnext-action: gh pr ready 12\n${rebaseline ? "rebaseline: yes\n" : ""}`;
     const history = [
-      { author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-01T00:00:00Z" },
-      { author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-02T00:00:00Z" },
+      { id: 10, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-01T00:00:00Z" },
+      { id: 11, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-02T00:00:00Z" },
     ];
 
-    expect(parseGateComment([...history, { author: { login: "reviewer" }, body: body(84), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(84), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
       kind: "parsed",
       verdict: { reviewRound: 2 },
     });
-    expect(parseGateComment([...history, { author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
       kind: "parsed",
       verdict: { reviewRound: 0 },
     });
-    expect(parseGateComment([...history, { author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }, { author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-04T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }, { id: 13, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-04T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
       kind: "parsed",
       verdict: { reviewRound: 1 },
     });
