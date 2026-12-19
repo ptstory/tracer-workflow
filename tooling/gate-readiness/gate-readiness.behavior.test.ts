@@ -579,6 +579,10 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     ...laterHistoryComment, id: 905, created_at: "2026-09-28T00:00:00Z",
     body: laterHistoryComment.body.replace("review-round: 1", "review-round: 0") + "rebaseline: yes\n",
   };
+  const postRebaselineComment = {
+    ...laterHistoryComment, id: 906, created_at: "2026-09-29T00:00:00Z",
+    body: laterHistoryComment.body.replace("review-round: 1", "review-round: 9"),
+  };
   const malformedHistoryComment = {
     ...laterHistoryComment, id: 903,
     body: laterHistoryComment.body.replace("blocking-set:\n", ""),
@@ -605,10 +609,14 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     { scenario: "rebaseline resets the round", history: [currentReviewGateComment, laterHistoryComment, rebaselineComment], round: 0 },
     {
       scenario: "history continues after a rebaseline",
-      history: [currentReviewGateComment, laterHistoryComment, rebaselineComment, {
-        ...laterHistoryComment, id: 906, created_at: "2026-09-29T00:00:00Z",
-        body: laterHistoryComment.body.replace("review-round: 1", "review-round: 9"),
-      }],
+      history: [currentReviewGateComment, laterHistoryComment, rebaselineComment, postRebaselineComment],
+      round: 1,
+    },
+    {
+      scenario: "rebaseline has trailing whitespace",
+      history: [currentReviewGateComment, laterHistoryComment, {
+        ...rebaselineComment, body: rebaselineComment.body.replace("rebaseline: yes\n", "rebaseline: yes \n"),
+      }, postRebaselineComment],
       round: 1,
     },
   ])("derives the same round as verdict-cli when $scenario", ({ history, round }) => {
