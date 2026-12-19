@@ -590,7 +590,7 @@ function sha256(text: string): string {
 
 function safeFilePart(value: string): string {
   const readable = value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "value";
-  return `${readable}-${sha256(value)}`;
+  return `${readable.slice(0, 40)}-${sha256(value)}`;
 }
 
 function isPathWithin(root: string, candidate: string): boolean {

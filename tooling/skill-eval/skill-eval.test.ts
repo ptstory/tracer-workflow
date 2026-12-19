@@ -542,6 +542,31 @@ if (prompt.includes("You are an automated grader")) {
     }
   });
 
+  test("links distinct criterion transcripts for long scenario and model identities", async () => {
+    const root = tempDir("skill-eval-long-identity-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const scenarioFile = JSON.parse(readFileSync(scenarioPath, "utf8"));
+    const firstId = `${"a".repeat(98)}1`;
+    const secondId = `${"a".repeat(98)}2`;
+    scenarioFile.models.push(`fake/${"m".repeat(250)}#max`);
+    scenarioFile.scenarios[0].id = firstId;
+    scenarioFile.scenarios.splice(1, 0, { ...scenarioFile.scenarios[0], id: secondId });
+    writeFileSync(scenarioPath, JSON.stringify(scenarioFile, null, 2));
+
+    const result = await runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 });
+    const longRuns = result.manifest.runs.filter((run) => run.scenarioId === firstId || run.scenarioId === secondId);
+    expect(longRuns).toHaveLength(8);
+    expect(new Set(longRuns.map((run) => run.transcriptUrl)).size).toBe(longRuns.length);
+    for (const run of longRuns) {
+      for (const criterion of run.criteria) {
+        const transcript = JSON.parse(readFileSync(new URL(criterion.transcriptUrl), "utf8"));
+        expect(transcript).toMatchObject({ scenario: { id: run.scenarioId }, arm: run.arm, model: run.model });
+        expect(transcript.criteriaVerdicts).toContainEqual(criterion);
+      }
+    }
+  }, 10000);
+
   test("rejects an exit-zero structured executor error event", async () => {
     const root = tempDir("skill-eval-executor-error-");
     const fake = writeFakeOpencode(root);
