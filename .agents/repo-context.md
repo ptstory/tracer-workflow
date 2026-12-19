@@ -173,8 +173,12 @@ lint or build commands here if the repository introduces them.
 - Prefer draft PRs unless the workflow or maintainer says otherwise.
 - Merge is manual by default; the current check-run gate is authoritative.
 - `.github/workflows/ci.yml` (`CI`) runs the `test`, `typecheck`,
-  `review-gate-contract`, `pr-body`, `gpt-openapi-importer`, and
-  `public-disclosure` jobs. `.github/workflows/gate-readiness.yml` evaluates
+  `review-gate-contract`, `pr-body`, `gpt-openapi-importer`,
+  `public-disclosure`, and `diff-check` jobs. The `diff-check` job runs
+  `git diff --check` against the PR base/head diff (or the push range on
+  `main`) so whitespace errors fail as a durable current-head check;
+  `review-gate` consumes that check result instead of requiring reviewer-local
+  shell execution of `git diff --check`. `.github/workflows/gate-readiness.yml` evaluates
   pull-request readiness and can be called by other workflows;
   `.github/workflows/gate-readiness-reevaluate.yml` reevaluates readiness after
   CI completes or a review-gate comment is added or edited. TODO: confirm branch
