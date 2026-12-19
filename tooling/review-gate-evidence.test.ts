@@ -334,6 +334,27 @@ describe("Review Gate runner report acquisition", () => {
     expect(requests).not.toContain("artifact:9001");
   });
 
+  test.each([
+    ["missing", undefined],
+    ["null", null],
+    ["array-like object", { 0: newerBaseSha, 1: reviewedHeadSha, length: 2 }],
+    ["non-string entry", [newerBaseSha, 42]],
+  ])(
+    "rejects schema-2 provenance without a valid tested_parent_shas array (%s)",
+    async (_label, parents) => {
+      const { deps } = reportSourceForRerun({
+        provenance: JSON.stringify({ ...testReportProvenance, tested_parent_shas: parents }),
+        results: passingJUnit,
+      });
+
+      const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+      expect(report.state).toBe("invalid");
+      expect(report.reason).toContain("tested_parent_shas");
+      expect(report.test_cases).toBeUndefined();
+    },
+  );
+
   test("reports the latest attempt invalid instead of falling back when its report is unreadable", async () => {
     const { deps, requests } = reportSourceForRerun({ results: passingJUnit });
 

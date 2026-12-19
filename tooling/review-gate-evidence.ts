@@ -247,11 +247,18 @@ export function validateLatestTestReport(input: TestReportValidationInput): Test
   if (!provenance || !testedCommit || !headCommit || !testedBaseCommit || baseComparisonStatus === undefined) {
     return invalid("The report provenance or commit metadata is unavailable");
   }
-  if (provenance.schema !== 2 || typeof provenance.tested_base_sha !== "string" || !Array.isArray(provenance.errors)) {
+  if (provenance.schema !== 2 || typeof provenance.tested_base_sha !== "string") {
     return invalid("The report provenance predates the tested-base record, so the tested merge tree cannot be reconciled");
+  }
+  if (!Array.isArray(provenance.errors) || !provenance.errors.every((error) => typeof error === "string")) {
+    return invalid("The report provenance has an invalid errors array");
   }
   if (provenance.errors.length > 0) {
     return invalid(`The provenance step recorded errors: ${provenance.errors.join("; ")}`);
+  }
+  if (!Array.isArray(provenance.tested_parent_shas)
+    || !provenance.tested_parent_shas.every((sha) => typeof sha === "string" && fullSha.test(sha))) {
+    return invalid("The report provenance has an invalid tested_parent_shas array");
   }
   if (provenance.test_job_id === null || provenance.test_job_id !== workflowRun.test_job_id) {
     return invalid("The provenance does not name the latest test job");
