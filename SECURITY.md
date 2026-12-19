@@ -4,9 +4,9 @@
 
 Please do **not** open a public GitHub issue for a security vulnerability.
 
-Report vulnerabilities privately to the repository maintainers through GitHub:
-message a maintainer directly, or use the maintainer contact listed on the
-repository owner's GitHub profile. Include:
+Report vulnerabilities privately through GitHub's private vulnerability
+reporting feature. On the repository page, select **Security and quality** →
+**Report a vulnerability**. Include:
 
 - the affected component or file (for example `skills/`, `tooling/`, `scripts/`),
 - a description of the issue and its impact,
