@@ -29,6 +29,7 @@ The repository defines reusable workflow stages, skills, contracts, and tooling.
 | [`actions/review-gate-gpt/`](./actions/review-gate-gpt/) | Versioned integration package | Optional; deployment is adopter-owned |
 | [`tooling/review-gate-poller/`](./tooling/review-gate-poller/) | Legacy review-gate poller integration | Optional; runtime decoupling is tracked in #184 |
 | [`tooling/launch-lanes/`](./tooling/launch-lanes/) | Explicit-issue lane launcher | Optional runtime integration; not part of workflow authority |
+| [`tooling/skill-eval/`](./tooling/skill-eval/) | Minimal with/without skill evaluation harness | Optional local tooling; requires OpenCode |
 | [`skills/next/`](./skills/next/) | Future next-work selector | Stub until #30 |
 | [`docs/architecture/WORKFLOW-STAGE-INVENTORY.md`](./docs/architecture/WORKFLOW-STAGE-INVENTORY.md) | Repository-owned stage authorities and consumers | Read-only source map; deployment observations are adopter-specific |
 
