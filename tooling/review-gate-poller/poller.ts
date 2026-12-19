@@ -265,19 +265,15 @@ class HarnessPassError extends Error {
   }
 }
 
-function rawErrorText(error: unknown): string {
-  if (error && typeof error === "object") {
-    const parts: string[] = [];
-    for (const key of ["stderr", "stdout"] as const) {
-      const value = (error as Record<string, unknown>)[key];
-      if (typeof value === "string") parts.push(value);
-      else if (Buffer.isBuffer(value)) parts.push(value.toString("utf8"));
-    }
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === "string") parts.push(message);
-    return parts.join("\n");
+function capturedStreams(error: unknown): string[] {
+  if (!error || typeof error !== "object") return [];
+  const streams: string[] = [];
+  for (const key of ["stderr", "stdout"] as const) {
+    const value = (error as Record<string, unknown>)[key];
+    if (typeof value === "string") streams.push(value);
+    else if (Buffer.isBuffer(value)) streams.push(value.toString("utf8"));
   }
-  return typeof error === "string" ? error : "";
+  return streams;
 }
 
 type HarnessFailureClassification = {
@@ -316,7 +312,7 @@ const STRUCTURED_UNAVAILABLE_CODES = new Set([
   "not_executable",
 ]);
 
-function collectStructuredErrorCodes(text: string): string[] {
+function collectStructuredErrorCodes(streams: string[]): string[] {
   const codes = new Set<string>();
   const visit = (value: unknown, depth = 0): void => {
     if (depth > 8 || value === null || value === undefined) return;
@@ -337,11 +333,13 @@ function collectStructuredErrorCodes(text: string): string[] {
   };
 
   const candidates = new Set<string>();
-  const trimmed = text.trim();
-  if (trimmed) candidates.add(trimmed);
-  for (const line of text.split(/\r?\n/)) {
-    const candidate = line.trim();
-    if (candidate.startsWith("{") || candidate.startsWith("[")) candidates.add(candidate);
+  for (const stream of streams) {
+    const trimmed = stream.trim();
+    if (trimmed) candidates.add(trimmed);
+    for (const line of stream.split(/\r?\n/)) {
+      const candidate = line.trim();
+      if (candidate.startsWith("{") || candidate.startsWith("[")) candidates.add(candidate);
+    }
   }
   for (const candidate of candidates) {
     try {
@@ -364,8 +362,9 @@ function classifyHarnessFailure(error: unknown): HarnessFailureClassification {
   if (status === 401 || status === 403) return { kind: "auth", code: String(status) };
   if (status === 429) return { kind: "usage", code: String(status) };
 
-  const text = rawErrorText(error);
-  const structuredCodes = collectStructuredErrorCodes(text);
+  const streams = capturedStreams(error);
+  const text = streams.join("\n");
+  const structuredCodes = collectStructuredErrorCodes(streams);
   const structuredUsage = structuredCodes.find((token) => STRUCTURED_USAGE_CODES.has(token));
   if (structuredUsage) return { kind: "usage", code: structuredUsage };
   const structuredAuth = structuredCodes.find((token) => STRUCTURED_AUTH_CODES.has(token));
