@@ -348,6 +348,13 @@ if (prompt.includes("You are an automated grader")) {
   emit({ type: "error", error: { name: "ProviderError", message: "synthetic executor failure" } });
 } else if (process.env.FAKE_OPENCODE_MODE === "incomplete") {
   emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
+} else if (["tool-step-only", "unfinished-after-tool-step"].includes(process.env.FAKE_OPENCODE_MODE)) {
+  emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
+  emit({ type: "tool_use", sessionID, part: { sessionID, tool: "read", state: { status: "completed", output: "fixture" } } });
+  emit({ type: "step_finish", sessionID, part: { sessionID, type: "step-finish", reason: "tool-calls" } });
+  if (process.env.FAKE_OPENCODE_MODE === "unfinished-after-tool-step") {
+    emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
+  }
 } else if (process.env.FAKE_OPENCODE_MODE === "no-response") {
   emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
   emit({
@@ -561,6 +568,24 @@ if (prompt.includes("You are an automated grader")) {
       await expect(
         runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
       ).rejects.toThrow("opencode produced no completed steps");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
+      else process.env.FAKE_OPENCODE_MODE = previous;
+    }
+  });
+
+  test.each(["tool-step-only", "unfinished-after-tool-step"])("rejects a nonterminal executor stream: %s", async (mode) => {
+    const root = tempDir("skill-eval-nonterminal-executor-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const out = join(root, "out");
+    const previous = process.env.FAKE_OPENCODE_MODE;
+    process.env.FAKE_OPENCODE_MODE = mode;
+    try {
+      await expect(
+        runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: out, timeoutMs: 10000 }),
+      ).rejects.toThrow("opencode did not complete its final step");
+      expect(existsSync(join(out, "grader-work"))).toBe(false);
     } finally {
       if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
       else process.env.FAKE_OPENCODE_MODE = previous;

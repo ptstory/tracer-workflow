@@ -755,6 +755,20 @@ async function invokeOpenCode(params: {
   if (parsed.steps === 0) {
     throw new Error(`opencode produced no completed steps${result.stderr.trim() ? `: ${truncate(result.stderr.trim(), 2000)}` : ""}`);
   }
+  let stepOpen = false;
+  for (const event of parsed.events) {
+    if (event.type === "step_start") {
+      if (stepOpen) throw new Error("opencode started a step before finishing the previous step");
+      stepOpen = true;
+    } else if (event.type === "step_finish") {
+      if (!stepOpen || !isRecord(event.part)) throw new Error("opencode returned an unmatched or malformed step finish");
+      stepOpen = false;
+    }
+  }
+  const lastEvent = parsed.events.at(-1);
+  if (stepOpen || lastEvent?.type !== "step_finish" || !isRecord(lastEvent.part) || lastEvent.part.reason !== "stop") {
+    throw new Error("opencode did not complete its final step");
+  }
   if (parsed.assistantText.trim() === "" && parsed.toolCalls.length === 0) {
     throw new Error("opencode returned no assistant response or tool calls");
   }
