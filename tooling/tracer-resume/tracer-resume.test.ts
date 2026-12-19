@@ -104,26 +104,28 @@ describe("tracer resume", () => {
     expect(result.stdout.match(/^Invocation:/gm)).toHaveLength(1);
   });
 
-  test("retains current needs-fix when a newer trusted marker is malformed", () => {
+  test("routes to Review Gate when a newer trusted marker is malformed after needs-fix", () => {
     writeGhStub(harness, prPayload("needs-fix", headSha, true));
 
     const result = runResume(harness, prUrl);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("State: from-pr-review");
-    expect(result.stdout).toContain(`Invocation: from-pr-review ${prUrl}`);
-    expect(result.stdout).not.toContain("State: review-gate");
+    expect(result.stdout).toContain("State: review-gate");
+    expect(result.stdout).toContain("Reason: malformed-verdict");
+    expect(result.stdout).toContain(`Invocation: @review-gate ${prUrl}`);
+    expect(result.stdout).not.toContain("Invocation: from-pr-review");
   });
 
-  test("retains current needs-human when a newer trusted marker is malformed", () => {
+  test("routes to Review Gate when a newer trusted marker is malformed after needs-human", () => {
     writeGhStub(harness, prPayload("needs-human", headSha, true));
 
     const result = runResume(harness, prUrl);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("State: needs-human");
-    expect(result.stdout).not.toContain("Invocation:");
-    expect(result.stdout).not.toContain("State: review-gate");
+    expect(result.stdout).toContain("State: review-gate");
+    expect(result.stdout).toContain("Reason: malformed-verdict");
+    expect(result.stdout).toContain(`Invocation: @review-gate ${prUrl}`);
+    expect(result.stdout).not.toContain("Invocation: from-pr-review");
   });
 
   test("routes stale verdicts to Review Gate without using stale action", () => {

@@ -213,9 +213,10 @@ jobs:
                 ) catch null;
             [.[] | select(.body | startswith("## review-gate:"))] as $marked
             | [$marked[] | select((.user.login // "" | ascii_downcase) as $login | $reviewers | index($login) != null)] as $trusted
-            | [$trusted[] | parse_comment | select(. != null)] | sort_by(.created_at) | last as $latest
+            | ($trusted | sort_by([.created_at, .id // 0]) | last) as $latest_trusted
+            | (if $latest_trusted == null then null else ($latest_trusted | parse_comment) end) as $latest
             | {
-                status: (if $latest != null then "valid" elif ($trusted | length) > 0 then "invalid" else "none" end),
+                status: (if $latest_trusted == null then "none" elif $latest != null then "valid" else "invalid" end),
                 details: (if $latest == null then null else $latest | del(.created_at) end),
                 ignoredAuthors: ([$marked[] | select((.user.login // "" | ascii_downcase) as $login | $reviewers | index($login) == null) | (.user.login // "unknown")] | unique | sort)
               }

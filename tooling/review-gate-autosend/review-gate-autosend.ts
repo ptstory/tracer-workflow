@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { latestConformingGateVerdict, parseGateBody, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
+import { latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata, reviewerLogins, type Comment } from "../lib/verdict";
 import { identityKey, verdictRecordIdentity } from "../lib/review-record-identity";
 import { formatPrBodyCorrectionRecord } from "../lib/pr-body-correction-record";
 
@@ -43,6 +43,7 @@ function readPullRequest(owner: string, repository: string, number: number): Pul
     return {
       ...comment,
       author: comment.author && typeof comment.author.login === "string" ? comment.author : null,
+      ...(typeof comment.updatedAt === "string" ? { updatedAt: comment.updatedAt } : {}),
     };
   });
   return { number, headRefOid: payload.headRefOid, body: payload.body, comments };
@@ -71,11 +72,9 @@ function assertSnapshotSize(beforeBody: string, afterBody: string): void {
 
 function lastUnparseableMarker(comments: ReviewComment[], headSha: string, pullRequestNumber: number): string {
   const trusted = reviewerLogins();
-  return comments.filter((comment) => !!comment.author?.login && trusted.has(comment.author.login.toLowerCase()) &&
-    comment.body.startsWith("## review-gate:") && comment.body.split(/\r?\n/).includes(`head-sha: ${headSha}`) &&
-    !parseGateBody(comment.body, comment.createdAt, { pullRequestNumber }))
-    .map((comment) => `${comment.createdAt}:${createHash("sha256").update(comment.body).digest("hex")}`)
-    .at(-1) ?? "none";
+  const selected = parseGateComment(comments, { pullRequestNumber });
+  if (selected.kind !== "invalid" || !selected.comment.body.split(/\r?\n/).includes(`head-sha: ${headSha}`)) return "none";
+  return `${selected.comment.createdAt}:${createHash("sha256").update(selected.comment.body).digest("hex")}`;
 }
 
 function publishRecord(target: PullRequestTarget, body: string, expected: PullRequest, expectedVerdictIdentity: string, actor: string): string {

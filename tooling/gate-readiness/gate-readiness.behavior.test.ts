@@ -213,6 +213,7 @@ function runWorkflow(fixture: WorkflowFixture) {
 }
 
 const currentReviewGateComment = {
+  id: 902,
   user: { login: "reviewer" },
   body: "## review-gate: merge-candidate\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: 1\nreviewed-files: 2\nblocking-set:\nnext-action: gh pr merge 98 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
   created_at: "2026-01-01T00:00:00Z",
@@ -546,7 +547,7 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     expect(ghLog).toContain('"endpoint":"repos/acme/repo/issues/98/labels/gate:merge-candidate","method":"DELETE"');
   });
 
-  test("a newer malformed trusted comment does not supersede an older valid verdict", () => {
+  test("a newer malformed trusted comment supersedes the older valid verdict", () => {
     process.env.TRACER_REVIEWER_LOGINS = "reviewer";
     const newerMalformedBody = currentReviewGateComment.body
       .replace("merge-candidate", "needs-human")
@@ -557,18 +558,40 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
       pullJson: { head: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, body: "Closes #97", labels: [] },
       commentsJson: [
         currentReviewGateComment,
-        { ...currentReviewGateComment, body: newerMalformedBody, created_at: "2026-09-27T00:00:00Z" },
+        { ...currentReviewGateComment, id: 903, body: newerMalformedBody, created_at: "2026-09-27T00:00:00Z" },
       ],
       checkRunsJson: [], statusesJson: [{ context: "ci", state: "success", created_at: "2026-01-03T00:00:00Z" }],
     });
 
     expect(result.status, result.stderr).toBe(0);
-    expect(commentLog).toContain("- latest marker parse: valid");
-    expect(commentLog).toContain("- review gate verdict: merge-candidate");
+    expect(commentLog).toContain("- latest marker parse: invalid");
+    expect(commentLog).not.toContain("- review gate verdict: merge-candidate");
     expect(commentLog).not.toContain("- review gate verdict: needs-human");
-    expect(commentLog).toContain("- readiness: true");
-    expect(ghLog).toContain('"labels[]=gate:merge-candidate"');
+    expect(commentLog).toContain("- readiness: false");
+    expect(ghLog).not.toContain('"labels[]=gate:merge-candidate"');
     expect(ghLog).not.toContain('"labels[]=gate:needs-human"');
+  });
+
+  test("selects the higher-ID trusted verdict when comment timestamps tie", () => {
+    const olderValid = { ...currentReviewGateComment, id: 902 };
+    const newerById = {
+      ...currentReviewGateComment,
+      id: 903,
+      body: currentReviewGateComment.body.replace("merge-candidate", "needs-human").replace(
+        "next-action: gh pr merge 98 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        `next-action: ${nextActionByVerdict["needs-human"]}`,
+      ),
+    };
+    const { result, commentLog } = runWorkflow({
+      eventName: "workflow_call", prNumber: 98,
+      pullJson: { head: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, body: "Closes #97", labels: [] },
+      commentsJson: [newerById, olderValid],
+      checkRunsJson: [], statusesJson: [{ context: "ci", state: "success", created_at: "2026-01-03T00:00:00Z" }],
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(commentLog).toContain("- review gate verdict: needs-human");
+    expect(commentLog).toContain("- latest valid verdict: needs-human (head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, review-round: 1, reviewed-files: 2)");
   });
 
   test("a pre-cutoff trusted verdict missing blocking-set parses as valid", () => {

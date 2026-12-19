@@ -66,7 +66,7 @@ type HarnessResult = {
   stdout: string;
   stderr: string;
   log: { command: string; args: string[]; body?: string; auth?: string }[];
-  comments: { user: { login: string }; body: string; created_at: string }[];
+  comments: { id?: number; user: { login: string }; body: string; created_at: string; updated_at?: string; html_url?: string }[];
 };
 
 function extractRunScript(): string {
@@ -104,9 +104,11 @@ function makeHarness(fixture: Fixture): HarnessResult {
     body: `<!-- gate-readiness:bot -->\n## gate-readiness\n\n- PR: #98\n- head-sha: ${headSha}\n- review gate state: ${readinessState}\n- review gate verdict: ${reportState}\n- latest marker parse: valid\n- latest valid verdict: ${reportState} (head-sha: ${reportHead}, review-round: 0, reviewed-files: 1)\n- readiness: true\n`,
     created_at: reportUpdatedAt,
     updated_at: fixture.reportUpdatedAt ?? reportUpdatedAt,
+    html_url: "https://github.com/acme/repo/pull/98#issuecomment-901",
   }, {
     id: 902,
     user: { login: fixture.verdictAuthor ?? "reviewer" },
+    html_url: "https://github.com/acme/repo/pull/98#issuecomment-902",
     body: verdict,
     created_at: createdAt,
     updated_at: fixture.verdictUpdatedAt ?? fixture.eventUpdatedAt ?? createdAt,
@@ -253,7 +255,7 @@ if (/\\/issues\\/\\d+$/.test(endpoint) && !endpoint.endsWith("/comments")) {
   process.stdout.write(JSON.stringify(data.comments));
 } else if (endpoint.includes("/issues/") && endpoint.includes("/comments") && method === "POST") {
   const commentBody = bodyArg ? bodyArg.slice(5) : "";
-  data.comments.push({ user: { login: "github-actions[bot]" }, body: commentBody, created_at: "2026-11-13T12:01:00Z" });
+  data.comments.push({ id: 903, user: { login: "github-actions[bot]" }, body: commentBody, created_at: "2026-11-13T12:01:00Z", updated_at: "2026-11-13T12:01:00Z", html_url: "https://github.com/acme/repo/pull/98#issuecomment-903" });
   fs.writeFileSync(fixturePath, JSON.stringify(data));
   process.stdout.write("{}\\n");
 } else if (endpoint.includes("/rules/branches/") && !data.rulesAvailable) {
