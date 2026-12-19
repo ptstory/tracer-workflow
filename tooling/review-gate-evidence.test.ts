@@ -353,6 +353,9 @@ describe("Review Gate runner report acquisition", () => {
     ["missing file suite properties", passingJUnit.replace("</testsuites>", '<testsuite><testcase name="unbound" /></testsuite></testsuites>'), "run identity"],
     ["testcase outside a suite", passingJUnit.replace("</testsuites>", '<testcase name="unbound" /></testsuites>'), "malformed Bun JUnit XML"],
     ["nested status in testcase", passingJUnit.replace('<skipped />', '<wrapper><failure /></wrapper>'), "malformed Bun JUnit XML"],
+    ["conflicting nested suite identity", passingJUnit.replace(/(<testsuite name="Example group"[^>]*>)/, `$1${matchingProperties.replace(mergeSha, otherHeadSha)}`), "malformed Bun JUnit XML"],
+    ["missing testcase name", passingJUnit.replace('name="also passes" ', ""), "malformed Bun JUnit XML"],
+    ["text masquerading as a status", passingJUnit.replace("<skipped />", "&lt;skipped /&gt;"), "malformed Bun JUnit XML"],
   ])("rejects Bun XML with untrusted test evidence (%s)", async (_label, results, reason) => {
     const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results });
 
@@ -392,6 +395,9 @@ describe("Review Gate runner report acquisition", () => {
     ["duplicate attribute", passingJUnit.replace('name="also passes"', 'name="also passes" name="duplicate"')],
     ["invalid numeric entity", passingJUnit.replace("&amp;", "&#x110000;")],
     ["unknown entity", passingJUnit.replace("&amp;", "&unknown;")],
+    ["unfinished comment", `${passingJUnit}<!--`],
+    ["trailing garbage", `${passingJUnit}extra`],
+    ["unclosed failure child", failingJUnit.replace('<failure type="AssertionError" />', '<failure type="AssertionError">')],
   ])("rejects malformed Bun XML (%s) without exposing test cases", async (_label, results) => {
     const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results });
 

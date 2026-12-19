@@ -331,6 +331,7 @@ function xmlAttributes(source: string): Record<string, string> {
 }
 
 type JUnitElement = { tag: string; attributes: Record<string, string>; children: JUnitElement[] };
+const junitTextElements = new Set(["failure", "error", "skipped", "system-out", "system-err"]);
 
 function parseBunJUnitDocument(source: string): JUnitElement {
   if (invalidXmlCharacter.test(source)) return malformedBunJUnit();
@@ -357,12 +358,12 @@ function parseBunJUnitDocument(source: string): JUnitElement {
     } else if (comment) {
       if (comment.endsWith("--->")) return malformedBunJUnit();
     } else if (cdata) {
-      if (!parent) return malformedBunJUnit();
-    } else if (!parent) {
-      if (!xmlWhitespaceOnly.test(text)) return malformedBunJUnit();
-    } else {
+      if (!parent || !junitTextElements.has(parent.tag)) return malformedBunJUnit();
+    } else if (parent && junitTextElements.has(parent.tag)) {
       if (text.includes("]]>")) return malformedBunJUnit();
       decodeXmlEntities(text);
+    } else if (!xmlWhitespaceOnly.test(text)) {
+      return malformedBunJUnit();
     }
   }
   if (!root || stack.length !== 0) return malformedBunJUnit();
@@ -373,21 +374,24 @@ function parseBunJUnitDocument(source: string): JUnitElement {
 function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
   const cases: TestCaseResult[] = [];
   if (root.children.some((child) => child.tag !== "testsuite")) return malformedBunJUnit();
-  const pending = root.children.slice().reverse();
-  const caseChildren = new Set(["failure", "error", "skipped", "system-out", "system-err"]);
+  const pending = root.children.map((element) => ({ element, fileSuite: true })).reverse();
   while (pending.length > 0) {
-    const { tag, attributes, children } = pending.pop()!;
+    const { element: { tag, attributes, children }, fileSuite } = pending.pop()!;
     if (tag === "testsuite") {
+      let hasProperties = false;
       for (let index = children.length - 1; index >= 0; index--) {
         const child = children[index];
-        if (child.tag === "testsuite" || child.tag === "testcase") pending.push(child);
-        else if (child.tag !== "properties" || child.children.some((property) => property.tag !== "property" || property.children.length > 0)) {
-          return malformedBunJUnit();
-        }
+        if (child.tag === "testsuite" || child.tag === "testcase") pending.push({ element: child, fileSuite: false });
+        else if (child.tag === "properties" && fileSuite && !hasProperties
+          && child.children.every((property) => property.tag === "property" && property.children.length === 0)) {
+          hasProperties = true;
+        } else return malformedBunJUnit();
       }
       continue;
     }
-    if (children.some((child) => !caseChildren.has(child.tag) || child.children.length > 0)) return malformedBunJUnit();
+    if (!attributes.name?.trim() || children.some((child) => !junitTextElements.has(child.tag) || child.children.length > 0)) {
+      return malformedBunJUnit();
+    }
     const status = children.some((child) => child.tag === "failure" || child.tag === "error") ? "failed"
       : children.some((child) => child.tag === "skipped") ? "skipped" : "passed";
     cases.push({
