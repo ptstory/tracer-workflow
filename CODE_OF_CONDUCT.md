@@ -9,9 +9,8 @@ identity and expression, level of experience, education, socio-economic status,
 nationality, personal appearance, race, caste, color, religion, or sexual
 identity and orientation.
 
-We pledge to act and interact in ways that are consistent with the standards
-below, and are committed to protecting and inspiring positive action for
-everyone.
+We pledge to act and interact in ways that contribute to an open, welcoming,
+diverse, inclusive, and healthy community.
 
 ## Our Standards
 
@@ -118,17 +117,26 @@ This Code of Conduct is adapted from the [Contributor Covenant][homepage],
 version 2.1, available at
 [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
 
-Community Impact Guidelines were inspired by
-[Igualdad.es' code of conduct](https://igualdad.es/codigo-de-conducta/).
+Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder][Mozilla CoC].
+
+For answers to common questions about this code of conduct, see the FAQ at
+[https://www.contributor-covenant.org/faq][FAQ]. Translations are available at
+[https://www.contributor-covenant.org/translations][translations].
 
 [homepage]: https://www.contributor-covenant.org
 [v2.1]: https://www.contributor-covenant.org/version/2/1/code_of_conduct.html
+[Mozilla CoC]: https://github.com/mozilla/diversity
+[FAQ]: https://www.contributor-covenant.org/faq
+[translations]: https://www.contributor-covenant.org/translations
 
 ## Reporting
 
-Report violations privately to the repository maintainers through GitHub:
-open a private message to a maintainer, or email the maintainer contact listed
-on the repository owner's GitHub profile. Do not open a public issue for a
-conduct report; reports are reviewed promptly and kept confidential to the
-extent possible. For security vulnerabilities, see [SECURITY.md](./SECURITY.md)
-instead.
+For a confidential conduct report, open a GitHub issue containing only this
+request and no incident details or personal information:
+
+> I need a confidential channel to report a Code of Conduct concern.
+
+Maintainers will respond with a way to continue privately. Do not post incident
+details or personal information in a public issue. For violations of GitHub's
+policies, use GitHub's [Report abuse contact form](https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified).
+For security vulnerabilities, see [SECURITY.md](./SECURITY.md) instead.
