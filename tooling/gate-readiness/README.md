@@ -19,6 +19,22 @@ that contains the called workflow are not made available to the caller
 workflow.” See [GitHub Actions variables]
 (https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
 
+## Public repositories: allow `pull_request_target`
+
+Since 2026-12-02 GitHub blocks `pull_request_target` in public repositories by
+default. In this repository, `gate-readiness.yml` and `dependency-readiness.yml`
+use that trigger, and their `pull_request_target` runs end in `startup_failure`
+with the annotation "GitHub restricts `pull_request_target` on public
+repositories by default" until a repository admin allows it. The setting is a
+GitHub Actions event policy: **Settings > Actions > Policies**, a policy whose
+**Restrict events** rule allows `pull_request_target`, scoped to those two
+workflow files. See GitHub's
+[default policy for `pull_request_target`](https://docs.github.com/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+and [control workflow execution](https://docs.github.com/actions/how-tos/administer/control-workflow-execution).
+Neither workflow checks out pull request code. While the policy is missing,
+Gate Readiness Reevaluate still re-runs readiness after CI completes, but a push
+no longer clears the previous head's `gate:*` labels.
+
 ## Review-gate action queues
 
 Use these queries to keep agent work separate from owner decisions:
