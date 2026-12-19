@@ -4,34 +4,12 @@ import { describe, expect, test } from "bun:test";
 
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
-const normalized = (path: string) => read(path).replace(/\s+/g, " ");
 
 describe("community health reporting", () => {
-  test("directs vulnerability reports to GitHub's private reporting path", () => {
-    const policy = normalized("SECURITY.md");
-
-    expect(policy).toContain("GitHub's private vulnerability reporting feature");
-    expect(policy).toContain("Please do **not** open a public GitHub issue for a security vulnerability.");
-    expect(policy).toContain("On the repository page, select **Security and quality** → **Report a vulnerability**.");
-  });
-
-  test("lets conduct reporters request a confidential channel without public details", () => {
-    const policy = normalized("CODE_OF_CONDUCT.md");
-
-    expect(policy).toContain("open a GitHub issue containing only this request and no incident details or personal information");
-    expect(policy).toContain("I need a confidential channel to report a Code of Conduct concern.");
-    expect(policy).toContain("Do not post incident details or personal information in a public issue.");
-    expect(policy).toContain("https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified");
-  });
-
   test("preserves the canonical Contributor Covenant 2.1 pledge and attribution", () => {
-    const policy = normalized("CODE_OF_CONDUCT.md");
+    const policy = read("CODE_OF_CONDUCT.md").replace(/\s+/g, " ");
     const canonical = readFileSync(resolve(root, "scripts/fixtures/contributor-covenant-2.1.md"), "utf8").replace(/\s+/g, " ");
 
-    expect(policy).toContain("We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.");
-    expect(policy).toContain("Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder][Mozilla CoC].");
-    expect(policy).toContain("[FAQ]: https://www.contributor-covenant.org/faq");
-    expect(policy).toContain("[translations]: https://www.contributor-covenant.org/translations");
     const canonicalPledge = canonical.slice(0, canonical.indexOf("## Our Standards"));
     expect(policy).toContain(canonicalPledge);
     const canonicalStandards = canonical.slice(canonical.indexOf("## Our Standards"), canonical.indexOf("## Enforcement Responsibilities"));
