@@ -6,7 +6,8 @@ Harness-neutral local telemetry that joins saved agent-session metadata to pull 
 
 For each observed session:
 
-- harness (`crush` or `opencode`) and harness version
+- harness (`crush`, `opencode`, or `codex` for reviewer sessions only) and harness version
+- session role: `implementer` unless the session was marked `reviewer` (see below)
 - session ID, repository, branch, and HEAD at first observation
 - configured model separately from model and provider identities observed in saved-session messages
 - reasoning effort observed in saved-session messages or metadata
@@ -16,7 +17,7 @@ For each observed session:
 
 Observed identity is `unknown` when saved-session evidence is absent and `mixed` when more than one value occurs. Configured identity is never used to fill missing observed identity. Crush token counters are latest-step snapshots and are not cumulative spend. OpenCode session token columns are cumulative totals and are stored in `cumulativeInputTokens`, `cumulativeOutputTokens`, `cumulativeReasoningTokens`, `cumulativeCacheReadTokens` and `cumulativeCacheWriteTokens`; they are never written into the snapshot fields. Recorded cost is not subscription consumption or actual account spend.
 
-For each trusted Review Gate comment, the collector stores the verdict, review round, reviewed-file count, blocking targets/findings, rebaseline state, reviewed head SHA, and timestamp. It uses the shared verdict parser and reviewer allowlist from `tooling/lib/verdict.ts`.
+For each trusted Review Gate comment, the collector stores the verdict, review round, reviewed-file count, blocking targets/findings, rebaseline state, reviewed head SHA, timestamp, and the reviewer identity from the comment's `reviewer:` line. It uses the shared verdict parser and reviewer allowlist from `tooling/lib/verdict.ts`.
 
 Only allowlisted metadata is persisted locally. Prompts, assistant messages, tool payloads, review prose, source code, diffs, and credentials are not copied into telemetry ledgers.
 
@@ -26,8 +27,11 @@ Default state root:
 
 ```text
 ~/.local/state/tracer/model-telemetry/
-  sessions/<session-id>.json
-  attempts.jsonl
+  sessions/<session-id>.json          Crush markers
+  sessions/opencode/<session-id>.json OpenCode role markers
+  sessions/codex/<marker-id>.json     Codex reviewer markers
+  attempts.jsonl                      implementer sessions
+  review-sessions.jsonl               reviewer sessions
   reviews.jsonl
   allowance-observations.jsonl
 ```
@@ -44,6 +48,34 @@ The marker is idempotent per session. Once it exists, later calls return after a
 
 A session with no tool call is not captured by a pre-tool hook. The current collector covers top-level sessions only.
 
+### Reviewer sessions
+
+A session's role is `implementer` unless it is marked `reviewer` when it is marked. Records written before roles existed, and unmarked sessions, stay implementers. Pass `--role` or set `TRACER_SESSION_ROLE`:
+
+```sh
+bun tooling/model-telemetry/model-telemetry.ts mark --role reviewer
+bun tooling/model-telemetry/model-telemetry.ts mark --harness opencode --session ses_example --role reviewer --cwd /path/to/review-checkout
+bun tooling/model-telemetry/model-telemetry.ts mark --harness codex --role reviewer --codex-log /path/to/codex-exec.jsonl --cwd /path/to/checkout --started-at 2026-11-01T10:10:00Z --provider OpenAI --model example-model --effort high
+```
+
+An unknown role prints a warning naming the role and writes no marker; `mark` still exits 0 so a hook never fails. An OpenCode role marker also makes the session's subagent sessions reviewers. It records the repository, branch and HEAD of the checkout it was run from (`--cwd`, or the current directory), and a reviewer session's reviewed commit comes from that marker, not from whatever the checkout holds at its first sync; subagent sessions take it from their marked parent. Mark the reviewer before the checkout moves on. When the marker observed no commit, or Git cannot establish that the session's directory belongs to the same repository and checkout root (including a nested checkout with a different root), the reviewed commit is not established: the session keeps no branch or head and stays unlinked. OpenCode reviewer markers written before these fields existed are treated the same way. A session marked as a reviewer after it was synced as an implementer drops the PR link it got by branch and is linked again by its reviewed commit, which for OpenCode is the commit its marker observed. Codex is recorded for reviewer sessions only, from the saved `codex exec --json` output. Mark it once the log holds its `thread.started` event; without one, `mark` warns and writes nothing. The marker ID is derived from the log path and that thread ID, so a log path reused for a later review gets its own marker, and the earlier record is kept as last synced. The session ID is the thread ID, the start is `--started-at` (or when the marker was written, so pass `--started-at` when marking after the run or wall time is unknown), and the end is the log file's modification time. The Codex log names no model, so observed identity stays `unknown` and the `--provider`, `--model` and `--effort` values are kept as configured identity.
+
+Reviewer sessions are written to `review-sessions.jsonl` and are never counted as attempts, repairs, escalations, lifecycle cost or wall time. `attempts.jsonl` keeps its existing shape.
+
+Cumulative token fields are filled only where the harness saves cumulative totals. OpenCode stores them per session. Codex totals are the sum of every `turn.completed` event's `usage` (`input_tokens`, `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`, and `cache_write_input_tokens` when present); a field that is missing or not a non-negative integer in any turn, a log with a line that is not JSON, a turn that started and did not complete (a run still going or cut off), a `turn.failed` event, or a log with no completed turn makes the affected totals `unknown` (`null`). Only `usage` numbers and the thread ID are read; messages, commands and tool output are not kept. Crush saves no cumulative totals, so its cumulative fields stay `unknown`.
+
+### Reviewer line and join
+
+A verdict comment's reviewer is read from one line after the header fields, as OPERATOR.md describes:
+
+```text
+reviewer: <provider> | <model> | <effort> | <surface>
+```
+
+Only text before the first `### ` heading counts. The line must appear exactly once and split on `|` into four non-empty parts; otherwise every part is `unknown`. Older review rows read as `unknown`.
+
+A reviewer session joins a verdict when the repository (case-insensitive), PR number and head SHA match, and the verdict was posted between 60 seconds before the session's start and 15 minutes after its last activity. The link is kept only when exactly one session matches the verdict and exactly one verdict matches the session; anything else stays unlinked. Subagent (child) reviewer sessions stay in `review-sessions.jsonl` but never own a verdict, so a verdict joins the parent session and the report keeps the parent's recorded cost and wall time; "Reviewer sessions without a joined verdict" counts top-level reviewer sessions only.
+
 ## Sync and report
 
 ```sh
@@ -53,9 +85,9 @@ bun tooling/model-telemetry/model-telemetry.ts report
 bun run model:report
 ```
 
-Sync reads session markers and requests saved metadata with `session show <id> --json`, using `~/.local/share/crush-patched/current/crush` when it is an executable file and falling back to `crush` from `PATH` otherwise. It also discovers OpenCode sessions from the SQLite store at `~/.local/share/opencode/opencode.db` (override with `TRACER_OPENCODE_STORE`), which is opened read-only. Only allowlisted metadata columns and JSON fields are selected; prompt text, message text, tool inputs, tool outputs, and titles are never selected or stored. A missing store is ignored; an unreadable or schema-changed store prints a warning naming the problem and preserves earlier OpenCode records. OpenCode records link to a PR only when their directory is a linked worktree or is on a non-default branch; the default branch is read from `origin/HEAD` or GitHub default-branch metadata, and sessions stay unlinked when that evidence is missing. Linked-worktree status is observed once, from the checkout that first supplies the session's repository and branch, and is stored as `linkedWorktree` (`null` when it was not observed, including records written before the field existed, which count as no worktree evidence). A later checkout at the same path, even a linked worktree of the same repository, never changes it. Local `origin/HEAD` evidence counts only while the session directory still exists and its `origin` is the pinned repository; when the directory was removed or now holds another repository, eligibility uses the pinned repository's GitHub default branch or leaves the session unlinked. Non-Git sessions are kept unlinked. A session's repository, branch, and HEAD are pinned from first observation, and its linked PR is refreshed by known repository and PR number, so checkout reuse or worktree removal keeps the historical association and outcomes are not carried across different PRs. Wall time and last-seen bounds use session and message starts plus assistant completion timestamps; `subagent` tool calls (along with legacy `task` and `agent` names) count as subagent calls. It resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
+Sync reads session markers and requests saved metadata with `session show <id> --json`, using `~/.local/share/crush-patched/current/crush` when it is an executable file and falling back to `crush` from `PATH` otherwise. It also discovers OpenCode sessions from the SQLite store at `~/.local/share/opencode/opencode.db` (override with `TRACER_OPENCODE_STORE`), which is opened read-only. Only allowlisted metadata columns and JSON fields are selected; prompt text, message text, tool inputs, tool outputs, and titles are never selected or stored. A missing store is ignored; an unreadable or schema-changed store prints a warning naming the problem and preserves earlier OpenCode records. OpenCode records link to a PR only when their directory is a linked worktree or is on a non-default branch; the default branch is read from `origin/HEAD` or GitHub default-branch metadata, and sessions stay unlinked when that evidence is missing. Linked-worktree status is observed once, from the checkout that first supplies the session's repository and branch, and is stored as `linkedWorktree` (`null` when it was not observed, including records written before the field existed, which count as no worktree evidence). A later checkout at the same path, even a linked worktree of the same repository, never changes it. Local `origin/HEAD` evidence counts only while the session directory still exists and its `origin` is the pinned repository; when the directory was removed or now holds another repository, eligibility uses the pinned repository's GitHub default branch or leaves the session unlinked. A session on the default branch links only to a PR whose head is the session's own HEAD (a detached HEAD keeps the fallback to the PR containing its commit); this applies to Crush and OpenCode. A reviewer session (Crush, OpenCode or Codex) links to the PR that contains its reviewed commit, read from `repos/OWNER/REPO/commits/SHA/pulls`, even after that PR's head has moved on, and never by branch name alone: every PR whose head is the reviewed commit, found by the session's branch name and by that commit lookup together, is counted first; exactly one such PR is linked and wins over PRs stacked on it, and more than one leaves the session unlinked. When none is at the commit, a single PR that contains it is linked, and when more than one PR contains the commit, the session stays unlinked. Reviewer PR selection requires successful, complete branch (when named) and commit lookups. All commit-result pages are read, and an unreadable response, missing PR identity or branch result reaching the 100-PR lookup limit leaves the session unlinked. A reviewer session left unlinked by an earlier sync is looked up again on the next one. Its verdict is still joined by exact head SHA. Non-Git sessions are kept unlinked. A session's repository, branch, and HEAD are pinned from first observation, and its linked PR is refreshed by known repository and PR number, so checkout reuse or worktree removal keeps the historical association and outcomes are not carried across different PRs. Wall time and last-seen bounds use session and message starts plus assistant completion timestamps; `subagent` tool calls (along with legacy `task` and `agent` names) count as subagent calls. It resolves PRs and closing issues through GitHub, parses trusted Review Gate comments, and regenerates the derived ledgers. Set `TRACER_REVIEWER_LOGINS` to the trusted reviewer logins used by Tracer. Without a valid allowlist, attempts still sync and prior review telemetry is preserved; no new comments are trusted. No model is called during sync.
 
-Use `report --no-sync` for local-only ledger reads and `report --json` for lifecycle JSON. Reports keep separate counts for gate acceptance, actual merge state, all unsuccessful sessions (including an explicit count of those without a linked PR), sessions by harness, sessions without a linked PR, observed reasoning effort, repairs, escalations, uncertain model transitions, reopened issues, and explicitly linked corrective PRs. A later PR that happens to touch the same files is not treated as corrective work. Corrective links use an explicit `Corrective-PR: #<number>` or a full GitHub pull-request URL for the same repository; foreign-repository URLs are ignored because the collector does not resolve or persist cross-repository PRs.
+Use `report --no-sync` for local-only ledger reads and `report --json` for lifecycle JSON (which also carries `reviewSessions` and `reviewsByReviewer`; review objects gain a `reviewer` field). Reports keep separate counts for gate acceptance, actual merge state, all unsuccessful sessions (including an explicit count of those without a linked PR), sessions by harness, sessions without a linked PR, observed reasoning effort, repairs, escalations, uncertain model transitions, reopened issues, and explicitly linked corrective PRs. A later PR that happens to touch the same files is not treated as corrective work. When reviewer sessions exist or a verdict names its reviewer, the text report adds a "Reviews by reviewer" section grouped by provider, model and effort, with verdict counts, joined sessions, recorded cost (with how many reviews had a known cost) and wall time; each part comes from the verdict line, then the joined session's observed identity, then its configured identity, else `unknown`. Corrective links use an explicit `Corrective-PR: #<number>` or a full GitHub pull-request URL for the same repository; foreign-repository URLs are ignored because the collector does not resolve or persist cross-repository PRs.
 
 ## Account-level allowance observations
 

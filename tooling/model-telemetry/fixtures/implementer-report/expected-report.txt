@@ -1,0 +1,29 @@
+Local agent telemetry
+
+PR lifecycles observed:       2
+Gate accepted:               1
+PRs merged:                  1
+Unsuccessful sessions:       2
+Unlinked unsuccessful:       1
+Repair attempts:             1
+Escalated lifecycles:        1
+Uncertain transitions:       0
+Reopened issues:             0
+Linked corrective PRs:       0
+Median final context:        2,100 tokens
+Median recorded model cost:  $0.750
+Median review rounds:        3
+Account-level allowance observations: 0
+Attributable allowance observations: 0
+Sessions by harness:         crush=5, opencode=1
+Sessions without linked PR:  1
+Observed effort:             high=5, unknown=1
+
+repo#pr                                      gate       merged     unsuccessful repair escalation reviews cost
+sample-owner/example#12                      true       true       0            1      true       3       $0.750
+sample-owner/example#20                      false      false      1            0      false      1       -
+
+Most frequent blocking paths
+    2  src/a.ts
+    1  src/b.ts
+    1  src/c.ts
