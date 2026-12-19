@@ -183,13 +183,18 @@ export function readOpenCodeStore(storePath: string): OpenCodeStoreReadResult {
          WHERE type = 'tool'
            AND json_extract(data, '$.name') = 'skill'
            AND json_extract(data, '$.state.status') = 'completed'
+           AND json_type(data, '$.state.metadata.name') = 'text'
          UNION ALL
          SELECT session_id, json_extract(data, '$.name') AS name
-         FROM session_message WHERE type = 'skill'
+         FROM session_message
+         WHERE type = 'skill' AND json_type(data, '$.name') = 'text'
          UNION ALL
          SELECT message.session_id, json_extract(attachment.value, '$.name') AS name
          FROM session_message AS message, json_each(message.data, '$.skills') AS attachment
-         WHERE message.type = 'user' AND json_type(message.data, '$.skills') = 'array'`,
+         WHERE message.type = 'user'
+           AND json_type(message.data, '$.skills') = 'array'
+           AND attachment.type = 'object'
+           AND json_type(attachment.value, '$.name') = 'text'`,
       )
       .all() as Array<Record<string, unknown>>;
 

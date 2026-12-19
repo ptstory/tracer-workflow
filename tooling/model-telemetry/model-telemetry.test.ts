@@ -1026,6 +1026,9 @@ describe("OpenCode store sync", () => {
               skills: [
                 { id: `${sentinel}-attached-id`, name: "tdd", text: `${sentinel}-attached-text` },
                 { id: `${sentinel}-attached-id-2`, name: "from-issue" },
+                { id: `${sentinel}-array-name`, name: [`${sentinel}-attached-array-name`] },
+                { id: `${sentinel}-object-name`, name: { text: `${sentinel}-attached-object-name` } },
+                JSON.stringify({ name: `${sentinel}-encoded-attachment` }),
               ],
             },
           },
@@ -1038,10 +1041,26 @@ describe("OpenCode store sync", () => {
             data: { skill: `${sentinel}-activated-id`, name: "diagnosing-bugs", text: `${sentinel}-activated-text` },
           },
           {
+            id: "k2-bad",
+            sessionId: "skill-session",
+            type: "skill",
+            seq: 3,
+            timeCreated: BASE_TIME + 1200,
+            data: { skill: "invalid-name-id", name: { text: `${sentinel}-message-object-name` } },
+          },
+          {
+            id: "k2-valid",
+            sessionId: "skill-session",
+            type: "skill",
+            seq: 4,
+            timeCreated: BASE_TIME + 1500,
+            data: { skill: "diagnosing-bugs-id", name: "diagnosing-bugs", text: "skill body text" },
+          },
+          {
             id: "k3",
             sessionId: "skill-session",
             type: "assistant",
-            seq: 3,
+            seq: 5,
             timeCreated: BASE_TIME + 2000,
             data: { model, time: { created: BASE_TIME + 2000, completed: BASE_TIME + 5000 } },
           },
@@ -1066,7 +1085,7 @@ describe("OpenCode store sync", () => {
                 status: "completed",
                 input: { id: `${sentinel}-input-id` },
                 output: { directory: `${sentinel}-directory`, content: `${sentinel}-output` },
-                metadata: { name: "codebase-design", directory: `${sentinel}-directory` },
+                metadata: { name: { input: `${sentinel}-tool-input-name` }, directory: `${sentinel}-directory` },
               },
             },
           },
@@ -1099,6 +1118,13 @@ describe("OpenCode store sync", () => {
             data: { name: "read", state: { status: "completed", metadata: { name: "not-a-skill" } } },
           },
           {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 6,
+            type: "tool",
+            data: { name: "skill", state: { status: "completed", input: { id: "codebase-design" }, metadata: { name: "codebase-design" } } },
+          },
+          {
             messageId: "n1",
             sessionId: "no-skill-session",
             ordinal: 1,
@@ -1111,7 +1137,7 @@ describe("OpenCode store sync", () => {
       execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
       const byId = new Map(readAttemptRecords(telemetryRoot).map((record) => [record.sessionId, record]));
       expect(byId.get("skill-session")?.skills).toEqual(["codebase-design", "diagnosing-bugs", "from-issue", "tdd"]);
-      expect(byId.get("skill-session")?.toolCalls).toBe(5);
+      expect(byId.get("skill-session")?.toolCalls).toBe(6);
       expect(byId.get("no-skill-session")?.skills).toEqual([]);
       for (const file of recursiveFiles(telemetryRoot)) {
         expect(readFileSync(file, "utf8")).not.toContain(sentinel);
