@@ -294,10 +294,34 @@ const matchingProperties = `    <properties>
       <property name="ci" value="${matchingRunUrl}" />
       <property name="commit" value="${mergeSha}" />
     </properties>`;
-const passingJUnit = failingJUnit
-  .replace('    <testsuite name="Example group"', `${matchingProperties}\n    <testsuite name="Example group"`)
+const failingJUnitWithIdentity = failingJUnit
+  .replace('    <testsuite name="Example group"', `${matchingProperties}\n    <testsuite name="Example group"`);
+const passingJUnit = failingJUnitWithIdentity
   .replace("<failure type=\"AssertionError\" />", "")
-  .replace("fails on purpose", "also passes");
+  .replace("fails on purpose", "also passes")
+  .replaceAll('failures="1"', 'failures="0"');
+
+// Captured from Bun 1.4.5 with `bun test sample.test.ts --reporter=junit
+// --reporter-outfile=results.xml`, with CI identity properties injected.
+const genuineBunJUnit = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="4" assertions="2" failures="1" skipped="2" time="0.013715">
+  <testsuite name="sample.test.ts" file="sample.test.ts" tests="4" assertions="2" failures="1" skipped="2" time="0.00615" hostname="Mac.localdomain">
+    <testsuite name="sample" file="sample.test.ts" line="3" tests="4" assertions="2" failures="1" skipped="2" time="0.001" hostname="Mac.localdomain">
+      <testcase name="passes" classname="sample" time="0.000376" file="sample.test.ts" line="4" assertions="1" />
+      <testcase name="fails" classname="sample" time="0.001744" file="sample.test.ts" line="7" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;&#10;      at sample.test.ts:8:15&#10;</failure>
+      </testcase>
+      <testcase name="skipped" classname="sample" time="0" file="sample.test.ts" line="10" assertions="0">
+        <skipped />
+      </testcase>
+      <testcase name="todo item" classname="sample" time="0" file="sample.test.ts" line="13" assertions="0">
+        <skipped message="TODO" />
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>`;
+const genuineBunJUnitWithIdentity = genuineBunJUnit
+  .replace('    <testsuite name="sample"', `${matchingProperties}\n    <testsuite name="sample"`);
 
 function reportSourceForRerun(latestArtifactFiles: { provenance?: string; results?: string } = {
   provenance: JSON.stringify(testReportProvenance),
@@ -338,6 +362,45 @@ describe("Review Gate runner report acquisition", () => {
     expect(requests).toContain("/repos/ptstory/tracer-workflow/actions/runs/9002/attempts/2/jobs?per_page=100");
     expect(requests).toContain("artifact:9002");
     expect(requests).not.toContain("artifact:9001");
+  });
+
+  test("rejects a report whose failing testcase is missing while its declared totals still claim the failure", async () => {
+    const missingFailingCase = failingJUnitWithIdentity.replace(
+      `      <testcase name="fails on purpose" classname="Example group" time="0.001" file="tooling/example.test.ts" line="5" assertions="1">\n        <failure type="AssertionError" />\n      </testcase>\n`,
+      "",
+    );
+    const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results: missingFailingCase });
+
+    const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+    expect(report.state).toBe("invalid");
+    expect(report.reason).toContain("totals");
+    expect(report.test_cases).toBeUndefined();
+  });
+
+  test("rejects a report whose failure child was removed while its declared totals still claim a failure", async () => {
+    const removedFailure = failingJUnitWithIdentity.replace('<failure type="AssertionError" />', "");
+    const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results: removedFailure });
+
+    const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+    expect(report.state).toBe("invalid");
+    expect(report.reason).toContain("totals");
+    expect(report.test_cases).toBeUndefined();
+  });
+
+  test("accepts a genuine Bun 1.4.5 report with passes, failures, skips, and todos", async () => {
+    const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results: genuineBunJUnitWithIdentity });
+
+    const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+    expect(report.state).toBe("valid");
+    expect(report.test_cases?.map((testCase) => `${testCase.status} ${testCase.name}`)).toEqual([
+      "passed passes",
+      "failed fails",
+      "skipped skipped",
+      "skipped todo item",
+    ]);
   });
 
   test.each([
