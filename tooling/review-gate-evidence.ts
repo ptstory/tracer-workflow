@@ -298,33 +298,89 @@ export type TestCaseResult = {
   status: "passed" | "failed" | "skipped";
 };
 
+const invalidXmlCharacter = /[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
+const xmlWhitespaceOnly = /^[ \t\r\n]*$/;
+
+function malformedBunJUnit(): never {
+  throw new Error("malformed Bun JUnit XML");
+}
+
 function decodeXmlEntities(value: string): string {
-  return value.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_match, entity: string) => {
+  return value.replace(/&(?:(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);)?/g, (_match, entity?: string) => {
+    if (!entity) return malformedBunJUnit();
     if (entity === "amp") return "&";
     if (entity === "lt") return "<";
     if (entity === "gt") return ">";
     if (entity === "quot") return "\"";
     if (entity === "apos") return "'";
     const code = entity.startsWith("#x") ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
-    return String.fromCodePoint(code);
+    if (code > 0x10ffff) return malformedBunJUnit();
+    const character = String.fromCodePoint(code);
+    if (invalidXmlCharacter.test(character)) return malformedBunJUnit();
+    return character;
   });
 }
 
 function xmlAttributes(source: string): Record<string, string> {
-  const attributes: Record<string, string> = {};
-  for (const match of source.matchAll(/([A-Za-z_:][\w:.-]*)\s*=\s*"([^"]*)"/g)) {
-    attributes[match[1]] = decodeXmlEntities(match[2]);
+  const attributes: Record<string, string> = Object.create(null);
+  for (const match of source.matchAll(/([A-Za-z_][\w.-]*)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g)) {
+    if (Object.hasOwn(attributes, match[1])) return malformedBunJUnit();
+    attributes[match[1]] = decodeXmlEntities(match[2] ?? match[3]);
   }
   return attributes;
 }
 
+type JUnitElement = { tag: string; attributes: Record<string, string>; children: JUnitElement[] };
+
+function parseBunJUnitDocument(source: string): JUnitElement {
+  if (invalidXmlCharacter.test(source)) return malformedBunJUnit();
+  const xml = source.replace(/^\uFEFF/, "").replace(
+    /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(["'])1\.0\1(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(["'])(?:UTF-8|utf-8)\2)?[ \t\r\n]*\?>/,
+    "",
+  );
+  const token = /<([A-Za-z_][\w.-]*)((?:[ \t\r\n]+[A-Za-z_][\w.-]*[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*'))*)[ \t\r\n]*(\/?)>|<\/([A-Za-z_][\w.-]*)[ \t\r\n]*>|(<!--(?:[^-]|-(?!-))*-->)|(<!\[CDATA\[[\s\S]*?\]\]>)|([^<]+)/y;
+  const stack: JUnitElement[] = [];
+  let root: JUnitElement | undefined;
+  while (token.lastIndex < xml.length) {
+    const match = token.exec(xml);
+    if (!match) return malformedBunJUnit();
+    const [, opening, attributes, selfClose, closing, comment, cdata, text] = match;
+    const parent = stack.at(-1);
+    if (opening) {
+      const element: JUnitElement = { tag: opening, attributes: xmlAttributes(attributes), children: [] };
+      if (parent) parent.children.push(element);
+      else if (root || opening !== "testsuites") return malformedBunJUnit();
+      else root = element;
+      if (!selfClose) stack.push(element);
+    } else if (closing) {
+      if (stack.pop()?.tag !== closing) return malformedBunJUnit();
+    } else if (comment) {
+      if (comment.endsWith("--->")) return malformedBunJUnit();
+    } else if (cdata) {
+      if (!parent) return malformedBunJUnit();
+    } else if (!parent) {
+      if (!xmlWhitespaceOnly.test(text)) return malformedBunJUnit();
+    } else {
+      if (text.includes("]]>")) return malformedBunJUnit();
+      decodeXmlEntities(text);
+    }
+  }
+  if (!root || stack.length !== 0) return malformedBunJUnit();
+  return root;
+}
+
 // Bun's JUnit reporter writes one <testcase> per test, with <failure>/<error> or <skipped> children.
-export function parseJUnitTestCases(xml: string): TestCaseResult[] {
+function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
   const cases: TestCaseResult[] = [];
-  for (const match of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
-    const attributes = xmlAttributes(match[1]);
-    const body = match[2] ?? "";
-    const status = /<(failure|error)\b/.test(body) ? "failed" : /<skipped\b/.test(body) ? "skipped" : "passed";
+  const pending = [root];
+  while (pending.length > 0) {
+    const { tag, attributes, children } = pending.pop()!;
+    if (tag !== "testcase") {
+      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+      continue;
+    }
+    const status = children.some((child) => child.tag === "failure" || child.tag === "error") ? "failed"
+      : children.some((child) => child.tag === "skipped") ? "skipped" : "passed";
     cases.push({
       classname: attributes.classname ?? "",
       name: attributes.name ?? "",
@@ -334,6 +390,10 @@ export function parseJUnitTestCases(xml: string): TestCaseResult[] {
     });
   }
   return cases;
+}
+
+export function parseJUnitTestCases(xml: string): TestCaseResult[] {
+  return collectJUnitTestCases(parseBunJUnitDocument(xml));
 }
 
 export type ReportArtifactFiles = { provenance?: string; results?: string };
@@ -434,7 +494,12 @@ export async function acquireLatestTestReport(
   if (files.results === undefined) {
     return { ...result, state: "invalid", reason: "The latest test attempt's artifact has no test-results.xml" };
   }
-  const testCases = parseJUnitTestCases(files.results);
+  let testCases: TestCaseResult[];
+  try {
+    testCases = parseJUnitTestCases(files.results);
+  } catch {
+    return { ...result, state: "invalid", reason: "The latest test attempt's test-results.xml is malformed Bun JUnit XML" };
+  }
   if (testCases.length === 0) {
     return { ...result, state: "invalid", reason: "The latest test attempt's test-results.xml lists no test cases" };
   }

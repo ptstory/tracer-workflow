@@ -355,6 +355,24 @@ describe("Review Gate runner report acquisition", () => {
     },
   );
 
+  test.each([
+    ["missing document and suite closes", passingJUnit.slice(0, passingJUnit.lastIndexOf("  </testsuite>"))],
+    ["unfinished last tag", passingJUnit.slice(0, -1)],
+    ["mismatched nesting", passingJUnit.replace("</testsuite>", "</testcase>")],
+    ["second root", `${passingJUnit}<testsuites/>`],
+    ["duplicate attribute", passingJUnit.replace('name="also passes"', 'name="also passes" name="duplicate"')],
+    ["invalid numeric entity", passingJUnit.replace("&amp;", "&#x110000;")],
+    ["unknown entity", passingJUnit.replace("&amp;", "&unknown;")],
+  ])("rejects malformed Bun XML (%s) without exposing test cases", async (_label, results) => {
+    const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results });
+
+    const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+    expect(report.state).toBe("invalid");
+    expect(report.reason).toContain("malformed Bun JUnit XML");
+    expect(report.test_cases).toBeUndefined();
+  });
+
   test("reports the latest attempt invalid instead of falling back when its report is unreadable", async () => {
     const { deps, requests } = reportSourceForRerun({ results: passingJUnit });
 
