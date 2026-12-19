@@ -26,10 +26,23 @@ describe("community health reporting", () => {
 
   test("preserves the canonical Contributor Covenant 2.1 pledge and attribution", () => {
     const policy = normalized("CODE_OF_CONDUCT.md");
+    const canonical = readFileSync(resolve(root, "scripts/fixtures/contributor-covenant-2.1.md"), "utf8").replace(/\s+/g, " ");
 
     expect(policy).toContain("We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.");
     expect(policy).toContain("Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder][Mozilla CoC].");
     expect(policy).toContain("[FAQ]: https://www.contributor-covenant.org/faq");
     expect(policy).toContain("[translations]: https://www.contributor-covenant.org/translations");
+    const canonicalPledge = canonical.slice(0, canonical.indexOf("## Our Standards"));
+    expect(policy).toContain(canonicalPledge);
+    const canonicalStandards = canonical.slice(canonical.indexOf("## Our Standards"), canonical.indexOf("## Enforcement Responsibilities"));
+    expect(policy).toContain(canonicalStandards.replaceAll("- ", "* ").replaceAll("’", "'"));
+    const canonicalResponsibilities = canonical.slice(canonical.indexOf("## Enforcement Responsibilities"), canonical.indexOf("## Scope"));
+    expect(policy).toContain(canonicalResponsibilities);
+    const canonicalScope = canonical.slice(canonical.indexOf("## Scope"), canonical.indexOf("## Enforcement"));
+    expect(policy).toContain(canonicalScope);
+    const canonicalEnforcement = canonical.slice(canonical.indexOf("## Enforcement"), canonical.indexOf("## Enforcement Guidelines"));
+    expect(policy).toContain(canonicalEnforcement.replace(" at [INSERT CONTACT METHOD]", ""));
+    const canonicalGuidelines = canonical.slice(canonical.indexOf("## Enforcement Guidelines"), canonical.indexOf("## Attribution"));
+    expect(policy).toContain(canonicalGuidelines);
   });
 });
