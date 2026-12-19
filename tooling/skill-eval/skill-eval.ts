@@ -4,16 +4,19 @@ import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  readlinkSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { GRADER_PROMPT_TEMPLATE, GRADER_PROMPT_VERSION } from "./grader-prompt";
@@ -245,7 +248,7 @@ function requireNonEmptyString(value: unknown, label: string): string {
 
 function validateRelativePath(value: string, label: string): string {
   const normalized = value.replaceAll("\\", "/");
-  if (!normalized || isAbsolute(value) || normalized.split("/").includes("..")) {
+  if (!normalized || isAbsolute(normalized) || win32.isAbsolute(normalized) || normalized.split("/").includes("..")) {
     throw new Error(`${label} must be a relative path without '..': ${value}`);
   }
   return normalized;
@@ -313,9 +316,15 @@ export function validateScenarioFile(data: unknown, source = "scenario file"): S
   }
   const scenarios = data.scenarios.map((scenario, index) => normalizeScenario(scenario, index));
   const ids = new Set<string>();
+  const scenarioArtifactParts = new Set<string>();
   for (const scenario of scenarios) {
     if (ids.has(scenario.id)) throw new Error(`${source} has duplicate scenario id ${scenario.id}`);
     ids.add(scenario.id);
+    const artifactPart = safeFilePart(scenario.id);
+    if (scenarioArtifactParts.has(artifactPart)) {
+      throw new Error(`${source} has scenario IDs that collide after artifact path normalization: ${scenario.id}`);
+    }
+    scenarioArtifactParts.add(artifactPart);
   }
   const presentTypes = new Set(scenarios.map((scenario) => scenario.type));
   const missingTypes = SCENARIO_TYPES.filter((type) => !presentTypes.has(type));
@@ -579,7 +588,68 @@ function sha256(text: string): string {
 }
 
 function safeFilePart(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "value";
+  const readable = value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "value";
+  return `${readable}-${sha256(value)}`;
+}
+
+function isPathWithin(root: string, candidate: string): boolean {
+  const fromRoot = relative(root, candidate);
+  return fromRoot === "" || (fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot));
+}
+
+function validateFixtureSymlinks(root: string, current = root): void {
+  for (const entry of readdirSync(current, { withFileTypes: true })) {
+    const source = join(current, entry.name);
+    if (entry.isSymbolicLink()) {
+      const target = readlinkSync(source);
+      if (isAbsolute(target) || win32.isAbsolute(target)) {
+        throw new Error(`fixture repo contains an absolute symlink: ${source}`);
+      }
+      let resolvedTarget: string;
+      try {
+        resolvedTarget = realpathSync(source);
+      } catch {
+        throw new Error(`fixture repo contains an unresolved symlink: ${source}`);
+      }
+      if (!isPathWithin(root, resolvedTarget)) {
+        throw new Error(`fixture repo contains a symlink outside the fixture root: ${source}`);
+      }
+    } else if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") {
+      validateFixtureSymlinks(root, source);
+    }
+  }
+}
+
+function resolveFixtureRepo(scenarioDir: string, relativeRepoPath: string, scenarioId: string): string {
+  const scenarioRoot = realpathSync(scenarioDir);
+  const repoPath = resolve(scenarioDir, relativeRepoPath);
+  if (!existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
+    throw new Error(`fixture repo for scenario ${scenarioId} does not exist: ${repoPath}`);
+  }
+  const fixtureRoot = realpathSync(repoPath);
+  if (!isPathWithin(scenarioRoot, fixtureRoot)) {
+    throw new Error(`fixture repo for scenario ${scenarioId} resolves outside the scenario directory: ${repoPath}`);
+  }
+  validateFixtureSymlinks(fixtureRoot);
+  return fixtureRoot;
+}
+
+function prepareOutputDirectory(outDir: string): void {
+  try {
+    const outputStat = lstatSync(outDir);
+    if (!outputStat.isDirectory() || outputStat.isSymbolicLink()) {
+      throw new Error(`output path must be a new directory or an empty real directory: ${outDir}`);
+    }
+    if (readdirSync(outDir).length > 0) {
+      throw new Error(`output directory already exists and is not empty: ${outDir}`);
+    }
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      mkdirSync(outDir, { recursive: true });
+      return;
+    }
+    throw error;
+  }
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -677,8 +747,15 @@ async function invokeOpenCode(params: {
     throw new Error(`opencode exited with code ${result.exitCode}${result.stderr.trim() ? `: ${truncate(result.stderr.trim(), 2000)}` : ""}`);
   }
   const parsed = parseOpenCodeEvents(result.stdout);
-  if (parsed.events.length === 0) {
-    throw new Error(`opencode produced no JSON events${result.stderr.trim() ? `: ${truncate(result.stderr.trim(), 2000)}` : ""}`);
+  const errorEvent = parsed.events.find((event) => event.type === "error");
+  if (errorEvent) {
+    throw new Error(`opencode returned an error event: ${truncate(JSON.stringify(errorEvent), 2000)}`);
+  }
+  if (parsed.steps === 0) {
+    throw new Error(`opencode produced no completed steps${result.stderr.trim() ? `: ${truncate(result.stderr.trim(), 2000)}` : ""}`);
+  }
+  if (parsed.assistantText.trim() === "" && parsed.toolCalls.length === 0) {
+    throw new Error("opencode returned no assistant response or tool calls");
   }
   return { parsed, wallMs: result.wallMs, stdout: result.stdout, stderr: result.stderr };
 }
@@ -989,14 +1066,11 @@ export async function runSkillEval(options: EvalOptions): Promise<EvalResult> {
   const timeoutMs = Math.round(options.timeoutMs ?? 300000);
   const opencodePath = options.opencodePath ?? process.env.TRACER_SKILL_EVAL_OPENCODE ?? "opencode";
   const outDir = options.outDir ? resolve(options.outDir) : mkdtempSync(join(tmpdir(), "tracer-skill-eval-"));
-  mkdirSync(outDir, { recursive: true });
+  prepareOutputDirectory(outDir);
 
   for (const scenario of scenarioFile.scenarios) {
     if (!scenario.fixture.repo) continue;
-    const repoPath = resolve(scenarioDir, scenario.fixture.repo);
-    if (!existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
-      throw new Error(`fixture repo for scenario ${scenario.id} does not exist: ${repoPath}`);
-    }
+    resolveFixtureRepo(scenarioDir, scenario.fixture.repo, scenario.id);
   }
 
   const skillRoot = join(outDir, "skill-root");

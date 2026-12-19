@@ -12,7 +12,7 @@ bun tooling/skill-eval/skill-eval.ts \
   --scenarios tooling/skill-eval/scenarios/diagnosing-bugs.json
 ```
 
-Pass any skill directory containing `SKILL.md` (or a `SKILL.md` file) to evaluate another skill. The worked scenario file defaults to the Tracer executor model (`openai/gpt-6-luna#max`); override with `--model <provider/model[#variant]>` (repeatable) and `--grader-model <ref>`. `--out <dir>` selects the output directory; otherwise a temporary directory is created. `--timeout-ms` bounds each model call, and `--opencode` selects the OpenCode executable.
+Pass any skill directory containing `SKILL.md` (or a `SKILL.md` file) to evaluate another skill. The worked scenario file defaults to the Tracer executor model (`openai/gpt-6-luna#max`); override with `--model <provider/model[#variant]>` (repeatable) and `--grader-model <ref>`. `--out <dir>` selects a new or empty output directory; non-empty directories are rejected to preserve prior run evidence. Without `--out`, a temporary directory is created. `--timeout-ms` bounds each model call, and `--opencode` selects the OpenCode executable.
 
 Completed evaluations exit 0 and report the verdict in the `Release gate:` line; configuration, runner, or grader errors exit nonzero.
 
@@ -41,7 +41,7 @@ Completed evaluations exit 0 and report the verdict in the `Release gate:` line;
 ```
 
 - `type` must be `core-capability`, `omission-checklist`, or `noisy-context`; every scenario file must include at least one of each type.
-- `fixture` defines exactly one of `files` (a map of relative paths to contents) or `repo` (a relative path to a fixture directory). Paths cannot escape the fixture checkout.
+- `fixture` defines exactly one of `files` (a map of relative paths to contents) or `repo` (a relative path to a fixture directory). Paths cannot escape the fixture checkout; repo paths must resolve under the scenario directory, and fixture symlinks cannot resolve outside their fixture root.
 - `critical` defaults to `true`. Only critical scenarios can block the release gate with a negative delta.
 - Models and grader model may come from the scenario file or CLI flags; resolved values are recorded in the manifest.
 
@@ -50,7 +50,7 @@ Completed evaluations exit 0 and report the verdict in the `Release gate:` line;
 Each run writes:
 
 - `manifest.json`: the resolved skill, scenario file, models, full grader prompt template and hash, per-run records, readout, universal failures, regressions, and verdict.
-- `transcripts/<model>--<scenario>--<arm>.transcript.json`: the executor events, workspace snapshot, full grader prompt, grader raw response and events, per-criterion verdicts, token usage, and wall-clock for both calls.
+- `transcripts/<model>-<hash>--<scenario>-<hash>--<arm>-<hash>.transcript.json`: the executor events, workspace snapshot, full grader prompt, grader raw response and events, per-criterion verdicts, token usage, and wall-clock for both calls. Stable hashes preserve distinct run identities when filenames are normalized.
 - `readout.txt`: the printed report.
 
 The report includes the upstream `model | without | with | delta` table, a per-scenario table, per-run token/cost and wall-clock metrics, one criterion line per verdict naming the grader model and linking to the graded transcript, universal failures, regressions, and the `Release gate: ready` or `Release gate: not-ready` line.

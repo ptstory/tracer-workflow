@@ -1,6 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "bun:test";
 
@@ -147,6 +157,31 @@ describe("scenario and skill validation", () => {
           fixture: { files: { "../outside.txt": "x\n" } },
           criteria: [{ id: "c1", text: "fixed" }],
         })),
+      }),
+    ).toThrow("must be a relative path without '..'");
+  });
+
+  test("rejects fixture paths that become absolute after slash normalization", () => {
+    const scenarios = (fixture: Record<string, unknown>) =>
+      (["core-capability", "omission-checklist", "noisy-context"] as const).map((type) => ({
+        id: type,
+        type,
+        prompt: "Fix it.",
+        fixture,
+        criteria: [{ id: "c1", text: "fixed" }],
+      }));
+    expect(() =>
+      validateScenarioFile({
+        version: 1,
+        name: "normalized-repo-escape",
+        scenarios: scenarios({ repo: String.raw`\tmp\outside` }),
+      }),
+    ).toThrow("must be a relative path without '..'");
+    expect(() =>
+      validateScenarioFile({
+        version: 1,
+        name: "normalized-file-escape",
+        scenarios: scenarios({ files: { [String.raw`\tmp\outside.txt`]: "x\\n" } }),
       }),
     ).toThrow("must be a relative path without '..'");
   });
@@ -309,6 +344,17 @@ if (prompt.includes("You are an automated grader")) {
     }));
     emitResult(JSON.stringify({ criteria: verdicts }), { input: 7, output: 3, reasoning: 1, cache: { read: 0, write: 0 } });
   }
+} else if (process.env.FAKE_OPENCODE_MODE === "structured-error") {
+  emit({ type: "error", error: { name: "ProviderError", message: "synthetic executor failure" } });
+} else if (process.env.FAKE_OPENCODE_MODE === "incomplete") {
+  emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
+} else if (process.env.FAKE_OPENCODE_MODE === "no-response") {
+  emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
+  emit({
+    type: "step_finish",
+    sessionID,
+    part: { sessionID, type: "step-finish", reason: "stop", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+  });
 } else {
   const hasSkill = Array.isArray(config.skills) && config.skills.length > 0;
   if (hasSkill && !existsSync(join(config.skills[0], "toy-skill", "SKILL.md"))) {
@@ -453,6 +499,104 @@ if (prompt.includes("You are an automated grader")) {
     }
   });
 
+  test("preserves scenario and model identities that normalize to the same artifact path", async () => {
+    const root = tempDir("skill-eval-scenario-collision-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const scenarioFile = JSON.parse(readFileSync(scenarioPath, "utf8"));
+    scenarioFile.models = ["model/a", "model_a"];
+    scenarioFile.grader.model = "fake/grader#max";
+    scenarioFile.scenarios[0].id = "core/a";
+    scenarioFile.scenarios.splice(1, 0, { ...scenarioFile.scenarios[0], id: "core_a" });
+    writeFileSync(scenarioPath, JSON.stringify(scenarioFile, null, 2));
+
+    const result = await runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 });
+    const collidingRuns = result.manifest.runs.filter((run) => run.scenarioId === "core/a" || run.scenarioId === "core_a");
+    expect(collidingRuns).toHaveLength(8);
+    expect(new Set(collidingRuns.map((run) => run.transcriptPath)).size).toBe(8);
+    expect(new Set(collidingRuns.map((run) => run.transcriptUrl)).size).toBe(8);
+    expect(new Set(collidingRuns.map((run) => `${run.model}/${run.scenarioId}/${run.arm}`)).size).toBe(8);
+    for (const run of collidingRuns) {
+      const transcript = JSON.parse(readFileSync(run.transcriptPath, "utf8"));
+      expect(transcript.scenario.id).toBe(run.scenarioId);
+      expect(transcript.model).toBe(run.model);
+      expect(transcript.arm).toBe(run.arm);
+      expect(transcript.criteriaVerdicts.map((verdict: { id: string; pass: boolean }) => ({ id: verdict.id, pass: verdict.pass }))).toEqual(
+        run.criteria.map(({ id, pass }) => ({ id, pass })),
+      );
+    }
+  });
+
+  test("rejects an exit-zero structured executor error event", async () => {
+    const root = tempDir("skill-eval-executor-error-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const previous = process.env.FAKE_OPENCODE_MODE;
+    process.env.FAKE_OPENCODE_MODE = "structured-error";
+    try {
+      await expect(
+        runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+      ).rejects.toThrow("opencode returned an error event");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
+      else process.env.FAKE_OPENCODE_MODE = previous;
+    }
+  });
+
+  test("rejects a stream with no completed executor step", async () => {
+    const root = tempDir("skill-eval-incomplete-executor-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const previous = process.env.FAKE_OPENCODE_MODE;
+    process.env.FAKE_OPENCODE_MODE = "incomplete";
+    try {
+      await expect(
+        runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+      ).rejects.toThrow("opencode produced no completed steps");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
+      else process.env.FAKE_OPENCODE_MODE = previous;
+    }
+  });
+
+  test("rejects a completed step without an assistant response or tool call", async () => {
+    const root = tempDir("skill-eval-empty-executor-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const previous = process.env.FAKE_OPENCODE_MODE;
+    process.env.FAKE_OPENCODE_MODE = "no-response";
+    try {
+      await expect(
+        runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+      ).rejects.toThrow("opencode returned no assistant response or tool calls");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
+      else process.env.FAKE_OPENCODE_MODE = previous;
+    }
+  });
+
+  test("does not reuse an output directory or corrupt its prior manifest and transcripts", async () => {
+    const root = tempDir("skill-eval-output-reuse-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const out = join(root, "out");
+    const first = await runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: out, timeoutMs: 10000 });
+    const manifestBefore = readFileSync(first.manifestPath, "utf8");
+    const transcriptBefore = readFileSync(first.manifest.runs[0].transcriptPath, "utf8");
+    const previous = process.env.FAKE_OPENCODE_MODE;
+    process.env.FAKE_OPENCODE_MODE = "bad-grader";
+    try {
+      await expect(
+        runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: out, timeoutMs: 10000 }),
+      ).rejects.toThrow("output directory already exists and is not empty");
+    } finally {
+      if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
+      else process.env.FAKE_OPENCODE_MODE = previous;
+    }
+    expect(readFileSync(first.manifestPath, "utf8")).toBe(manifestBefore);
+    expect(readFileSync(first.manifest.runs[0].transcriptPath, "utf8")).toBe(transcriptBefore);
+  });
+
   test("fails closed when a without-skill run invokes the skill tool", async () => {
     const root = tempDir("skill-eval-leak-");
     const fake = writeFakeOpencode(root);
@@ -467,6 +611,40 @@ if (prompt.includes("You are an automated grader")) {
       if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
       else process.env.FAKE_OPENCODE_MODE = previous;
     }
+  });
+
+  test("rejects fixture repositories whose symlinks escape the fixture root", async () => {
+    const root = tempDir("skill-eval-fixture-symlink-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const fixtureDir = join(root, "fixture-repo");
+    const outsideFixtureDir = tempDir("skill-eval-outside-fixture-");
+    mkdirSync(fixtureDir);
+    writeFileSync(join(fixtureDir, "README.md"), "fixture\\n");
+    writeFileSync(join(outsideFixtureDir, "README.md"), "outside\\n");
+    writeFileSync(join(root, "external-marker.txt"), "outside\\n");
+    symlinkSync("../external-marker.txt", join(fixtureDir, "external-marker.txt"));
+    symlinkSync(join(root, "external-marker.txt"), join(fixtureDir, "absolute-marker.txt"));
+    const scenarioFile = JSON.parse(readFileSync(scenarioPath, "utf8"));
+    scenarioFile.scenarios[0].fixture = { repo: "fixture-repo" };
+    writeFileSync(scenarioPath, JSON.stringify(scenarioFile, null, 2));
+
+    await expect(
+      runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+    ).rejects.toThrow("fixture repo contains an absolute symlink");
+    rmSync(join(fixtureDir, "absolute-marker.txt"));
+    await expect(
+      runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+    ).rejects.toThrow("fixture repo contains a symlink outside the fixture root");
+    rmSync(join(fixtureDir, "external-marker.txt"));
+    const externalScenarioDir = tempDir("skill-eval-external-scenarios-");
+    symlinkSync(outsideFixtureDir, join(externalScenarioDir, "fixture-repo-link"));
+    scenarioFile.scenarios[0].fixture = { repo: "fixture-repo-link" };
+    const externalScenarioPath = join(externalScenarioDir, "scenarios.json");
+    writeFileSync(externalScenarioPath, JSON.stringify(scenarioFile, null, 2));
+    await expect(
+      runSkillEval({ skillPath, scenarioPath: externalScenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
+    ).rejects.toThrow("resolves outside the scenario directory");
   });
 
   test("fails closed on invalid grader output and persists the failure transcript", async () => {
@@ -484,7 +662,7 @@ if (prompt.includes("You are an automated grader")) {
       if (previous === undefined) delete process.env.FAKE_OPENCODE_MODE;
       else process.env.FAKE_OPENCODE_MODE = previous;
     }
-    const transcriptFile = join(out, "transcripts", "fake_model_max--core--without.transcript.json");
+    const transcriptFile = join(out, "transcripts", readdirSync(join(out, "transcripts")).find((name) => name.includes("-core-") && name.includes("without.transcript.json"))!);
     expect(existsSync(transcriptFile)).toBe(true);
     const transcript = JSON.parse(readFileSync(transcriptFile, "utf8"));
     expect(transcript.grader.error).toContain("invalid grader JSON");
