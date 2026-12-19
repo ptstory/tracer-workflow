@@ -670,6 +670,33 @@ function main(): void {
 
   const issues: Issue[] = [
     ...validateContractPrompt(requiredFields, conditionalFields, promptText),
+    ...validateTextSnippets("skills/from-issue/references/pr-body-contract.md", readText(resolve(repoRoot, "skills/from-issue/references/pr-body-contract.md")), [
+      {
+        field: "test evidence",
+        snippet: "current-head CI runner evidence is the expected source for test counts and node IDs when available",
+        message: "missing expected current-head CI test evidence source",
+      },
+      {
+        field: "test evidence",
+        snippet: "Reject reports whose head, run attempt, or checked-out tree provenance does not match the latest current-head test check",
+        message: "missing latest-attempt and tested-tree provenance requirement",
+      },
+      {
+        field: "test evidence",
+        snippet: "plus the current-head CI run link or exact local command and output",
+        message: "missing general CI-link-or-local-command evidence rule",
+      },
+      {
+        field: "test evidence",
+        snippet: "In repositories that publish no runner report, or when the current-head CI report is unavailable, the exact local command and its runner output remain acceptable evidence",
+        message: "missing local-command fallback for repositories without runner reports",
+      },
+      {
+        field: "test evidence",
+        snippet: "tested base (the checked-out merge commit's first parent)",
+        message: "missing separate tested-base provenance rule",
+      },
+    ]),
     ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, [
       {
         field: "readiness",
@@ -700,6 +727,36 @@ function main(): void {
         field: "readiness",
         snippet: "Merge remains HITL by default.",
         message: "missing explicit merge-authorization clarification",
+      },
+      {
+        field: "test evidence",
+        snippet: "runner-generated Bun JUnit artifact",
+        message: "missing runner-generated report source",
+      },
+      {
+        field: "test evidence",
+        snippet: "latest applicable test check per app/name",
+        message: "missing latest-check report selection rule",
+      },
+      {
+        field: "test evidence",
+        snippet: "Do not fall back to an older report when the latest attempt is missing, expired, or mismatched",
+        message: "missing no-fallback report rule",
+      },
+      {
+        field: "test evidence",
+        snippet: "validate that report provenance matches the current head, run ID, attempt, base, tested commit, and tested tree",
+        message: "missing report provenance validation requirement",
+      },
+      {
+        field: "test evidence",
+        snippet: "Current-head runner-generated test reports are the source for test node IDs when available",
+        message: "missing current-head report node-ID source",
+      },
+      {
+        field: "test evidence",
+        snippet: "A report whose provenance does not match the latest check is not passing-node evidence",
+        message: "missing invalid-report handling rule",
       },
     ]),
     ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, [
@@ -732,6 +789,21 @@ function main(): void {
         field: "readiness",
         snippet: "Merge remains HITL by default.",
         message: "missing explicit merge-authorization clarification",
+      },
+      {
+        field: "test evidence",
+        snippet: "For tracer-workflow, current-head runner-generated test reports are the source for changed test node IDs when available",
+        message: "missing current-head report node-ID source",
+      },
+      {
+        field: "test evidence",
+        snippet: "latest applicable test check per app/name",
+        message: "missing latest-check report selection rule",
+      },
+      {
+        field: "test evidence",
+        snippet: "Do not fall back to a superseded, missing, expired, or mismatched report",
+        message: "missing no-fallback report rule",
       },
     ]),
   ];

@@ -28,6 +28,9 @@ jobs:
   test:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,7 +39,26 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Test
-        run: bun test
+        run: bun test --reporter=junit --reporter-outfile=test-results.xml
+      - name: Record test provenance
+        # Runs after Test, whatever its result, and never fails the job; problems are written
+        # into the file's errors list, which the Review Gate evidence tool treats as invalid.
+        if: always()
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/record-test-provenance.ts test-provenance.json || true
+      - name: Upload Bun test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bun-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results.xml
+            test-provenance.json
+          if-no-files-found: error
+          retention-days: 7
 
   typecheck:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
