@@ -289,7 +289,13 @@ function makeReportSource(options: {
   return { deps: { getPages, getJson, readArtifactFiles }, requests };
 }
 
+const matchingRunUrl = "https://github.com/ptstory/tracer-workflow/actions/runs/9002";
+const matchingProperties = `    <properties>
+      <property name="ci" value="${matchingRunUrl}" />
+      <property name="commit" value="${mergeSha}" />
+    </properties>`;
 const passingJUnit = failingJUnit
+  .replace('    <testsuite name="Example group"', `${matchingProperties}\n    <testsuite name="Example group"`)
   .replace("<failure type=\"AssertionError\" />", "")
   .replace("fails on purpose", "also passes");
 
@@ -332,6 +338,29 @@ describe("Review Gate runner report acquisition", () => {
     expect(requests).toContain("/repos/ptstory/tracer-workflow/actions/runs/9002/attempts/2/jobs?per_page=100");
     expect(requests).toContain("artifact:9002");
     expect(requests).not.toContain("artifact:9001");
+  });
+
+  test.each([
+    ["older run", passingJUnit.replace(matchingRunUrl, matchingRunUrl.replace("9002", "9001")), "run identity"],
+    ["newer run", passingJUnit.replace(matchingRunUrl, matchingRunUrl.replace("9002", "9003")), "run identity"],
+    ["different repository", passingJUnit.replace(matchingRunUrl, matchingRunUrl.replace("ptstory/", "other/")), "run identity"],
+    ["PR head instead of tested commit", passingJUnit.replace(mergeSha, reviewedHeadSha), "commit identity"],
+    ["unrelated commit", passingJUnit.replace(mergeSha, otherHeadSha), "commit identity"],
+    ["missing properties", passingJUnit.replace(matchingProperties, ""), "run identity"],
+    ["commented-out properties", passingJUnit.replace(matchingProperties, `<!--${matchingProperties}-->`), "run identity"],
+    ["conflicting file suite", passingJUnit.replace("</testsuites>", `<testsuite>${matchingProperties.replace(mergeSha, otherHeadSha)}</testsuite></testsuites>`), "commit identity"],
+    ["duplicate run properties", passingJUnit.replace("</properties>", `<property name="ci" value="${matchingRunUrl}" /></properties>`), "run identity"],
+    ["missing file suite properties", passingJUnit.replace("</testsuites>", '<testsuite><testcase name="unbound" /></testsuite></testsuites>'), "run identity"],
+    ["testcase outside a suite", passingJUnit.replace("</testsuites>", '<testcase name="unbound" /></testsuites>'), "malformed Bun JUnit XML"],
+    ["nested status in testcase", passingJUnit.replace('<skipped />', '<wrapper><failure /></wrapper>'), "malformed Bun JUnit XML"],
+  ])("rejects Bun XML with untrusted test evidence (%s)", async (_label, results, reason) => {
+    const { deps } = reportSourceForRerun({ provenance: JSON.stringify(testReportProvenance), results });
+
+    const report = await acquireLatestTestReport(repoOwner, "tracer-workflow", reviewedHeadSha, deps);
+
+    expect(report.state).toBe("invalid");
+    expect(report.reason).toContain(reason);
+    expect(report.test_cases).toBeUndefined();
   });
 
   test.each([

@@ -372,13 +372,22 @@ function parseBunJUnitDocument(source: string): JUnitElement {
 // Bun's JUnit reporter writes one <testcase> per test, with <failure>/<error> or <skipped> children.
 function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
   const cases: TestCaseResult[] = [];
-  const pending = [root];
+  if (root.children.some((child) => child.tag !== "testsuite")) return malformedBunJUnit();
+  const pending = root.children.slice().reverse();
+  const caseChildren = new Set(["failure", "error", "skipped", "system-out", "system-err"]);
   while (pending.length > 0) {
     const { tag, attributes, children } = pending.pop()!;
-    if (tag !== "testcase") {
-      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+    if (tag === "testsuite") {
+      for (let index = children.length - 1; index >= 0; index--) {
+        const child = children[index];
+        if (child.tag === "testsuite" || child.tag === "testcase") pending.push(child);
+        else if (child.tag !== "properties" || child.children.some((property) => property.tag !== "property" || property.children.length > 0)) {
+          return malformedBunJUnit();
+        }
+      }
       continue;
     }
+    if (children.some((child) => !caseChildren.has(child.tag) || child.children.length > 0)) return malformedBunJUnit();
     const status = children.some((child) => child.tag === "failure" || child.tag === "error") ? "failed"
       : children.some((child) => child.tag === "skipped") ? "skipped" : "passed";
     cases.push({
@@ -394,6 +403,17 @@ function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
 
 export function parseJUnitTestCases(xml: string): TestCaseResult[] {
   return collectJUnitTestCases(parseBunJUnitDocument(xml));
+}
+
+function bunJUnitIdentityMismatch(root: JUnitElement, runUrl: string, testedSha: string | undefined): string | undefined {
+  for (const suite of root.children) {
+    const properties = suite.children.filter((child) => child.tag === "properties").flatMap((group) => group.children);
+    const run = properties.filter((property) => property.attributes.name === "ci");
+    const commit = properties.filter((property) => property.attributes.name === "commit");
+    if (run.length !== 1 || run[0].attributes.value !== runUrl) return "run identity does not match the selected workflow run";
+    if (!testedSha || commit.length !== 1 || commit[0].attributes.value !== testedSha) return "commit identity does not match the tested commit";
+  }
+  return undefined;
 }
 
 export type ReportArtifactFiles = { provenance?: string; results?: string };
@@ -494,11 +514,18 @@ export async function acquireLatestTestReport(
   if (files.results === undefined) {
     return { ...result, state: "invalid", reason: "The latest test attempt's artifact has no test-results.xml" };
   }
+  let document: JUnitElement;
   let testCases: TestCaseResult[];
   try {
-    testCases = parseJUnitTestCases(files.results);
+    document = parseBunJUnitDocument(files.results);
+    testCases = collectJUnitTestCases(document);
   } catch {
     return { ...result, state: "invalid", reason: "The latest test attempt's test-results.xml is malformed Bun JUnit XML" };
+  }
+  const runUrl = `https://github.com/${owner}/${repo}/actions/runs/${workflowRun.id}`;
+  const mismatch = bunJUnitIdentityMismatch(document, runUrl, testedSha);
+  if (mismatch) {
+    return { ...result, state: "invalid", reason: `The latest test attempt's test-results.xml ${mismatch}` };
   }
   if (testCases.length === 0) {
     return { ...result, state: "invalid", reason: "The latest test attempt's test-results.xml lists no test cases" };
