@@ -222,9 +222,9 @@ jobs:
             | ($trusted | sort_by([.created_at, .id // 0, .body // ""])) as $ordered_trusted
             | ($ordered_trusted | last) as $latest_trusted
             | (if $latest_trusted == null then null else ($latest_trusted | parse_comment) end) as $latest
-            | ([$ordered_trusted[] | . as $comment | ($comment | parse_comment) as $parsed | select($parsed != null) | {created_at: $comment.created_at, id: ($comment.id // 0), round: $parsed.review_round, rebaseline: $parsed.rebaseline}]) as $conforming
-            | (reduce $conforming[] as $comment ({round: 0, has_baseline: false}; if $comment.rebaseline then .round = 0 | .has_baseline = true elif .has_baseline then .round += 1 else .round = $comment.round | .has_baseline = true end)) as $history
-            | (if $latest == null then null else ($latest | del(.created_at) | .review_round = $history.round) end) as $selected
+            | (reduce ($ordered_trusted[] | parse_comment | select(. != null)) as $comment
+                (-1; if $comment.rebaseline then 0 else . + 1 end)) as $history_round
+            | (if $latest == null then null else ($latest | del(.created_at) | .review_round = $history_round) end) as $selected
             | {
                 status: (if $latest_trusted == null then "none" elif $latest != null then "valid" else "invalid" end),
                 details: $selected,
