@@ -47,7 +47,7 @@ function temporaryDirectory(): string {
   return directory;
 }
 
-function makeComment(verdict: Verdict, options: { headSha?: string; author?: string; round?: number; createdAt?: string; body?: string } = {}): Comment {
+function makeComment(verdict: Verdict, options: { headSha?: string; author?: string; round?: number; createdAt?: string; body?: string; id?: number } = {}): Comment {
   const headSha = options.headSha ?? HEAD_SHA;
   const nextAction = verdict === "needs-fix"
     ? `from-pr-review ${PULL_REQUEST_URL}`
@@ -57,6 +57,7 @@ function makeComment(verdict: Verdict, options: { headSha?: string; author?: str
         ? "gh pr view 98 --web"
         : "gh pr checks 98";
   return {
+    ...(options.id === undefined ? {} : { id: options.id }),
     author: options.author === undefined ? { login: "review-bot" } : { login: options.author },
     body: options.body ?? `## review-gate: ${verdict}\nhead-sha: ${headSha}\nreview-round: ${options.round ?? 0}\nreviewed-files: 1\nblocking-set: ${verdict === "needs-fix" ? "src/api.ts" : ""}\nnext-action: ${nextAction}\n`,
     createdAt: options.createdAt ?? "2026-11-15T00:00:00Z",
@@ -266,6 +267,14 @@ describe("pullRequestDecision and notificationCandidate", () => {
     const pr = makePullRequest({ labels: [{ name: "gate:needs-human" }] });
     const decision = pullRequestDecision(REPOSITORY, pr, [makeComment("needs-human")], REVIEWER_LOGINS, () => result());
     expect(notificationCandidate(REPOSITORY, pr, decision)?.body).toBe(`${PULL_REQUEST_URL}\nNext action: gh pr view 98 --web`);
+  });
+
+  test("fails closed when a malformed trusted marker is newer than a conforming needs-fix verdict", () => {
+    const valid = makeComment("needs-fix", { createdAt: "2026-11-15T00:00:00Z" });
+    const malformed = makeComment("needs-fix", { body: "## review-gate: needs-fix\nhead-sha: invalid\n", createdAt: "2026-11-16T00:00:00Z" });
+    const decision = pullRequestDecision(REPOSITORY, makePullRequest(), [valid, malformed], REVIEWER_LOGINS, () => result());
+    expect(decision).toMatchObject({ kind: "stop", reason: "malformed-verdict" });
+    expect(notificationCandidate(REPOSITORY, makePullRequest(), decision)).toBeNull();
   });
 
   test.each([

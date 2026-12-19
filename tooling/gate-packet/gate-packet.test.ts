@@ -10,7 +10,7 @@ import { latestGateComment } from "./gate-packet";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-type Comment = { author: { login: string }; body: string; createdAt: string };
+type Comment = { author: { login: string }; body: string; createdAt: string; id?: number; updatedAt?: string; url?: string };
 
 type ListPR = {
   number: number;
@@ -168,9 +168,12 @@ function runGatePacket(h: Harness, args: string[] = []) {
 
 function gateComment(number: number, headSha: string, verdict = "needs-fix", at = "2026-01-01T00:00:00Z"): Comment {
   return {
+    id: number,
     author: { login: "reviewer" },
     body: `## review-gate: ${verdict}\nhead-sha: ${headSha}\nreview-round: 1\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/${number}\n`,
     createdAt: at,
+    url: `https://github.com/acme/repo/pull/${number}#issuecomment-${number}`,
+    updatedAt: at,
   };
 }
 
@@ -199,6 +202,13 @@ describe("tooling/gate-packet/gate-packet.ts", () => {
     const trusted = gateComment(98, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     const untrusted = { ...gateComment(98, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "needs-fix", "2026-01-02T00:00:00Z"), author: { login: "attacker" } };
     expect(latestGateComment([trusted, untrusted], 98)).toEqual(trusted);
+  });
+
+  test("selects the highest comment ID consistently when trusted verdict timestamps tie", () => {
+    const earlierId = { ...gateComment(98, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "needs-fix", "2026-01-01T00:00:00Z"), id: 901 };
+    const laterId = { ...gateComment(98, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "needs-fix", "2026-01-01T00:00:00Z"), id: 902 };
+    expect(latestGateComment([earlierId, laterId], 98)).toEqual(laterId);
+    expect(latestGateComment([laterId, earlierId], 98)).toEqual(laterId);
   });
 
   test("filters drafts and current PRs and copies the remaining packets to the clipboard by default", () => {

@@ -75,7 +75,7 @@ if (cmd === "pr" && subcmd === "list") {
   process.stdout.write("ptstory\\n");
 } else if (cmd === "api" && subcmd.includes("/issues/") && subcmd.includes("/comments")) {
   const comments = JSON.parse(${JSON.stringify(viewJson)}).comments ?? [];
-  process.stdout.write(JSON.stringify([comments.map((comment) => ({ user: comment.author, body: comment.body, created_at: comment.createdAt, ...(comment.url ? { html_url: comment.url } : {}) }))]));
+  process.stdout.write(JSON.stringify([comments.map((comment) => ({ id: comment.id, user: comment.author, body: comment.body, created_at: comment.createdAt, updated_at: comment.updatedAt, ...(comment.url ? { html_url: comment.url } : {}) }))]));
 } else if (cmd === "api" && subcmd.includes("/pulls/") && subcmd.endsWith("/comments")) {
   const inlineComments = JSON.parse(${JSON.stringify(viewJson)}).inlineComments ?? [];
   process.stdout.write(JSON.stringify([inlineComments]));
@@ -1091,7 +1091,7 @@ Next action: review-gate https://github.com/acme/repo/pull/28`)} }))'`, 0, false
         exitCode: null,
         error: null,
         resultingSha: head,
-        verdictKey: gateVerdictKey({ verdict: "needs-fix", headSha: head, reviewRound, reviewedFiles: 1, commentedAt }),
+        verdictKey: gateVerdictKey({ verdict: "needs-fix", headSha: head, reviewRound, reviewedFiles: 1, commentedAt, commentId: null, commentUrl: null, lastEditedAt: commentedAt }),
       },
     }, null, 2);
 

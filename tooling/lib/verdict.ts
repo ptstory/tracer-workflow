@@ -6,11 +6,14 @@ type GateComment = {
   reviewRound: number;
   reviewedFiles: number;
   commentedAt: string;
+  commentId: number | string | null;
+  commentUrl: string | null;
+  lastEditedAt: string;
   nextAction?: string;
   rebaselineReason?: string;
 };
 
-type Comment = { author: { login: string } | null; body: string; createdAt: string; url?: string };
+type Comment = { author: { login: string } | null; body: string; createdAt: string; id?: number | string | null; updatedAt?: string | null; url?: string | null };
 type ReviewFinding = { targets: string[]; severity: string; finding: string };
 type GateFindingRow = { severity: string; disposition: string; location: string; finding: string };
 type ParseGateOptions = {
@@ -70,7 +73,7 @@ function validNextAction(verdict: Verdict, nextAction: string, headSha: string, 
     /^gh (?:api \S+|pr view \d+(?: --web)?|run view \d+(?: --log)?|variable get \S+(?: -R \S+)?)$/.test(nextAction);
 }
 
-function parseGateBody(body: string, commentedAt?: string, options: ParseGateOptions = {}): Omit<GateComment, "commentedAt"> | null {
+function parseGateBody(body: string, commentedAt?: string, options: ParseGateOptions = {}): Omit<GateComment, "commentedAt" | "commentId" | "commentUrl" | "lastEditedAt"> | null {
   if (!body.startsWith("## review-gate:")) return null;
 
   const verdictMatch = body.match(/^## review-gate:\s*(\S+)/);
@@ -192,34 +195,81 @@ function parseBlockingFindings(body: string, blockingTargets: string[] | null): 
   return { findings, complete };
 }
 
-function selectConformingVerdict<Source extends Comment>(trusted: Source[], options: ParseGateOptions): { verdict: GateComment; source: Source } | null {
-  let latest: { verdict: GateComment; source: Source } | null = null;
-  for (const source of trusted) {
-    const parsed = parseGateBody(source.body, source.createdAt, options);
-    if (!parsed) continue;
+function compareCommentIdentity(left: Comment, right: Comment): number {
+  const idOrder = typeof left.id === "number" && typeof right.id === "number"
+    ? left.id - right.id
+    : String(left.id ?? "").localeCompare(String(right.id ?? ""));
+  return idOrder ||
+    (left.url ?? "").localeCompare(right.url ?? "") ||
+    left.body.localeCompare(right.body) ||
+    (left.author?.login ?? "").toLowerCase().localeCompare((right.author?.login ?? "").toLowerCase()) ||
+    (left.updatedAt ?? "").localeCompare(right.updatedAt ?? "");
+}
 
-    if (!latest || source.createdAt >= latest.verdict.commentedAt) {
-      latest = { verdict: { ...parsed, commentedAt: source.createdAt }, source };
+function compareComments(left: Comment, right: Comment): number {
+  return left.createdAt.localeCompare(right.createdAt) || compareCommentIdentity(left, right);
+}
+
+function orderedTrustedComments<Source extends Comment>(comments: Source[], options: ParseGateOptions, onUntrustedComment?: (login: string) => void): Source[] {
+  return trustedComments(comments, options, onUntrustedComment).sort(compareComments);
+}
+
+function selectedMarkedComment<Source extends Comment>(comments: Source[], options: ParseGateOptions, onUntrustedComment?: (login: string) => void): { comments: Source[]; index: number } | null {
+  const ordered = orderedTrustedComments(comments, options, onUntrustedComment);
+  return ordered.length === 0 ? null : { comments: ordered, index: ordered.length - 1 };
+}
+
+function derivedReviewRound(comments: Comment[], selectedIndex: number, options: ParseGateOptions): number {
+  let round = 0;
+  let hasBaseline = false;
+  for (let index = 0; index <= selectedIndex; index += 1) {
+    const comment = comments[index];
+    if (!parseGateBody(comment.body, comment.createdAt, options)) continue;
+    if (/^rebaseline:[ \t]*yes\s*$/m.test(comment.body)) {
+      round = 0;
+      hasBaseline = true;
+    } else {
+      round += hasBaseline ? 1 : 0;
+      hasBaseline = true;
     }
   }
-  return latest;
+  return round;
+}
+
+function selectedVerdict<Source extends Comment>(source: Source, parsed: Omit<GateComment, "commentedAt" | "commentId" | "commentUrl" | "lastEditedAt">, comments: Source[], selectedIndex: number, options: ParseGateOptions): GateComment {
+  return {
+    ...parsed,
+    reviewRound: derivedReviewRound(comments, selectedIndex, options),
+    commentedAt: source.createdAt,
+    commentId: source.id ?? null,
+    commentUrl: source.url ?? null,
+    lastEditedAt: source.updatedAt ?? source.createdAt,
+  };
+}
+
+function selectConformingVerdict<Source extends Comment>(comments: Source[], options: ParseGateOptions): { verdict: GateComment; source: Source } | null {
+  const selected = selectedMarkedComment(comments, options);
+  if (!selected) return null;
+  const source = selected.comments[selected.index];
+  const parsed = parseGateBody(source.body, source.createdAt, options);
+  if (!parsed) return null;
+  return { verdict: selectedVerdict(source, parsed, selected.comments, selected.index, options), source };
 }
 
 function parseGateComment(comments: Comment[], options: ParseGateOptions = {}, onUntrustedComment?: (login: string) => void): ParseGateCommentResult {
-  const trusted = trustedComments(comments, options, onUntrustedComment);
-  const latestConforming = selectConformingVerdict(trusted, options);
-  if (latestConforming) return { kind: "parsed", verdict: latestConforming.verdict };
-
-  let latestMarked: Comment | null = null;
-  for (const comment of trusted) {
-    if (!latestMarked || comment.createdAt >= latestMarked.createdAt) latestMarked = comment;
-  }
-  if (!latestMarked) return { kind: "none" };
-  return { kind: "invalid", comment: latestMarked };
+  const selected = selectedMarkedComment(comments, options, onUntrustedComment);
+  if (!selected) return { kind: "none" };
+  const selectedSource = selected.comments[selected.index];
+  const parsed = parseGateBody(selectedSource.body, selectedSource.createdAt, options);
+  if (!parsed) return { kind: "invalid", comment: selectedSource };
+  return {
+    kind: "parsed",
+    verdict: selectedVerdict(selectedSource, parsed, selected.comments, selected.index, options),
+  };
 }
 
 function latestConformingGateVerdict<Source extends Comment>(comments: Source[], options: ParseGateOptions = {}) {
-  return selectConformingVerdict(trustedComments(comments, options), options);
+  return selectConformingVerdict(comments, options);
 }
 
 function latestConformingGateComment(comments: Comment[], options: ParseGateOptions = {}): GateComment | null {

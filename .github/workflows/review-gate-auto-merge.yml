@@ -141,7 +141,7 @@ jobs:
             base_ref="$(printf '%s' "$live_pr_json" | jq -r '.base.ref // empty')"
             pr_url="$(printf '%s' "$live_pr_json" | jq -r '.html_url // empty')"
             comments_raw="$(gh api --paginate "repos/$repo/issues/$pr_number/comments?per_page=100")"
-            comments_json="$(printf '%s' "$comments_raw" | jq -s 'add // []')"
+            comments_json="$(printf '%s' "$comments_raw" | jq -s 'add // [] | sort_by([.created_at // "", .id // 0, .body // ""])')"
             has_merge_candidate_label="$(printf '%s' "$live_pr_json" | jq -r '([.labels[]?.name | ascii_downcase] | index("gate:merge-candidate")) != null')"
             latest_verdict="$(printf '%s' "$comments_json" | TRACER_REVIEWER_LOGINS="${TRACER_REVIEWER_LOGINS:-}" bun tooling/lib/verdict-cli.ts "$pr_number")"
             gate_parse_status="$(printf '%s' "$latest_verdict" | jq -r '.status')"
@@ -151,6 +151,8 @@ jobs:
             gate_files="$(printf '%s' "$latest_verdict" | jq -r '.reviewedFiles // empty')"
             gate_comment_updated_at="$(printf '%s' "$latest_verdict" | jq -r '.updatedAt // empty')"
             gate_comment_id="$(printf '%s' "$latest_verdict" | jq -r '.commentId // empty')"
+            gate_comment_url="$(printf '%s' "$latest_verdict" | jq -r '.commentUrl // empty')"
+            gate_comment_last_edited_at="$(printf '%s' "$latest_verdict" | jq -r '.lastEditedAt // empty')"
             gate_report="$(printf '%s' "$comments_json" | jq -c '
               map(select(.user.login == "github-actions[bot]" and ((.body // "") | contains("<!-- gate-readiness:bot -->"))))
               | sort_by(.updated_at // .created_at // "")

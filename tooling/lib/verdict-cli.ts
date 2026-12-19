@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { parseGateBody, reviewerLogins } from "./verdict";
+import { parseGateComment, reviewerLogins } from "./verdict";
 
 type ApiComment = {
   id: number;
@@ -8,6 +8,7 @@ type ApiComment = {
   body: string;
   created_at: string;
   updated_at?: string;
+  html_url?: string;
 };
 
 const pullRequestNumber = Number(process.argv[2]);
@@ -15,21 +16,29 @@ if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
   throw new Error("A valid pull request number is required");
 }
 
-const comments = JSON.parse(readFileSync(0, "utf8")) as ApiComment[];
-const trustedReviewers = reviewerLogins();
-const latestTrustedMarked = comments
-  .filter((comment) => comment.body.startsWith("## review-gate:") && comment.user?.login && trustedReviewers.has(comment.user.login.toLowerCase()))
-  .sort((left, right) => left.created_at.localeCompare(right.created_at))
-  .at(-1);
-const parsedVerdict = latestTrustedMarked
-  ? parseGateBody(latestTrustedMarked.body, latestTrustedMarked.created_at, { pullRequestNumber })
-  : null;
+const apiComments = JSON.parse(readFileSync(0, "utf8")) as ApiComment[];
+const comments = apiComments.map((comment) => ({
+  id: comment.id,
+  author: comment.user,
+  body: comment.body,
+  createdAt: comment.created_at,
+  updatedAt: comment.updated_at ?? comment.created_at,
+  url: comment.html_url ?? null,
+}));
+reviewerLogins();
+const selected = parseGateComment(comments, { pullRequestNumber });
+const parsedVerdict = selected.kind === "parsed" ? selected.verdict : null;
+const selectedComment = selected.kind === "parsed"
+  ? comments.find((comment) => comment.id === selected.verdict.commentId) ?? null
+  : selected.kind === "invalid" ? selected.comment : null;
 
 process.stdout.write(`${JSON.stringify({
-  status: latestTrustedMarked ? (parsedVerdict ? "valid" : "invalid") : "none",
-  commentId: latestTrustedMarked?.id ?? null,
-  createdAt: latestTrustedMarked?.created_at ?? null,
-  updatedAt: latestTrustedMarked?.updated_at ?? latestTrustedMarked?.created_at ?? null,
+  status: selected.kind === "none" ? "none" : parsedVerdict ? "valid" : "invalid",
+  commentId: selected.kind === "none" ? null : selected.kind === "parsed" ? selected.verdict.commentId : selected.comment.id ?? null,
+  commentUrl: selected.kind === "none" ? null : selected.kind === "parsed" ? selected.verdict.commentUrl : selected.comment.url ?? null,
+  createdAt: selectedComment?.createdAt ?? null,
+  updatedAt: selectedComment?.updatedAt ?? selectedComment?.createdAt ?? null,
+  lastEditedAt: selectedComment?.updatedAt ?? selectedComment?.createdAt ?? null,
   verdict: parsedVerdict?.verdict ?? null,
   headSha: parsedVerdict?.headSha ?? null,
   reviewRound: parsedVerdict?.reviewRound ?? null,

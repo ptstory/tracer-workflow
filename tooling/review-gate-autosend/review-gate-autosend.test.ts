@@ -403,20 +403,21 @@ describe("tooling/review-gate-autosend", () => {
     }
   });
 
-  test("binds PR-body correction evidence to the conforming verdict despite a malformed same-second marker", () => {
+  test("rejects PR-body correction evidence when a newer same-second trusted marker is malformed", () => {
     const valid = verdictComment(currentHead, "needs-fix");
     const malformed = {
       ...valid,
       body: valid.body.replace("reviewed-files: 1\n", ""),
       url: `${pullRequestUrl}#issuecomment-2`,
     };
-    const harness = makeHarness([malformed, valid]);
+    const harness = makeHarness([valid, malformed]);
     try {
       const beforeBodyFile = join(harness.root, "before-body.md");
       writeFileSync(beforeBodyFile, "old PR body", "utf8");
       const result = runAutosend(harness, "from-pr-review", { afterPrBodyFix: true, beforeBodyFile });
-      expect(result.status).toBe(0);
-      expect(readFileSync(harness.commentLog, "utf8")).toContain(`Prior trusted verdict: ${valid.url}`);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("requires a trusted current-head needs-fix verdict");
+      expect(existsSync(harness.commentLog)).toBe(false);
     } finally {
       rmSync(harness.root, { recursive: true, force: true });
     }

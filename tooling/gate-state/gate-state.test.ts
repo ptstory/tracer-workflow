@@ -190,7 +190,7 @@ describe("tooling/gate-state/gate-state.ts", () => {
     );
   });
 
-  test("keeps a PR classified from an older conforming verdict when a newer gate comment is malformed", () => {
+  test("does not classify a PR from an older conforming verdict when the latest marked comment is malformed", () => {
     expect(
       classifyGateState("acme/project-alpha", {
         number: 99,
@@ -210,7 +210,7 @@ describe("tooling/gate-state/gate-state.ts", () => {
           },
         ],
       }).gateState,
-    ).toBe("current");
+    ).toBe("ungated");
   });
 
   test("--count-open excludes drafts", () => {

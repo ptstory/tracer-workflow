@@ -1,8 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { latestConformingGateComment, parseGateBody, parseGateComment, parseGateReviewMetadata } from "./verdict";
+import { latestConformingGateComment, latestConformingGateVerdict, parseGateBody, parseGateComment, parseGateReviewMetadata } from "./verdict";
 import type { Comment } from "./verdict";
 import type { Verdict } from "./verdict";
 
@@ -144,6 +147,9 @@ describe("parseGateComment", () => {
         reviewRound: 0,
         reviewedFiles: 3,
         commentedAt: "2026-01-01T00:00:00Z",
+        commentId: null,
+        commentUrl: null,
+        lastEditedAt: "2026-01-01T00:00:00Z",
       },
     });
   });
@@ -166,8 +172,7 @@ describe("parseGateComment", () => {
     }
   });
 
-  test("ignores a newer malformed trusted marker and keeps the latest conforming verdict", () => {
-    process.env.TRACER_REVIEWER_LOGINS = "reviewer";
+  test("treats a newer malformed trusted marker as controlling instead of falling back", () => {
     const validBody = "## review-gate: needs-fix\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\n";
     const comments = [
       { author: { login: "reviewer" }, body: validBody, createdAt: "2026-01-01T00:00:00Z" },
@@ -175,14 +180,103 @@ describe("parseGateComment", () => {
     ];
 
     expect(parseGateComment(comments)).toEqual({
+      kind: "invalid",
+      comment: comments[1],
+    });
+    expect(latestConformingGateComment(comments)).toBeNull();
+  });
+
+  test("derives review rounds from trusted history and resets them at rebaseline", () => {
+    const body = (declaredRound: number, rebaseline = false) => `## review-gate: merge-candidate\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: ${declaredRound}\nreviewed-files: 1\nblocking-set:\nnext-action: gh pr ready 12\n${rebaseline ? "rebaseline: yes\n" : ""}`;
+    const history = [
+      { id: 10, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-01T00:00:00Z" },
+      { id: 11, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-02T00:00:00Z" },
+    ];
+
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(84), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
       kind: "parsed",
-      verdict: {
-        verdict: "needs-fix",
-        headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        reviewRound: 0,
-        reviewedFiles: 1,
-        commentedAt: "2026-01-01T00:00:00Z",
-      },
+      verdict: { reviewRound: 2 },
+    });
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
+      kind: "parsed",
+      verdict: { reviewRound: 0 },
+    });
+    expect(parseGateComment([...history, { id: 12, author: { login: "reviewer" }, body: body(0, true), createdAt: "2026-12-03T00:00:00Z" }, { id: 13, author: { login: "reviewer" }, body: body(0), createdAt: "2026-12-04T00:00:00Z" }], { pullRequestNumber: 12 })).toMatchObject({
+      kind: "parsed",
+      verdict: { reviewRound: 1 },
+    });
+  });
+
+  test("selects tied timestamps deterministically independent of API order", () => {
+    const comments = [
+      { id: 12, author: { login: "reviewer" }, body: "## review-gate: needs-fix\nhead-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nreview-round: 0\nreviewed-files: 1\nblocking-set: src/api.ts\nnext-action: from-pr-review https://github.com/acme/repo/pull/12\n", createdAt: "2026-12-03T00:00:00Z" },
+      { id: 13, author: { login: "reviewer" }, body: `## review-gate: merge-candidate
+head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+review-round: 0
+reviewed-files: 1
+blocking-set:
+next-action: gh pr ready 12
+`, createdAt: "2026-12-03T00:00:00Z" },
+    ];
+
+    expect(latestConformingGateVerdict(comments, { pullRequestNumber: 12 })?.source.id).toBe(13);
+    expect(latestConformingGateVerdict([...comments].reverse(), { pullRequestNumber: 12 })?.source.id).toBe(13);
+    expect(parseGateComment(comments, { pullRequestNumber: 12 })).toMatchObject({ kind: "parsed", verdict: { commentId: 13 } });
+    expect(parseGateComment([...comments].reverse(), { pullRequestNumber: 12 })).toMatchObject({ kind: "parsed", verdict: { commentId: 13 } });
+  });
+
+  test("exposes selected comment provenance through the verdict CLI for valid and malformed markers", () => {
+    const createdAt = "2026-12-03T00:00:00Z";
+    const updatedAt = "2026-12-03T01:00:00Z";
+    const validComment = {
+      id: 42,
+      html_url: "https://github.com/acme/repo/pull/12#issuecomment-42",
+      user: { login: "reviewer" },
+      body: `## review-gate: merge-candidate
+head-sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+review-round: 0
+reviewed-files: 1
+blocking-set:
+next-action: gh pr ready 12
+`,
+      created_at: createdAt,
+      updated_at: updatedAt,
+    };
+    const cliPath = join(dirname(fileURLToPath(import.meta.url)), "verdict-cli.ts");
+    const runCli = (comments: unknown[]) => spawnSync("bun", [cliPath, "12"], {
+      input: JSON.stringify(comments),
+      encoding: "utf8",
+      env: { ...process.env, TRACER_REVIEWER_LOGINS: "reviewer" },
+    });
+    const validResult = runCli([validComment]);
+
+    expect(validResult.status, validResult.stderr).toBe(0);
+    expect(JSON.parse(validResult.stdout)).toMatchObject({
+      status: "valid",
+      commentId: 42,
+      commentUrl: validComment.html_url,
+      createdAt,
+      updatedAt,
+      lastEditedAt: updatedAt,
+    });
+
+    const malformedComment = {
+      ...validComment,
+      id: 43,
+      html_url: "https://github.com/acme/repo/pull/12#issuecomment-43",
+      body: validComment.body.replace("review-round: 0", "review-round: invalid"),
+      updated_at: "2026-12-03T02:00:00Z",
+    };
+    const malformedResult = runCli([validComment, malformedComment]);
+
+    expect(malformedResult.status, malformedResult.stderr).toBe(0);
+    expect(JSON.parse(malformedResult.stdout)).toMatchObject({
+      status: "invalid",
+      commentId: 43,
+      commentUrl: malformedComment.html_url,
+      createdAt,
+      updatedAt: malformedComment.updated_at,
+      lastEditedAt: malformedComment.updated_at,
     });
   });
 
@@ -219,7 +313,10 @@ describe("parseGateComment", () => {
         reviewRound: 0,
         reviewedFiles: 1,
         commentedAt: "2026-09-26T20:18:26Z",
+        commentId: null,
+        commentUrl: null,
         nextAction: "gh pr view 98 --web",
+        lastEditedAt: "2026-09-26T20:18:26Z",
       },
     });
   });
@@ -366,7 +463,11 @@ describe("verdict examples", () => {
       if (!latest) throw new Error("expected latest conforming verdict");
       expect(latest).toEqual({
         ...parsed,
+        reviewRound: 0,
         commentedAt: createdAt,
+        commentId: null,
+        commentUrl: null,
+        lastEditedAt: createdAt,
       });
     });
   }
