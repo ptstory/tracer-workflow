@@ -22,5 +22,12 @@ describe("community health reporting", () => {
     expect(policy).toContain(canonicalEnforcement.replace(" at [INSERT CONTACT METHOD]", ""));
     const canonicalGuidelines = canonical.slice(canonical.indexOf("## Enforcement Guidelines"), canonical.indexOf("## Attribution"));
     expect(policy).toContain(canonicalGuidelines);
+    const canonicalAttribution = canonical.slice(canonical.indexOf("## Attribution"));
+    expect(policy).toContain(canonicalAttribution.replaceAll("(https://www.contributor-covenant.org)", "[homepage]")
+      .replaceAll("(https://www.contributor-covenant.org/version/2/1/code_of_conduct.html)", "[v2.1]")
+      .replace("Mozilla’s", "Mozilla's")
+      .replace("(https://github.com/mozilla/diversity)", "[Mozilla CoC]")
+      .replace("(https://www.contributor-covenant.org/faq)", "[FAQ]")
+      .replace("(https://www.contributor-covenant.org/translations)", "[translations]"));
   });
 });
