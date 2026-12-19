@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
 import { buildGateFindingLedger } from "../tooling/lib/gate-finding-ledger";
+import { parseGateFindingRow, parseGateReviewMetadata, targetNamedInLocation } from "../tooling/lib/verdict";
 
 type Issue = {
   file: string;
@@ -175,6 +176,375 @@ function validateHandoffExamples(blocks: string[], contractText: string, promptT
   return issues;
 }
 
+export const DIAGNOSIS_CATEGORIES = [
+  "implementation-defect",
+  "fundamental-semantic",
+  "metadata-evidence",
+  "reviewer-error",
+  "missing-prerequisite",
+  "inadequate-instructions",
+  "ambiguous-requirement",
+  "architectural",
+  "human-decision",
+] as const;
+
+const COUNTED_CATEGORIES = new Set<string>(["implementation-defect", "fundamental-semantic"]);
+const STOP_CATEGORIES = new Set<string>(["missing-prerequisite", "ambiguous-requirement", "architectural", "human-decision"]);
+const EXAMPLE_ESCALATION_THRESHOLD = 2;
+const STOP_MODEL_LINE = "- model: none (no escalation, owner decision)";
+
+type CaseScenario = {
+  heading: string;
+  priorCountedHeads: number;
+  categories: readonly string[];
+  route: "default" | "escalation" | "stop";
+  countedHeads: number;
+};
+
+// The seven illustrative handoff cases #326 requires in verdict-examples.md, with the
+// scenario each must show. These are fixed here, not read from the handoff, so a case
+// rewritten into a different but internally consistent scenario still fails.
+const DIAGNOSIS_CASES: readonly CaseScenario[] = [
+  { heading: "### Ordinary first failure", priorCountedHeads: 0, categories: ["implementation-defect"], route: "default", countedHeads: 1 },
+  { heading: "### Second counted implementation-defect (escalation allowed)", priorCountedHeads: 1, categories: ["implementation-defect"], route: "escalation", countedHeads: 2 },
+  { heading: "### Fundamental-semantic at round 0 against a clear criterion (escalation allowed)", priorCountedHeads: 0, categories: ["fundamental-semantic"], route: "escalation", countedHeads: 1 },
+  { heading: "### Ordinary high-severity finding at round 0 (no escalation)", priorCountedHeads: 0, categories: ["implementation-defect"], route: "default", countedHeads: 1 },
+  { heading: "### Prior human-decision heads do not count", priorCountedHeads: 0, categories: ["metadata-evidence"], route: "default", countedHeads: 0 },
+  { heading: "### Mixed metadata-evidence and implementation-defect (the defect governs)", priorCountedHeads: 0, categories: ["implementation-defect", "metadata-evidence"], route: "default", countedHeads: 1 },
+  { heading: "### Ambiguous requirement (stop, no model)", priorCountedHeads: 0, categories: ["ambiguous-requirement"], route: "stop", countedHeads: 0 },
+];
+const DIAGNOSIS_CASE_HEADINGS = DIAGNOSIS_CASES.map((scenario) => scenario.heading);
+
+// Wording each of the contract, PROMPT.md and the current GPT instructions must carry.
+const DIAGNOSIS_SOURCE_SNIPPETS: Array<{ field: string; snippet: string; message: string }> = [
+  {
+    field: "handoff diagnosis",
+    snippet: "`diagnosis:`",
+    message: "missing the required `diagnosis:` handoff entry",
+  },
+  {
+    field: "handoff diagnosis",
+    snippet: "one line per blocking finding",
+    message: "missing the one-line-per-blocking-finding diagnosis rule",
+  },
+  {
+    field: "handoff diagnosis",
+    snippet: "`<blocking target> — <category> — <evidence link or quoted line>`",
+    message: "missing the diagnosis line format",
+  },
+  {
+    field: "handoff counted heads",
+    snippet: "counts only if at least one blocking finding is `implementation-defect` or `fundamental-semantic`",
+    message: "missing the rule that only implementation-defect or fundamental-semantic heads count",
+  },
+  {
+    field: "handoff stop category",
+    snippet: "stop category (`missing-prerequisite`, `ambiguous-requirement`, `architectural`, `human-decision`)",
+    message: "missing the stop-category list",
+  },
+  {
+    field: "handoff stop category",
+    snippet: "`model: none (no escalation, owner decision)`",
+    message: "missing the stop-category no-escalation model line",
+  },
+  {
+    field: "handoff stop category",
+    snippet: "`owner decision:`",
+    message: "missing the stop-category owner decision line",
+  },
+  {
+    field: "handoff diagnosis",
+    snippet: "without a cited clear criterion it is `ambiguous-requirement`",
+    message: "missing the rule that fundamental-semantic must cite a clear criterion",
+  },
+];
+
+export type ContractSources = {
+  contractText: string;
+  promptText: string;
+  gptPath: string;
+  gptText: string;
+  examplesText: string;
+};
+
+type HandoffDiagnosis = { target: string; category: string; evidence: string };
+
+function parseDiagnosisLines(block: string): HandoffDiagnosis[] | null {
+  const lines = block.split("\n");
+  const start = lines.findIndex((line) => line.trim() === "- diagnosis:");
+  if (start === -1) return null;
+  const entries: HandoffDiagnosis[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith("  - ")) break;
+    const parts = line.slice(4).split(" — ");
+    entries.push({ target: parts[0]?.trim() ?? "", category: parts[1]?.trim() ?? "", evidence: parts.slice(2).join(" — ").trim() });
+  }
+  return entries;
+}
+
+// Counts blocking findings per target with the verdict parser itself, so every bullet
+// style it accepts (`-` and `*`) is counted, and lists fix-now rows that name no
+// blocking target.
+function countFixNowFindings(block: string, targets: string[]): { counts: Map<string, number>; unmatched: string[]; complete: boolean } {
+  const counts = new Map<string, number>();
+  const metadata = parseGateReviewMetadata(block);
+  for (const finding of metadata?.blockingFindings ?? []) {
+    for (const target of finding.targets) counts.set(target, (counts.get(target) ?? 0) + 1);
+  }
+  const unmatched: string[] = [];
+  for (const line of block.split("\n")) {
+    const row = parseGateFindingRow(line);
+    if (row?.disposition !== "fix-now") continue;
+    if (!targets.some((target) => targetNamedInLocation(row.location, target))) unmatched.push(row.location);
+  }
+  return { counts, unmatched, complete: metadata?.blockingFindingsComplete ?? false };
+}
+
+function blockField(block: string, name: string): string | undefined {
+  return block.match(new RegExp(`^-?\\s*${name}:\\s*(.*)$`, "m"))?.[1]?.trim();
+}
+
+type HandoffRoute = "default" | "escalation" | "stop";
+
+function routeOfModelLine(modelLine: string | undefined): HandoffRoute | null {
+  if (modelLine === STOP_MODEL_LINE) return "stop";
+  if (modelLine?.startsWith("- model: <escalation model from")) return "escalation";
+  if (modelLine?.startsWith("- model: <default model from")) return "default";
+  return null;
+}
+
+function validateHandoffDiagnosis(label: string, block: string, priorCountedHeads: number | null): Issue[] {
+  const file = "skills/review-gate/references/verdict-examples.md";
+  const issues: Issue[] = [];
+  const push = (field: string, message: string) => issues.push({ file, field, message: `${label}: ${message}` });
+  const diagnoses = parseDiagnosisLines(block);
+  if (!diagnoses) {
+    push("handoff diagnosis", "fixer handoff has no `diagnosis:` lines");
+    return issues;
+  }
+  if (diagnoses.length === 0) push("handoff diagnosis", "`diagnosis:` has no lines");
+
+  const targets = (blockField(block, "blocking-set") ?? "").split(",").map((target) => target.trim()).filter(Boolean);
+  const { counts: findingRows, unmatched, complete } = countFixNowFindings(block, targets);
+  // Full verdict examples are counted from the parser's findings, so a row the parser
+  // cannot read must fail here rather than drop out of the count.
+  if (priorCountedHeads === null && !complete) {
+    push("handoff diagnosis", "the verdict parser reads this example's blocking findings as incomplete");
+  }
+  for (const target of targets) {
+    const lines = diagnoses.filter((diagnosis) => diagnosis.target === target).length;
+    if (lines === 0) push("handoff diagnosis", `no diagnosis line for blocking target ${target}`);
+    // One line per blocking finding: a target with several fix-now rows needs as many lines.
+    const rows = findingRows.get(target) ?? 0;
+    if (lines > 0 && rows > 0 && lines !== rows) {
+      push("handoff diagnosis", `blocking target ${target} has ${rows} fix-now findings but ${lines} diagnosis line${lines === 1 ? "" : "s"}`);
+    }
+  }
+  for (const location of unmatched) {
+    push("handoff diagnosis", `fix-now finding on ${location} is not in blocking-set`);
+  }
+  for (const diagnosis of diagnoses) {
+    if (!targets.includes(diagnosis.target)) push("handoff diagnosis", `diagnosis target ${diagnosis.target} is not in blocking-set`);
+    if (!(DIAGNOSIS_CATEGORIES as readonly string[]).includes(diagnosis.category)) {
+      push("handoff diagnosis categories", `unknown diagnosis category ${diagnosis.category || "(none)"} for ${diagnosis.target}`);
+    }
+    if (!diagnosis.evidence) push("handoff diagnosis", `diagnosis for ${diagnosis.target} has no evidence`);
+    if (diagnosis.category === "fundamental-semantic" && !diagnosis.evidence.startsWith("criterion:")) {
+      push("handoff diagnosis", `fundamental-semantic diagnosis for ${diagnosis.target} must cite its clear criterion`);
+    }
+  }
+
+  const categories = diagnoses.map((diagnosis) => diagnosis.category);
+  const counted = categories.some((category) => COUNTED_CATEGORIES.has(category));
+  const stopped = categories.some((category) => STOP_CATEGORIES.has(category));
+  const unavailable = block.includes("- routing: unavailable");
+  const modelLine = block.split("\n").find((line) => line.startsWith("- model:"));
+
+  if (stopped) {
+    if (modelLine !== STOP_MODEL_LINE) push("handoff stop category", `stop category present, so the model line must be \`${STOP_MODEL_LINE.slice(2)}\``);
+    if (!/^- owner decision: \S/m.test(block)) push("handoff stop category", "stop category present without an `owner decision:` line");
+  } else {
+    if (modelLine === STOP_MODEL_LINE) push("handoff stop category", "names no model although no stop category is present");
+    if (/^- owner decision:/m.test(block)) push("handoff stop category", "has an `owner decision:` line although no stop category is present");
+    // The examples illustrate a routing source that escalates at the second counted
+    // head, or at once for a fundamental-semantic finding with a cited criterion.
+    const statedCount = Number(blockField(block, "substantive failed heads") ?? "0");
+    const escalationAllowed = categories.includes("fundamental-semantic") || (counted && statedCount >= EXAMPLE_ESCALATION_THRESHOLD);
+    if (!escalationAllowed && modelLine?.includes("escalation model")) {
+      push("handoff escalation", "names an escalation model although the diagnoses and count do not allow escalation");
+    }
+  }
+  if (!modelLine && !unavailable) push("handoff diagnosis", "fixer handoff has no model line");
+
+  if (priorCountedHeads !== null) {
+    // Each illustrative case has one correct route under the routing source the
+    // examples assume, so the case must name exactly that placeholder.
+    const countAfter = priorCountedHeads + (counted ? 1 : 0);
+    const expectedRoute: HandoffRoute = stopped
+      ? "stop"
+      : categories.includes("fundamental-semantic") || (counted && countAfter >= EXAMPLE_ESCALATION_THRESHOLD)
+        ? "escalation"
+        : "default";
+    const statedRoute = routeOfModelLine(modelLine);
+    if (statedRoute !== expectedRoute) {
+      push("handoff routing", `expected the ${expectedRoute} route, found ${statedRoute ?? "no recognised model line"}`);
+    }
+    const expected = countAfter;
+    const stated = blockField(block, "substantive failed heads");
+    if (stated !== String(expected)) push("handoff counted heads", `substantive failed heads should be ${expected} (prior ${priorCountedHeads}, this head ${counted ? "counts" : "does not count"}), found ${stated ?? "missing"}`);
+  }
+  return issues;
+}
+
+// A case's section runs from its heading to the next heading outside a fence, so a
+// case whose fence was removed cannot borrow the next case's handoff.
+function caseSectionLines(examplesText: string, heading: string): string[] | null {
+  const lines = examplesText.split("\n");
+  const start = lines.indexOf(heading);
+  if (start === -1) return null;
+  const section: string[] = [];
+  let inFence = false;
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith("```")) inFence = !inFence;
+    else if (!inFence && /^#{2,3} /.test(line)) break;
+    section.push(line);
+  }
+  return section;
+}
+
+function parseHandoffCaseBlocks(examplesText: string): Map<string, string[]> {
+  const cases = new Map<string, string[]>();
+  for (const heading of DIAGNOSIS_CASE_HEADINGS) {
+    const section = caseSectionLines(examplesText, heading);
+    if (!section) continue;
+    const blocks = section.join("\n").match(/^```handoff\n[\s\S]*?^```$/gm) ?? [];
+    cases.set(heading, blocks.map((block) => block.replace(/^```handoff\n/, "").replace(/\n```$/, "")));
+  }
+  return cases;
+}
+
+const CONTRACT_CATEGORY_LIST_ANCHOR = "Each category comes from this";
+const PROMPT_CATEGORY_LIST_ANCHOR = "Use only the contract's categories and their one-sentence tests:";
+const GPT_CATEGORY_LIST_ANCHOR = "with a contract category:";
+
+// The contract declares the categories as `- \`category\`: test` bullets after its anchor line.
+function contractCategoryList(text: string): string[] | null {
+  const lines = text.split("\n");
+  const anchor = lines.findIndex((line) => line.includes(CONTRACT_CATEGORY_LIST_ANCHOR));
+  if (anchor === -1) return null;
+  const list: string[] = [];
+  for (const line of lines.slice(anchor + 1)) {
+    const category = line.match(/^- `([^`]+)`:/)?.[1];
+    if (category) list.push(category);
+    else if (list.length > 0 && line.trim() !== "" && !line.startsWith("  ")) break;
+  }
+  return list;
+}
+
+// PROMPT.md and the GPT instructions declare the categories inline, from the anchor to the first full stop.
+function inlineCategoryList(text: string, anchor: string): string[] | null {
+  const flat = text.replace(/\s+/g, " ");
+  const start = flat.indexOf(anchor.replace(/\s+/g, " "));
+  if (start === -1) return null;
+  const rest = flat.slice(start + anchor.length);
+  const declared = rest.slice(0, rest.indexOf("."));
+  return [...declared.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+}
+
+function validateCategoryList(file: string, list: string[] | null): Issue[] {
+  const field = "handoff diagnosis categories";
+  if (!list) return [{ file, field, message: "missing the declared diagnosis category list" }];
+  const issues: Issue[] = [];
+  for (const category of DIAGNOSIS_CATEGORIES) {
+    if (!list.includes(category)) issues.push({ file, field, message: `declared category list is missing ${category}` });
+  }
+  for (const category of list) {
+    if (!(DIAGNOSIS_CATEGORIES as readonly string[]).includes(category)) issues.push({ file, field, message: `declared category list has unknown category ${category}` });
+  }
+  if (issues.length === 0 && list.join(",") !== DIAGNOSIS_CATEGORIES.join(",")) {
+    issues.push({ file, field, message: `declared category list is out of order: ${list.join(", ")}` });
+  }
+  return issues;
+}
+
+export function validateDiagnosisRules(sources: ContractSources): Issue[] {
+  const issues: Issue[] = [];
+  for (const [file, text, list] of [
+    ["skills/review-gate/references/verdict-contract.md", sources.contractText, contractCategoryList(sources.contractText)],
+    ["skills/review-gate/PROMPT.md", sources.promptText, inlineCategoryList(sources.promptText, PROMPT_CATEGORY_LIST_ANCHOR)],
+    [sources.gptPath, sources.gptText, inlineCategoryList(sources.gptText, GPT_CATEGORY_LIST_ANCHOR)],
+  ] as const) {
+    issues.push(...validateTextSnippets(file, text, DIAGNOSIS_SOURCE_SNIPPETS));
+    issues.push(...validateCategoryList(file, list));
+  }
+
+  const examplesFile = "skills/review-gate/references/verdict-examples.md";
+  const needsFixBlocks = parseCodeBlocks(sources.examplesText).filter((block) => block.startsWith("## review-gate: needs-fix"));
+  for (const [index, block] of needsFixBlocks.entries()) {
+    issues.push(...validateHandoffDiagnosis(`needs-fix example ${index + 1}`, block, null));
+  }
+
+  const cases = parseHandoffCaseBlocks(sources.examplesText);
+  for (const heading of DIAGNOSIS_CASE_HEADINGS) {
+    const blocks = cases.get(heading);
+    if (!blocks) {
+      issues.push({ file: examplesFile, field: "handoff diagnosis examples", message: `missing illustrative handoff case: ${heading.slice(4)}` });
+      continue;
+    }
+    if (blocks.length !== 1) {
+      issues.push({ file: examplesFile, field: "handoff diagnosis examples", message: `${heading.slice(4)}: expected one handoff fence in its own section, found ${blocks.length}` });
+      continue;
+    }
+    const block = blocks[0];
+    const prior = blockField(block, "prior counted heads");
+    if (!prior || !isNonNegativeInteger(prior)) {
+      issues.push({ file: examplesFile, field: "handoff counted heads", message: `${heading.slice(4)}: missing \`prior counted heads:\` context line` });
+      continue;
+    }
+    issues.push(...validateHandoffDiagnosis(heading.slice(4), block, Number(prior)));
+    const scenario = DIAGNOSIS_CASES.find((candidate) => candidate.heading === heading);
+    if (scenario) issues.push(...validateCaseScenario(scenario, block, Number(prior)));
+  }
+  return issues;
+}
+
+// Checks a case against the scenario #326 requires for it, independent of the routing
+// the handoff derives from its own diagnoses and count.
+function validateCaseScenario(scenario: CaseScenario, block: string, prior: number): Issue[] {
+  const file = "skills/review-gate/references/verdict-examples.md";
+  const label = scenario.heading.slice(4);
+  const issues: Issue[] = [];
+  const push = (field: string, message: string) => issues.push({ file, field, message: `${label}: ${message}` });
+  const categories = [...new Set((parseDiagnosisLines(block) ?? []).map((diagnosis) => diagnosis.category))].sort();
+  const required = [...scenario.categories].sort();
+  if (categories.join(",") !== required.join(",")) {
+    push("handoff case scenario", `diagnosis categories must be ${required.join(", ")}, found ${categories.join(", ") || "none"}`);
+  }
+  if (prior !== scenario.priorCountedHeads) {
+    push("handoff case scenario", `prior counted heads must be ${scenario.priorCountedHeads}, found ${prior}`);
+  }
+  const statedRoute = routeOfModelLine(block.split("\n").find((line) => line.startsWith("- model:")));
+  if (statedRoute !== scenario.route) {
+    push("handoff routing", `the case requires the ${scenario.route} route, found ${statedRoute ?? "no recognised model line"}`);
+  }
+  const stated = blockField(block, "substantive failed heads");
+  if (stated !== String(scenario.countedHeads)) {
+    push("handoff case scenario", `substantive failed heads must be ${scenario.countedHeads}, found ${stated ?? "missing"}`);
+  }
+  return issues;
+}
+
+export function readContractSources(): ContractSources {
+  const gpt = currentGptInstructionsText();
+  return {
+    contractText: readText(contractPath),
+    promptText: readText(promptPath),
+    gptPath: gpt?.path ?? "actions/review-gate-gpt",
+    gptText: gpt?.text ?? "",
+    examplesText: readText(examplesPath),
+  };
+}
+
 function comparePackageVersions(a: string, b: string): number {
   const pa = a.replace(/^v/, "").split(".").map(Number);
   const pb = b.replace(/^v/, "").split(".").map(Number);
@@ -195,7 +565,7 @@ function extractGptInstructionsPath(readme: string): string | null {
   return null;
 }
 
-function currentGptInstructionsText(): { path: string; text: string } | null {
+export function currentGptInstructionsText(): { path: string; text: string } | null {
   const versions = readdirSync(gptPackagesRoot)
     .filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
     .sort(comparePackageVersions);
@@ -859,6 +1229,7 @@ function main(): void {
     );
     issues.push(...validateHandoffAssociation(gptInstructions.path, gptInstructions.text, GPT_HANDOFF_ASSOCIATION));
   }
+  issues.push(...validateDiagnosisRules(readContractSources()));
 
   if (issues.length > 0) {
     report(issues);
@@ -869,4 +1240,4 @@ function main(): void {
   console.log(`review-gate contract ok: ${blocks.length} verdict examples, prompt schema aligned`);
 }
 
-main();
+if (import.meta.main) main();

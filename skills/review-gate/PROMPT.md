@@ -104,8 +104,11 @@ rebaseline-reason: <exact operator-provided reason when this is an explicit same
 - model: <per routing source>
 - reasoning effort: <per routing source>
 - session: <fresh | resumed>
+- diagnosis:
+  - <blocking target> — <category> — <evidence link or quoted line>
 - substantive failed heads: <count>
 - routing rationale: <one line>
+- owner decision: <only when a stop category is present>
 ```
 
 Rules:
@@ -157,6 +160,25 @@ Rules:
   and a one-line routing rationale. If
   the routing source cannot be read, write `routing: unavailable` in the
   block, name the missing source, and do not guess a model or effort.
+- The handoff's `diagnosis:` entry is required, with one line per blocking
+  finding: `<blocking target> — <category> — <evidence link or quoted line>`,
+  covering every `blocking-set` target. Use only the contract's categories and
+  their one-sentence tests: `implementation-defect`, `fundamental-semantic`,
+  `metadata-evidence`, `reviewer-error`, `missing-prerequisite`,
+  `inadequate-instructions`, `ambiguous-requirement`, `architectural`,
+  `human-decision`. A `fundamental-semantic` line's evidence starts with
+  `criterion:` and cites the clear criterion it violates; without a cited
+  clear criterion it is `ambiguous-requirement`.
+- In the failed-head count, a head counts only if at least one blocking
+  finding is `implementation-defect` or `fundamental-semantic`; in a mixed
+  head, that finding governs. Apply the routing source to the diagnoses, not
+  to severity: an ordinary high-severity `implementation-defect` alone does
+  not allow escalation, and name an escalation model only when the routing
+  source allows it for that diagnosis and count.
+- If any blocking finding is a stop category (`missing-prerequisite`,
+  `ambiguous-requirement`, `architectural`, `human-decision`), name no model:
+  write `model: none (no escalation, owner decision)` and an
+  `owner decision:` line saying what the owner must decide.
 - Derive `review-round` as the number of prior conforming verdict comments for
   the current spec baseline. For historical comments emitted before this
   `next-action:` requirement, count a trusted comment with the marker and the
