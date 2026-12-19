@@ -80,7 +80,14 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
   if (target === PR_BODY_TARGET) return null;
   if (!target || target !== target.trim()) return baseDetail;
   if (target.includes("\\") || target.includes("\0") || /[\r\n]/.test(target)) return baseDetail;
-  if (target.startsWith("/") || target.startsWith("~") || target.endsWith("/")) return baseDetail;
+  if (target.startsWith("/") || target.startsWith("~")) return baseDetail;
+  // A trailing slash is the verdict contract's only directory marker. A directory cannot
+  // authorize gate-derived edits; the reviewer names an intended tracked file inside it instead.
+  if (target.endsWith("/")) {
+    const directory = target.slice(0, -1);
+    if (!directory || directory.endsWith("/")) return baseDetail;
+    return `${baseDetail}: target is marked as a directory by its trailing slash; name an intended tracked file path inside it`;
+  }
   if (target.includes("//") || /[*?[\]{}]/.test(target)) return baseDetail;
   // A ledger area cell is pipe-delimited, so a target containing a pipe could never be matched
   // by a disposition-ledger row and its fix would never count as done.
@@ -119,46 +126,6 @@ function actionableTargetIssue(target: string, repositoryFiles?: readonly string
 
   if (!recognizedFileTarget(target)) return `${baseDetail}: target has no recognized file type and no repository tree evidence, so it could name a bare directory`;
   return null;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// A recognized suffix is file evidence only until the finding itself says otherwise. When the
-// reviewer's wording calls an untracked target (by its path or its final segment) a directory or
-// folder, or writes it with a trailing slash, the target is ambiguous and must not authorize
-// gate-derived edits.
-function wordingNamesTargetAsDirectory(wording: string, target: string): boolean {
-  const text = wording.replace(/`/g, "");
-  const name = target.slice(target.lastIndexOf("/") + 1);
-  const kind = "(?:sub)?(?:directory|directories|folder|folders|dir)";
-  return [...new Set([target, name])].some((candidate) => {
-    const t = `(?<![\\w.\\-])${escapeRegExp(candidate)}`;
-    const end = "/?(?![\\w/-]|\\.\\w)";
-    return [
-      // "docs.md directory", "docs.md/ subfolder"
-      `${t}/?\\s+${kind}\\b`,
-      // "docs.md as a directory", "docs.md must be a directory", "docs.md (a directory)", "docs.md, a folder"
-      `${t}/?[\\s(,]+(?:(?:as|is|must|should|will|be|become|becomes|not|to)\\s+){0,3}(?:a|an)\\s+(?:new\\s+|empty\\s+)?${kind}\\b`,
-      // "the directory docs.md", "create folder docs.md", "a new directory, docs.md": the
-      // directory word must introduce the target itself, not a different directory's name.
-      `(?<![\\w-])(?:a|an|the|new|missing|empty|create|add|make|mkdir)\\s+(?:(?:new|missing|empty)\\s+)*${kind},?\\s+(?:named\\s+|called\\s+)?${t}${end}`,
-      `\\b${kind}\\s+(?:named|called)\\s+${t}${end}`,
-      // "docs.md/" written with a trailing slash
-      `${t}/`,
-    ].some((pattern) => new RegExp(pattern, "i").test(text));
-  });
-}
-
-function trackedFileSet(repositoryFiles: readonly string[] | undefined): Set<string> {
-  const files = new Set<string>();
-  for (const entry of repositoryFiles ?? []) {
-    const trimmed = entry.trim();
-    if (!trimmed || trimmed.endsWith("/")) continue;
-    files.add(posix.normalize(trimmed.replace(/^\.\//, "")));
-  }
-  return files;
 }
 
 function rawFindingSections(body: string): Array<{ name: FindingSection; text: string }> {
@@ -266,24 +233,11 @@ function buildGateFindingLedger(input: BuildGateFindingLedgerInput): GateFinding
 
   const parsedFindings = parseFindingRows(body);
   issues.push(...parsedFindings.issues);
-  const trackedFiles = trackedFileSet(repositoryFiles);
   const rows = parsedFindings.rows.map((row) => {
     const targets = blockingTargets.filter((target) => targetNamedInLocation(row.location, target));
     row.targets = targets;
     row.sourceId = `gate ${input.permalink}#finding-${row.findingNumber}`;
     if (row.originalDisposition === "fix-now") {
-      for (const target of targets) {
-        if (target === PR_BODY_TARGET || trackedFiles.has(target)) continue;
-        if (wordingNamesTargetAsDirectory(`${row.location} ${row.finding}`, target)) {
-          issues.push({
-            code: "ambiguous-target",
-            findingNumber: row.findingNumber,
-            location: row.location,
-            target,
-            detail: `fix-now finding ${row.findingNumber} describes untracked target ${JSON.stringify(target)} as a directory, so its file suffix is not evidence of an intended file`,
-          });
-        }
-      }
       if (targets.length === 0) {
         const directoryLike = /(?:^|[\s,`])(?:[^\s,`]+\/)(?=$|[\s,`])/.test(row.location.replace(/`/g, ""));
         issues.push({
@@ -291,7 +245,7 @@ function buildGateFindingLedger(input: BuildGateFindingLedgerInput): GateFinding
           findingNumber: row.findingNumber,
           location: row.location,
           detail: directoryLike
-            ? `fix-now finding ${row.findingNumber} names a directory-like location instead of an actionable repo-relative file target`
+            ? `fix-now finding ${row.findingNumber} names a location marked as a directory by its trailing slash instead of an actionable repo-relative file target`
             : `fix-now finding ${row.findingNumber} does not name a blocking-set target`,
         });
       }
