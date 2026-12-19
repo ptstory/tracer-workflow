@@ -310,7 +310,7 @@ describe("end-to-end harness with a fake OpenCode runner", () => {
   function writeFakeOpencode(dir: string): string {
     const scriptPath = join(dir, "fake-opencode.js");
     const script = `#!/usr/bin/env bun
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -360,6 +360,14 @@ if (prompt.includes("You are an automated grader")) {
   if (hasSkill && !existsSync(join(config.skills[0], "toy-skill", "SKILL.md"))) {
     console.error("skill directory missing from isolated config");
     process.exit(2);
+  }
+  if (existsSync("marker-link.txt")) {
+    const localMarker = join(realpathSync(process.cwd()), "marker.txt");
+    if (realpathSync("marker-link.txt") !== localMarker || readFileSync(localMarker, "utf8") !== "fixture baseline") {
+      console.error("fixture link does not point to a fresh local marker");
+      process.exit(2);
+    }
+    writeFileSync("marker-link.txt", "updated in isolated workspace");
   }
   const leak = process.env.FAKE_OPENCODE_MODE === "leak-skill" || hasSkill;
   emit({ type: "step_start", sessionID, part: { sessionID, type: "step-start" } });
@@ -645,6 +653,29 @@ if (prompt.includes("You are an automated grader")) {
     await expect(
       runSkillEval({ skillPath, scenarioPath: externalScenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 }),
     ).rejects.toThrow("resolves outside the scenario directory");
+  });
+
+  test("keeps relative fixture symlinks and their writes inside each workspace", async () => {
+    const root = tempDir("skill-eval-relative-fixture-link-");
+    const fake = writeFakeOpencode(root);
+    const { skillPath, scenarioPath } = writeToyEvaluation(root);
+    const fixtureDir = join(root, "fixture-repo");
+    mkdirSync(fixtureDir);
+    const marker = join(fixtureDir, "marker.txt");
+    writeFileSync(marker, "fixture baseline");
+    symlinkSync("marker.txt", join(fixtureDir, "marker-link.txt"));
+    const scenarioFile = JSON.parse(readFileSync(scenarioPath, "utf8"));
+    scenarioFile.scenarios[0].fixture = { repo: "fixture-repo" };
+    writeFileSync(scenarioPath, JSON.stringify(scenarioFile, null, 2));
+
+    const result = await runSkillEval({ skillPath, scenarioPath, opencodePath: fake, outDir: join(root, "out"), timeoutMs: 10000 });
+    const coreRuns = result.manifest.runs.filter((run) => run.scenarioId === "core");
+    expect(coreRuns.map((run) => run.arm)).toEqual(["without", "with"]);
+    for (const run of coreRuns) {
+      const transcript = JSON.parse(readFileSync(run.transcriptPath, "utf8"));
+      expect(transcript.workspaceSnapshot.files["marker.txt"]).toBe("updated in isolated workspace");
+    }
+    expect(readFileSync(marker, "utf8")).toBe("fixture baseline");
   });
 
   test("fails closed on invalid grader output and persists the failure transcript", async () => {

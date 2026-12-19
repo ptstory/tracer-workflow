@@ -13,6 +13,7 @@ import {
   readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -790,7 +791,7 @@ function copyDirectoryContents(sourceDir: string, targetDir: string): void {
       mkdirSync(target, { recursive: true });
       copyDirectoryContents(source, target);
     } else if (entry.isSymbolicLink()) {
-      cpSync(source, target, { recursive: true });
+      symlinkSync(readlinkSync(source), target);
     } else {
       cpSync(source, target);
     }
@@ -807,6 +808,7 @@ function populateFixture(workspaceDir: string, scenario: ScenarioSpec, scenarioD
     }
   } else if (scenario.fixture.repo) {
     copyDirectoryContents(resolve(scenarioDir, scenario.fixture.repo), workspaceDir);
+    validateFixtureSymlinks(realpathSync(workspaceDir));
   }
   initGitFixture(workspaceDir);
 }
