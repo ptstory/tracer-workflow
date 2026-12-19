@@ -994,6 +994,133 @@ describe("OpenCode store sync", () => {
     }
   });
 
+  test("records OpenCode skill names from skill tool parts, skill messages and user attachments", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-skills-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const storePath = join(root, "opencode.db");
+    const telemetryRoot = join(root, "telemetry");
+    const sentinel = "sentinel-opencode-skill-content-9c2e";
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(repository);
+      initGitFixture(repository, "main");
+      writeGhStub(bin, []);
+      const model = { id: "model-a", providerID: "provider-a", variant: "max" };
+      writeOpenCodeFixture(storePath, {
+        sessions: [
+          { id: "skill-session", directory: repository, model },
+          { id: "no-skill-session", directory: repository, model },
+        ],
+        messages: [
+          {
+            id: "k1",
+            sessionId: "skill-session",
+            type: "user",
+            seq: 1,
+            timeCreated: BASE_TIME,
+            data: {
+              text: `${sentinel}-prompt`,
+              skills: [
+                { id: `${sentinel}-attached-id`, name: "tdd", text: `${sentinel}-attached-text` },
+                { id: `${sentinel}-attached-id-2`, name: "from-issue" },
+              ],
+            },
+          },
+          {
+            id: "k2",
+            sessionId: "skill-session",
+            type: "skill",
+            seq: 2,
+            timeCreated: BASE_TIME + 1000,
+            data: { skill: `${sentinel}-activated-id`, name: "diagnosing-bugs", text: `${sentinel}-activated-text` },
+          },
+          {
+            id: "k3",
+            sessionId: "skill-session",
+            type: "assistant",
+            seq: 3,
+            timeCreated: BASE_TIME + 2000,
+            data: { model, time: { created: BASE_TIME + 2000, completed: BASE_TIME + 5000 } },
+          },
+          {
+            id: "n1",
+            sessionId: "no-skill-session",
+            type: "assistant",
+            seq: 1,
+            timeCreated: BASE_TIME,
+            data: { model, time: { created: BASE_TIME, completed: BASE_TIME + 1000 } },
+          },
+        ],
+        parts: [
+          {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 1,
+            type: "tool",
+            data: {
+              name: "skill",
+              state: {
+                status: "completed",
+                input: { id: `${sentinel}-input-id` },
+                output: { directory: `${sentinel}-directory`, content: `${sentinel}-output` },
+                metadata: { name: "codebase-design", directory: `${sentinel}-directory` },
+              },
+            },
+          },
+          {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 2,
+            type: "tool",
+            data: { name: "skill", state: { status: "completed", input: { id: "repeat" }, metadata: { name: "tdd" } } },
+          },
+          {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 3,
+            type: "tool",
+            data: { name: "skill", state: { status: "error", input: { id: "missing-skill" }, metadata: { name: "failed-load" } } },
+          },
+          {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 4,
+            type: "tool",
+            data: { name: "skill", state: { status: "completed", input: { id: "input-only-skill" } } },
+          },
+          {
+            messageId: "k3",
+            sessionId: "skill-session",
+            ordinal: 5,
+            type: "tool",
+            data: { name: "read", state: { status: "completed", metadata: { name: "not-a-skill" } } },
+          },
+          {
+            messageId: "n1",
+            sessionId: "no-skill-session",
+            ordinal: 1,
+            type: "tool",
+            data: { name: "read", state: { status: "completed" } },
+          },
+        ],
+      });
+      const environment = openCodeEnvironment(telemetryRoot, bin, home, storePath);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
+      const byId = new Map(readAttemptRecords(telemetryRoot).map((record) => [record.sessionId, record]));
+      expect(byId.get("skill-session")?.skills).toEqual(["codebase-design", "diagnosing-bugs", "from-issue", "tdd"]);
+      expect(byId.get("skill-session")?.toolCalls).toBe(5);
+      expect(byId.get("no-skill-session")?.skills).toEqual([]);
+      for (const file of recursiveFiles(telemetryRoot)) {
+        expect(readFileSync(file, "utf8")).not.toContain(sentinel);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("derives wall time from assistant completion for a single-message session", () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-single-message-"));
     const home = join(root, "home");
