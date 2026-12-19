@@ -1,0 +1,23 @@
+{
+  "schema": 2,
+  "repository": "ptstory/tracer-workflow",
+  "event": "pull_request",
+  "workflow": "CI",
+  "run_id": 50432286968,
+  "run_number": 779,
+  "run_attempt": 1,
+  "test_job_id": 155608475995,
+  "checkout_model": "merge-ref",
+  "head_sha": "4369375b5632325db26237d633192df008b16aec",
+  "head_tree_sha": "221ba7ec786d17873b18822d1b2206a0cea29976",
+  "event_base_sha": "b9a2f86135569e33e273bc3f8269a0b79e088c0d",
+  "tested_sha": "8a618cbb33d0a497be99daa6349016f3f848ecc3",
+  "tested_tree_sha": "f19451aade7aace09337b69787ee4b7595c063e9",
+  "tested_parent_shas": [
+    "84ed651c79ac369948ca5955afda1b54b3b830e2",
+    "4369375b5632325db26237d633192df008b16aec"
+  ],
+  "tested_base_sha": "84ed651c79ac369948ca5955afda1b54b3b830e2",
+  "tested_base_tree_sha": "6084b466de4674664847a1bc9418166a1db633c8",
+  "errors": []
+}
