@@ -747,6 +747,7 @@ function writeGhStub(
   // The pull requests that contain a commit, as repos/OWNER/REPO/commits/SHA/pulls
   // lists them. A bare number is one PR whose head is not checked.
   commitPulls: number | Array<{ number: number; headSha: string }> | null = null,
+  lookupOverrides: { branch?: string | null; commit?: string | null } = {},
 ): void {
   const commitPullList = commitPulls === null
     ? []
@@ -765,18 +766,21 @@ function writeGhStub(
   const repoDefaults = Object.entries(defaultBranchByRepo)
     .map(([repo, branch]) => `  *"api repos/${repo} "*) printf '%s\\n' '${branch}' ;;\n`)
     .join("");
+  const lookupResponse = (override: string | null | undefined, fallback: unknown): string =>
+    override === null ? "exit 1" : `printf '%s\\n' '${override ?? JSON.stringify(fallback)}'`;
   writeFileSync(
     ghPath,
     `#!/bin/sh
 case "$*" in
-  *"pr list"*) printf '%s\\n' '${JSON.stringify(pullRequests)}' ;;
+  *"pr list"*) ${lookupResponse(lookupOverrides.branch, pullRequests)} ;;
   *"pr view"*)
     case "$*" in
 ${prViews}      *) printf '%s\\n' 'null' ;;
     esac
     ;;
   *"issue view"*) printf '%s\\n' '${issueState}' ;;
-  *"api repos/"*"/commits/"*) printf '%s\\n' '${JSON.stringify(commitPullList)}' ;;
+  *"api repos/"*"/commits/"*"--paginate"*"--slurp"*) ${lookupResponse(lookupOverrides.commit, [commitPullList.map(({ number, headSha }) => ({ number, head: { sha: headSha } }))])} ;;
+  *"api repos/"*"/commits/"*) ${lookupResponse(lookupOverrides.commit, commitPullList)} ;;
 ${repoDefaults}  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
   *) printf '%s\\n' 'null' ;;
 esac
@@ -2738,6 +2742,24 @@ describe("reviewer sessions: reviewed commit, exact-head ambiguity and subagent 
     }
   });
 
+  test("an OpenCode reviewer marked in an outer checkout cannot own a nested checkout's verdict", () => {
+    const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-nested-checkout-");
+    const nested = join(repository, "nested");
+    try {
+      initForeignCheckout(nested);
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, storePath), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "opencode", "--session", "oc-nested", "--role", "reviewer"], { cwd: repository, env: environment });
+      writeGhStub(bin, [pullRequestWithVerdict(head, head)], "OPEN", "main", {}, [{ number: 12, headSha: head }]);
+      writeCrushStub(bin, {});
+      reviewerStore(storePath, nested, [{ id: "oc-nested", cost: 0.4, at: BASE_TIME + 600_000 }]);
+      execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+      const [record] = readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"));
+      expect({ repo: record.repo, headSha: record.headSha, prNumber: record.prNumber, linkedSessions: report(environment).reviewsByReviewer.reduce((sum: number, row: { linkedSessions: number }) => sum + row.linkedSessions, 0) }).toEqual({ repo: "unrelated-owner/foreign", headSha: null, prNumber: null, linkedSessions: 0 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("an OpenCode session synced as an implementer and marked a reviewer later takes the commit it was marked at", () => {
     const { root, home, bin, repository, storePath, telemetryRoot, head } = setup("opencode-reviewed-late-");
     try {
@@ -2797,6 +2819,51 @@ describe("reviewer sessions: reviewed commit, exact-head ambiguity and subagent 
       execFileSync("bun", [telemetryCli, "mark", "--role", "reviewer"], { cwd: repository, env: { ...environment, CRUSH_SESSION_ID: "crush-rev" } });
       execFileSync("bun", [telemetryCli, "sync"], { cwd: repository, env: environment });
       expect(readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0]).toMatchObject({ sessionId: "crush-rev", prNumber: null });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.each(["commit failed", "branch failed", "commit unreadable", "branch unreadable", "commit incomplete", "branch incomplete", "branch limit"])("reviewer lookup waits for complete evidence: %s", (problem) => {
+    const { root, home, bin, repository, telemetryRoot, head } = setup("codex-lookup-incomplete-");
+    const logPath = join(root, "codex-review.jsonl");
+    try {
+      const exact = pullRequestWithVerdict(head, head);
+      const containing = [{ number: 12, headSha: head }];
+      const overrides: Record<string, { branch?: string | null; commit?: string | null }> = {
+        "commit failed": { commit: null },
+        "branch failed": { branch: null },
+        "commit unreadable": { commit: "not-json" },
+        "branch unreadable": { branch: "not-json" },
+        "commit incomplete": { commit: JSON.stringify([[{ number: 12, head: { sha: head } }, { number: 13 }]]) },
+        "branch incomplete": { branch: JSON.stringify([exact, { number: 13 }]) },
+        "branch limit": { branch: JSON.stringify([exact, ...Array.from({ length: 99 }, (_, index) => samplePullRequest({ number: index + 13, headRefOid: laterHead }))]) },
+      };
+      writeGhStub(bin, [exact], "OPEN", "main", {}, containing, overrides[problem]);
+      writeCrushStub(bin, {});
+      codexLog(logPath, "codex-incomplete");
+      const environment = { ...openCodeEnvironment(telemetryRoot, bin, home, join(root, "missing.db")), TRACER_REVIEWER_LOGINS: "reviewer" };
+      execFileSync("bun", [telemetryCli, "mark", "--harness", "codex", "--role", "reviewer", "--codex-log", logPath, "--cwd", repository, "--model", "gpt-x", "--started-at", "2026-11-01T10:10:00Z"], { cwd: root, env: environment });
+      const syncLink = () => {
+        execFileSync("bun", [telemetryCli, "sync"], { cwd: root, env: environment });
+        return {
+          prNumber: readJsonlRecords(join(telemetryRoot, "review-sessions.jsonl"))[0].prNumber,
+          linkedSessions: report(environment).reviewsByReviewer.reduce((sum: number, row: { linkedSessions: number }) => sum + row.linkedSessions, 0),
+        };
+      };
+      const degraded = syncLink();
+      // Recovery can reveal another exact-head match on a later API page.
+      writeGhStub(bin, [exact], "OPEN", "main", {}, [...containing, { number: 13, headSha: head }], {
+        commit: JSON.stringify([[{ number: 12, head: { sha: head } }], [{ number: 13, head: { sha: head } }]]),
+      });
+      const ambiguous = syncLink();
+      writeGhStub(bin, [exact], "OPEN", "main", {}, []);
+      const unique = syncLink();
+      expect({ degraded, ambiguous, unique }).toEqual({
+        degraded: { prNumber: null, linkedSessions: 0 },
+        ambiguous: { prNumber: null, linkedSessions: 0 },
+        unique: { prNumber: 12, linkedSessions: 1 },
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

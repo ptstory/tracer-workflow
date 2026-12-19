@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   attributableAllowanceObservations,
   allowlistedSessionFields,
@@ -343,7 +343,8 @@ type FindPrOptions = {
   useLocalEvidence?: boolean;
 };
 
-function prList(repo: string, branch: string, cwd: string): PRInfo[] {
+function prList(repo: string, branch: string, cwd: string, requireComplete = false): PRInfo[] | null {
+  const limit = requireComplete ? 100 : 20;
   const out = safeExec(
     "gh",
     [
@@ -356,19 +357,29 @@ function prList(repo: string, branch: string, cwd: string): PRInfo[] {
       "--head",
       branch,
       "--limit",
-      "20",
+      String(limit),
       "--json",
       "number,state,mergedAt,headRefOid,headRefName,body,closingIssuesReferences,comments",
     ],
     cwd,
   );
-  if (!out) return [];
+  if (!out) return null;
   try {
     const parsed = JSON.parse(out) as unknown;
-    return Array.isArray(parsed) ? (parsed as PRInfo[]) : [];
+    if (!Array.isArray(parsed)) return null;
+    // gh pr list stops at its requested limit. A saturated result cannot
+    // establish uniqueness, even if it contains only one exact-head PR.
+    if (requireComplete && (parsed.length >= limit || !parsed.every((pr) =>
+      hasPrIdentity(pr) && typeof pr.headRefOid === "string" && /^[0-9a-f]{40}$/i.test(pr.headRefOid)))) return null;
+    return parsed as PRInfo[];
   } catch {
-    return [];
+    return null;
   }
+}
+
+function hasPrIdentity(pr: unknown): pr is { number: number } & Record<string, unknown> {
+  return typeof pr === "object" && pr !== null &&
+    "number" in pr && typeof pr.number === "number" && Number.isInteger(pr.number) && pr.number > 0;
 }
 
 // A reviewer session reviews one commit and links to the one PR that holds it.
@@ -380,10 +391,10 @@ function prList(repo: string, branch: string, cwd: string): PRInfo[] {
 function findReviewerPr(marker: SessionMarker, cwd: string): PRInfo | null {
   if (!marker.repo || !marker.headSha) return null;
   const sha = marker.headSha.toLowerCase();
-  const branchExact = marker.branch
-    ? prList(marker.repo, marker.branch, cwd).filter((pr) => typeof pr.headRefOid === "string" && pr.headRefOid.toLowerCase() === sha)
-    : [];
-  const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd);
+  const branchPulls = marker.branch ? prList(marker.repo, marker.branch, cwd, true) : [];
+  const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd, true);
+  if (branchPulls === null || containing === null) return null;
+  const branchExact = branchPulls.filter((pr) => pr.headRefOid.toLowerCase() === sha);
   const atHead = new Set<number>([
     ...branchExact.map((pr) => pr.number),
     ...containing.filter((entry) => entry.headSha.toLowerCase() === sha).map((entry) => entry.number),
@@ -416,7 +427,7 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
   };
 
   if (marker.branch) {
-    const prs = prList(marker.repo, marker.branch, cwd);
+    const prs = prList(marker.repo, marker.branch, cwd) ?? [];
     const exact = marker.headSha ? prs.find((pr) => pr.headRefOid === marker.headSha) : null;
     if (exact) return exact;
     const newest = [...prs].sort((a, b) => b.number - a.number)[0];
@@ -425,7 +436,7 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
 
   if (!marker.headSha) return null;
   const containing = pullsContainingCommit(marker.repo, marker.headSha, cwd);
-  const first = containing[0];
+  const first = containing?.[0];
   if (!first) return null;
   const pr = prView(marker.repo, first.number, cwd);
   if (pr && pr.headRefOid !== marker.headSha && requiresExactHead()) return null;
@@ -433,22 +444,32 @@ function findPr(marker: SessionMarker, options: FindPrOptions = {}): PRInfo | nu
 }
 
 // The pull requests in a repository that contain a commit, with each one's
-// current head. An empty list when GitHub returns nothing readable.
-function pullsContainingCommit(repo: string, sha: string, cwd: string): Array<{ number: number; headSha: string }> {
+// current head. Reviewer selection needs every page and every PR identity;
+// null means the lookup did not establish a complete result.
+function pullsContainingCommit(repo: string, sha: string, cwd: string, requireComplete = false): Array<{ number: number; headSha: string }> | null {
   const raw = safeExec(
     "gh",
     [
       "api",
       `repos/${repo}/commits/${sha}/pulls?per_page=100`,
-      "--jq",
-      "[.[] | {number, headSha: .head.sha}]",
+      ...(requireComplete ? ["--paginate", "--slurp"] : ["--jq", "[.[] | {number, headSha: .head.sha}]"]),
     ],
     cwd,
   );
-  if (!raw) return [];
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return null;
+    if (requireComplete) {
+      if (parsed.length === 0 || !parsed.every(Array.isArray)) return null;
+      const pulls: Array<{ number: number; headSha: string }> = [];
+      for (const pr of parsed.flat()) {
+        if (!hasPrIdentity(pr) || typeof pr.head !== "object" || pr.head === null ||
+          !("sha" in pr.head) || typeof pr.head.sha !== "string" || !/^[0-9a-f]{40}$/i.test(pr.head.sha)) return null;
+        pulls.push({ number: pr.number, headSha: pr.head.sha });
+      }
+      return pulls;
+    }
     return parsed.filter(
       (entry): entry is { number: number; headSha: string } =>
         typeof entry === "object" && entry !== null &&
@@ -456,7 +477,7 @@ function pullsContainingCommit(repo: string, sha: string, cwd: string): Array<{ 
         typeof (entry as { headSha?: unknown }).headSha === "string",
     );
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -608,24 +629,21 @@ function linkAttempt(
   };
 }
 
-// Whether a path is a directory or lies inside it, comparing real paths where
-// they still exist.
-function withinDirectory(path: string, directory: string): boolean {
-  const real = (value: string): string => {
-    try {
-      return realpathSync(value);
-    } catch {
-      return resolve(value);
-    }
-  };
-  const target = real(path);
-  const base = real(directory);
-  return target === base || target.startsWith(base.endsWith(sep) ? base : `${base}${sep}`);
+// Resolve the session's own checkout root, including when it is a subdirectory
+// or a nested Git repository, and compare it to the marked checkout root.
+function sameCheckout(directory: string, markedRoot: string): boolean {
+  const root = safeExec("git", ["rev-parse", "--show-toplevel"], directory);
+  if (!root) return false;
+  try {
+    return realpathSync(root) === realpathSync(markedRoot);
+  } catch {
+    return false;
+  }
 }
 
 // The commit a reviewer session reviewed, from the checkout its role marker
 // observed when it was marked. The marker counts only when the session's
-// directory is that checkout (or inside it). Otherwise, or when the marker
+// directory belongs to that repository and checkout. Otherwise, or when the marker
 // observed no commit, the reviewed commit is not established and the session
 // keeps no branch or head, so it stays unlinked rather than taking whatever the
 // checkout holds at its first sync.
@@ -636,8 +654,8 @@ function reviewedCommit(
 ): Pick<SessionMarker, "repo" | "branch" | "headSha"> {
   const unknown = { repo: current.repo, branch: null, headSha: null };
   if (!marker || typeof marker.headSha !== "string" || !marker.headSha || typeof marker.repo !== "string" || !marker.repo) return unknown;
-  const roots = [marker.gitRoot, marker.cwd].filter((value): value is string => typeof value === "string" && value.length > 0);
-  if (!directory || !roots.some((root) => withinDirectory(directory, root))) return unknown;
+  if (!directory || !marker.gitRoot || !sameCheckout(directory, marker.gitRoot) ||
+    !checkoutBelongsToRepo(directory, marker.repo)) return unknown;
   return { repo: marker.repo, branch: marker.branch ?? null, headSha: marker.headSha };
 }
 
