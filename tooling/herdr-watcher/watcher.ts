@@ -22,7 +22,7 @@ type PullRequest = {
   closingIssuesReferences: { number: number }[];
 };
 
-type GithubComment = { user: { login: string } | null; body: string; created_at: string };
+type GithubComment = { id?: number; user: { login: string } | null; body: string; created_at: string; updated_at?: string; html_url?: string };
 type IssueMetadata = {
   state: string;
   title: string;
@@ -197,7 +197,14 @@ function reviewComments(repository: string, number: number, commandRunner: Comma
       (comment.user !== null && (!comment.user || typeof comment.user.login !== "string"))) {
       throw new Error(`Comment response for ${repository}#${number} contained malformed data`);
     }
-    return { author: comment.user ? { login: comment.user.login } : null, body: comment.body, createdAt: comment.created_at };
+    return {
+      author: comment.user ? { login: comment.user.login } : null,
+      body: comment.body,
+      createdAt: comment.created_at,
+      ...(comment.id === undefined ? {} : { id: comment.id }),
+      ...(comment.updated_at === undefined ? {} : { updatedAt: comment.updated_at }),
+      ...(comment.html_url === undefined ? {} : { url: comment.html_url }),
+    };
   }));
 }
 

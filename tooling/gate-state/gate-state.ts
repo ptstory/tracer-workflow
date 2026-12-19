@@ -2,17 +2,13 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { latestConformingGateComment, parseGateComment, reviewerLogins, type GateComment } from "../lib/verdict";
+import { latestConformingGateComment, parseGateComment, reviewerLogins, type Comment, type GateComment } from "../lib/verdict";
 
 const REPOS = ["ptstory/tracer-workflow"] as const;
 
 type Env = Record<string, string | undefined>;
 
-type PRComment = {
-  author: { login: string } | null;
-  body: string;
-  createdAt: string;
-};
+type PRComment = Comment & { id?: number | string; updatedAt?: string; url?: string };
 
 type OpenPR = {
   number: number;
@@ -124,6 +120,7 @@ function readPullRequestGateState(repo: string, number: number): ResolvedGateSta
     return {
       ...comment,
       author: comment.author && typeof comment.author.login === "string" ? comment.author : null,
+      ...(typeof comment.updatedAt === "string" ? { updatedAt: comment.updatedAt } : {}),
     };
   });
   const pullRequest: OpenPR = { ...payload, comments } as OpenPR;

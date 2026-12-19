@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { collectGateStates, type GateState } from "../gate-state/gate-state";
 import { classifyGoverningIssueReferences } from "../lib/pr-binding";
-import { parseGateBody, parseGateComment, reviewerLogins, type Comment } from "../lib/verdict";
+import { parseGateComment, reviewerLogins, type Comment } from "../lib/verdict";
 
 type PRDetails = {
   body: string;
@@ -80,11 +80,10 @@ function shortSha(sha: string): string {
 }
 
 function latestGateComment(comments: Comment[], number: number): Comment | null {
-  const logins = reviewerLogins();
-  const ordered = [...comments].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const parsed = parseGateComment(ordered, { pullRequestNumber: number });
+  reviewerLogins();
+  const parsed = parseGateComment(comments, { pullRequestNumber: number });
   if (parsed.kind !== "parsed") return null;
-  return ordered.find((comment) => comment.createdAt === parsed.verdict.commentedAt && !!comment.author?.login && logins.has(comment.author.login.toLowerCase()) && parseGateBody(comment.body, comment.createdAt, { pullRequestNumber: number })?.headSha === parsed.verdict.headSha) ?? null;
+  return comments.find((comment) => comment.id !== undefined && comment.id === parsed.verdict.commentId) ?? null;
 }
 
 function warn(message: string): void {

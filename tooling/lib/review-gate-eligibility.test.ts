@@ -164,12 +164,12 @@ describe("evaluateReviewGateEligibility", () => {
     }))).toMatchObject({ kind: "stop", reason: "circuit-breaker" });
   });
 
-  test("keeps needs-human notify-only when the corrective-round breaker has been reached", () => {
+  test("keeps needs-human notify-only regardless of the derived review round", () => {
     const decision = evaluateReviewGateEligibility(input({
       currentLabels: ["gate:needs-human"],
       comments: [makeComment("needs-human", headSha, 3)],
     }));
-    expect(decision).toMatchObject({ kind: "notify-only", verdict: { reviewRound: 3 } });
+    expect(decision).toMatchObject({ kind: "notify-only", verdict: { reviewRound: 0 } });
   });
 
   test("does not dispatch a duplicate completed or still-running PR/head attempt", () => {
