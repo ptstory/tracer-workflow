@@ -371,12 +371,28 @@ function parseBunJUnitDocument(source: string): JUnitElement {
 }
 
 // Bun's JUnit reporter writes one <testcase> per test, with <failure>/<error> or <skipped> children.
+function junitTestCaseStatus(element: JUnitElement): TestCaseResult["status"] {
+  return element.children.some((child) => child.tag === "failure" || child.tag === "error") ? "failed"
+    : element.children.some((child) => child.tag === "skipped") ? "skipped" : "passed";
+}
+
+function junitTestCaseResult(element: JUnitElement): TestCaseResult {
+  return {
+    classname: element.attributes.classname ?? "",
+    name: element.attributes.name ?? "",
+    file: element.attributes.file ?? "",
+    line: Number(element.attributes.line ?? 0),
+    status: junitTestCaseStatus(element),
+  };
+}
+
 function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
   const cases: TestCaseResult[] = [];
   if (root.children.some((child) => child.tag !== "testsuite")) return malformedBunJUnit();
   const pending = root.children.map((element) => ({ element, fileSuite: true })).reverse();
   while (pending.length > 0) {
-    const { element: { tag, attributes, children }, fileSuite } = pending.pop()!;
+    const { element, fileSuite } = pending.pop()!;
+    const { tag, attributes, children } = element;
     if (tag === "testsuite") {
       let hasProperties = false;
       for (let index = children.length - 1; index >= 0; index--) {
@@ -392,21 +408,75 @@ function collectJUnitTestCases(root: JUnitElement): TestCaseResult[] {
     if (!attributes.name?.trim() || children.some((child) => !junitTextElements.has(child.tag) || child.children.length > 0)) {
       return malformedBunJUnit();
     }
-    const status = children.some((child) => child.tag === "failure" || child.tag === "error") ? "failed"
-      : children.some((child) => child.tag === "skipped") ? "skipped" : "passed";
-    cases.push({
-      classname: attributes.classname ?? "",
-      name: attributes.name ?? "",
-      file: attributes.file ?? "",
-      line: Number(attributes.line ?? 0),
-      status,
-    });
+    cases.push(junitTestCaseResult(element));
   }
   return cases;
 }
 
+type JUnitTotals = { tests: number; failures: number; skipped: number };
+
+function declaredJUnitTotals(element: JUnitElement): JUnitTotals | undefined {
+  const { tests, failures, skipped } = element.attributes;
+  if (tests === undefined || failures === undefined || skipped === undefined
+    || !/^\d+$/.test(tests) || !/^\d+$/.test(failures) || !/^\d+$/.test(skipped)) {
+    return undefined;
+  }
+  return { tests: Number(tests), failures: Number(failures), skipped: Number(skipped) };
+}
+
+function countJUnitTotals(testCases: TestCaseResult[]): JUnitTotals {
+  return {
+    tests: testCases.length,
+    failures: testCases.filter((testCase) => testCase.status === "failed").length,
+    skipped: testCases.filter((testCase) => testCase.status === "skipped").length,
+  };
+}
+
+function collectSuiteTestCases(element: JUnitElement): TestCaseResult[] {
+  const cases: TestCaseResult[] = [];
+  const pending = [...element.children].reverse();
+  while (pending.length > 0) {
+    const child = pending.pop()!;
+    if (child.tag === "testcase") cases.push(junitTestCaseResult(child));
+    else if (child.tag === "testsuite") {
+      for (let index = child.children.length - 1; index >= 0; index--) pending.push(child.children[index]);
+    }
+  }
+  return cases;
+}
+
+function junitTotalsMismatch(root: JUnitElement, testCases: TestCaseResult[]): string | undefined {
+  const label = (element: JUnitElement) =>
+    element.tag === "testsuites" ? "report" : `testsuite ${element.attributes.name ?? ""}`;
+  const compare = (element: JUnitElement, cases: TestCaseResult[]): string | undefined => {
+    const declared = declaredJUnitTotals(element);
+    if (!declared) return `${label(element)} does not declare integer tests, failures, and skipped totals`;
+    const found = countJUnitTotals(cases);
+    if (declared.tests === found.tests && declared.failures === found.failures && declared.skipped === found.skipped) {
+      return undefined;
+    }
+    return `${label(element)} declares tests=${declared.tests} failures=${declared.failures} skipped=${declared.skipped}, but its test cases total tests=${found.tests} failures=${found.failures} skipped=${found.skipped}`;
+  };
+  const rootMismatch = compare(root, testCases);
+  if (rootMismatch) return rootMismatch;
+  const pending = [...root.children].reverse();
+  while (pending.length > 0) {
+    const element = pending.pop()!;
+    if (element.tag !== "testsuite") continue;
+    const mismatch = compare(element, collectSuiteTestCases(element));
+    if (mismatch) return mismatch;
+    for (let index = element.children.length - 1; index >= 0; index--) {
+      if (element.children[index].tag === "testsuite") pending.push(element.children[index]);
+    }
+  }
+  return undefined;
+}
+
 export function parseJUnitTestCases(xml: string): TestCaseResult[] {
-  return collectJUnitTestCases(parseBunJUnitDocument(xml));
+  const document = parseBunJUnitDocument(xml);
+  const testCases = collectJUnitTestCases(document);
+  if (junitTotalsMismatch(document, testCases)) return malformedBunJUnit();
+  return testCases;
 }
 
 function bunJUnitIdentityMismatch(root: JUnitElement, runUrl: string, testedSha: string | undefined): string | undefined {
@@ -533,6 +603,14 @@ export async function acquireLatestTestReport(
   }
   if (testCases.length === 0) {
     return { ...result, state: "invalid", reason: "The latest test attempt's test-results.xml lists no test cases" };
+  }
+  const totalsMismatch = junitTotalsMismatch(document, testCases);
+  if (totalsMismatch) {
+    return {
+      ...result,
+      state: "invalid",
+      reason: `The latest test attempt's test-results.xml totals disagree with its test cases: ${totalsMismatch}`,
+    };
   }
   return { ...result, test_cases: testCases };
 }
