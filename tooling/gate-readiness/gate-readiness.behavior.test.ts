@@ -583,10 +583,25 @@ describe(".github/workflows/gate-readiness.yml behavior", () => {
     ...laterHistoryComment, id: 903,
     body: laterHistoryComment.body.replace("blocking-set:\n", ""),
   };
+  const historicalNeedsFix = {
+    ...currentReviewGateComment, created_at: "2026-09-01T10:00:00Z",
+    body: `## review-gate: needs-fix\nhead-sha: ${"b".repeat(40)}\nreview-round: 0\nreviewed-files: 2\n`,
+  };
 
   test.each([
     { scenario: "first declaration is nonzero", history: [currentReviewGateComment], round: 0 },
     { scenario: "malformed history is skipped", history: [currentReviewGateComment, malformedHistoryComment, laterHistoryComment], round: 1 },
+    { scenario: "historical needs-fix predates the blocking-set requirement", history: [historicalNeedsFix, laterHistoryComment], round: 1 },
+    {
+      scenario: "historical needs-fix explicitly supplies an empty blocking-set",
+      history: [{ ...historicalNeedsFix, body: historicalNeedsFix.body + "blocking-set:\n" }, laterHistoryComment],
+      round: 0,
+    },
+    {
+      scenario: "needs-fix omits blocking-set at the schema cutoff",
+      history: [{ ...historicalNeedsFix, created_at: "2026-09-01T12:23:47Z" }, laterHistoryComment],
+      round: 0,
+    },
     { scenario: "rebaseline resets the round", history: [currentReviewGateComment, laterHistoryComment, rebaselineComment], round: 0 },
     {
       scenario: "history continues after a rebaseline",
