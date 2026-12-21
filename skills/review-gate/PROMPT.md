@@ -45,24 +45,41 @@ Do this:
    merging findings across axes. Within those axes, cover severity-tagged
    findings, a security pass where the diff touches
    auth/input/endpoints/secrets/crypto/infra, spec alignment against the
-   issue's acceptance criteria, and coverage gaps.
+   issue's acceptance criteria, and coverage gaps. In the Spec review, identify
+   each observable behavioral outcome in the issue body, including an
+   explicitly binding Goal or Scope outcome when Acceptance criteria only says
+   that the spec passes. Inspect the relevant tests' actual setup and assertions
+   and state whether they would fail if that outcome were a no-op or incorrect.
+   Map each binding outcome to its supporting test and assertion, or identify
+   inadequate or missing coverage, in the existing Spec review prose. A passing
+   test, test title, mocked success, UI echo, or author claim alone does not
+   prove a different required outcome such as persistence; cite an assertion
+   observing persistence or an equivalent independent result when that is the
+   binding outcome. Do not require direct database assertions when a reliable
+   end-to-end observation proves the outcome. Do not invent outcomes absent
+   from binding scope, or require tests for non-behavioral criteria properly
+   verified by another evidence type.
 6. If this is round `N > 0`, treat the labeled prior blocking set and labeled
    diff as the primary review material. You may consult the full tree only to
    verify a finding derived from those labeled inputs, never to discover a new
    finding outside them. Within that constraint, review regressions introduced
    by the labeled diff and anything in the binding contract that the labeled
-   diff newly violates.
+   diff newly violates. Apply the same assertion-adequacy check to a claimed
+   changed test within this scope; do not reopen unrelated unchanged findings
+   or reset review rounds.
 7. If this is round `N > 0`, compare the current evidence bundle against the
-   prior round's evidence bundle. For any claim of added or changed coverage,
-   require new or modified test node IDs in the diff since the previously
-   reviewed SHA, and verify those exact IDs are present in the latest applicable,
-   provenance-validated runner-generated output showing they passed at the current head. A changed test ID with a
-   green current-head result is consistent even when the aggregate test count is
-   unchanged, including when an invalid test was replaced. If a coverage claim
-   lacks matching changed test IDs or current-head green runner output, emit it
-   as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve `blocked`
-   for missing or incomplete current-head CI/readiness evidence needed to
-   determine the check-run gate.
+   prior round's evidence bundle. Runner output proves that a test executed and
+   passed, not that its assertions establish the required behavior. For any
+   claim of added or changed coverage, require new or modified test node IDs in
+   the diff since the previously reviewed SHA, and verify those exact IDs are
+   present in the latest applicable, provenance-validated runner-generated
+   output showing they passed at the current head. A changed test ID with a
+   green current-head result is consistent even when the aggregate test count
+   is unchanged, including when an invalid test was replaced. If a coverage
+   claim lacks matching changed test IDs or current-head green runner output,
+   emit it as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve
+   `blocked` for missing or incomplete current-head CI/readiness evidence needed
+   to determine the check-run gate.
 8. Classify findings only with the contract dispositions: `fix-now`,
    `follow-up-issue`, `defer`, `reject`, `needs-human`.
 9. Post the result as a PR comment in the exact format below. Do not attempt a

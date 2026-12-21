@@ -75,6 +75,36 @@ const EVIDENCE_RULE_SNIPPETS = [
   },
 ];
 
+const SEMANTIC_TEST_ADEQUACY_SNIPPETS = {
+  contract: [
+    "whether tests establish each binding observable behavioral outcome",
+    "including behavior stated in an explicitly binding Goal or Scope even when Acceptance criteria only says that the spec passes",
+    "inspect the relevant test setup and actual assertions",
+    "record a compact outcome-to-test/assertion mapping in the existing Spec review prose",
+    "Ask whether the assertion would fail if the required behavior were a no-op or incorrect.",
+    "A test name, green run, count, mocked success, UI echo, or author claim is not proof",
+    "an assertion observing the persisted listing or an equivalent independent result",
+    "Do not require direct database assertions when a reliable end-to-end observation proves the result.",
+    "within the existing prior-blocking-set and changed-diff scope",
+    "Do not invent requirements from unmarked brief additions, or require tests for non-behavioral criteria properly verified by another evidence type.",
+    "not a new verdict type.",
+    "Runner output establishes that a test executed and passed; it does not establish that its assertions demonstrate the required behavior.",
+  ].map((snippet) => ({ field: "semantic test adequacy", snippet, message: `missing semantic assertion-adequacy rule: ${snippet}` })),
+  prompt: [
+    "identify each observable behavioral outcome in the issue body",
+    "including an explicitly binding Goal or Scope outcome when Acceptance criteria only says that the spec passes",
+    "Inspect the relevant tests' actual setup and assertions",
+    "state whether they would fail if that outcome were a no-op or incorrect",
+    "Map each binding outcome to its supporting test and assertion",
+    "test title, mocked success, UI echo, or author claim alone does not",
+    "assertion observing persistence or an equivalent independent result",
+    "Do not require direct database assertions when a reliable end-to-end observation proves the outcome",
+    "Do not invent outcomes absent from binding scope",
+    "Apply the same assertion-adequacy check to a claimed changed test within this scope",
+    "Runner output proves that a test executed and passed, not that its assertions establish the required behavior.",
+  ].map((snippet) => ({ field: "semantic test adequacy", snippet, message: `missing semantic assertion-adequacy rule: ${snippet}` })),
+};
+
 const HANDOFF_SNIPPETS = handoffSnippets("`routing: unavailable`");
 const PROMPT_HANDOFF_SNIPPETS = handoffSnippets("write `routing: unavailable`");
 const CONTRACT_HANDOFF_ASSOCIATION = [
@@ -465,6 +495,13 @@ function validateCategoryList(file: string, list: string[] | null): Issue[] {
     issues.push({ file, field, message: `declared category list is out of order: ${list.join(", ")}` });
   }
   return issues;
+}
+
+export function validateSemanticTestAdequacyRules(contractText: string, promptText: string): Issue[] {
+  return [
+    ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, SEMANTIC_TEST_ADEQUACY_SNIPPETS.contract),
+    ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, SEMANTIC_TEST_ADEQUACY_SNIPPETS.prompt),
+  ];
 }
 
 export function validateDiagnosisRules(sources: ContractSources): Issue[] {
@@ -1262,6 +1299,7 @@ function main(): void {
     issues.push(...validateHandoffAssociation(gptInstructions.path, gptInstructions.text, GPT_HANDOFF_ASSOCIATION));
   }
   issues.push(...validateDiagnosisRules(readContractSources()));
+  issues.push(...validateSemanticTestAdequacyRules(contractText, promptText));
 
   if (issues.length > 0) {
     report(issues);

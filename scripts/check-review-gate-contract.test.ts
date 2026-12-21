@@ -5,6 +5,7 @@ import {
   DIAGNOSIS_CATEGORIES,
   readContractSources,
   validateDiagnosisRules,
+  validateSemanticTestAdequacyRules,
   type ContractSources,
 } from "./check-review-gate-contract";
 
@@ -49,6 +50,66 @@ function replaceFirst(text: string, from: string, to: string): string {
 const CONTRACT = "skills/review-gate/references/verdict-contract.md";
 const PROMPT = "skills/review-gate/PROMPT.md";
 const EXAMPLES = "skills/review-gate/references/verdict-examples.md";
+
+describe("semantic test assertion adequacy rules", () => {
+  test("the repository's prompt and verdict contract require semantic outcome evidence", () => {
+    const base = sources();
+    expect(validateSemanticTestAdequacyRules(base.contractText, base.promptText)).toEqual([]);
+  });
+
+  test("flags removal of the no-op, assertion mapping, and persistence boundaries", () => {
+    const base = sources();
+    const brokenContract = base.contractText
+      .replace("Ask whether the assertion would fail if the required behavior were a no-op or incorrect.", "Ask whether the test passed.")
+      .replace("record a compact outcome-to-test/assertion mapping in the existing Spec review prose.", "record test counts in the Review Record.")
+      .replace("an assertion observing the persisted listing or an equivalent independent result", "a passing UI assertion");
+    const issues = validateSemanticTestAdequacyRules(brokenContract, base.promptText);
+    expect(issues.filter((issue) => issue.file === CONTRACT).map((issue) => issue.field)).toEqual([
+      "semantic test adequacy",
+      "semantic test adequacy",
+      "semantic test adequacy",
+    ]);
+  });
+
+  test("flags removal of binding Goal or Scope and weak-acceptance coverage", () => {
+    const base = sources();
+    const brokenContract = base.contractText.replace(
+      "including behavior stated in an explicitly binding Goal or Scope even when Acceptance criteria only says that the spec passes",
+      "including behavior from the Acceptance criteria",
+    );
+    const issues = validateSemanticTestAdequacyRules(brokenContract, base.promptText);
+    expect(issues.some((issue) => issue.file === CONTRACT && issue.field === "semantic test adequacy")).toBe(true);
+  });
+
+  test("flags removal of changed-test adequacy or the existing round boundary", () => {
+    const base = sources();
+    const brokenPrompt = replaceAll(
+      replaceAll(
+        base.promptText,
+        "Apply the same assertion-adequacy check to a claimed changed test within this scope; do not reopen unrelated unchanged findings or reset review rounds.",
+        "Review the changed test IDs and runner output.",
+      ),
+      "Runner output proves that a test executed and passed, not that its assertions establish the required behavior.",
+      "Runner output proves the test passed.",
+    );
+    const issues = validateSemanticTestAdequacyRules(base.contractText, brokenPrompt);
+    expect(issues.filter((issue) => issue.file === PROMPT).map((issue) => issue.field)).toEqual([
+      "semantic test adequacy",
+      "semantic test adequacy",
+    ]);
+  });
+
+  test("rejects invented outcomes and blanket database assertions", () => {
+    const base = sources();
+    const brokenPrompt = replaceAll(
+      replaceAll(base.promptText, "Do not invent outcomes absent from binding scope", "Invent outcomes absent from binding scope"),
+      "Do not require direct database assertions when a reliable end-to-end observation proves the outcome.",
+      "Always require direct database assertions.",
+    );
+    const issues = validateSemanticTestAdequacyRules(base.contractText, brokenPrompt);
+    expect(issues.filter((issue) => issue.file === PROMPT && issue.field === "semantic test adequacy")).toHaveLength(2);
+  });
+});
 
 describe("fixer handoff diagnosis rules", () => {
   test("the repository's contract, PROMPT, current GPT instructions and examples pass", () => {
