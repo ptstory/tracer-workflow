@@ -8,6 +8,7 @@ Closes #<n>
 
 - Head SHA: <!-- full 40-character PR head SHA; regenerate after every push -->
 - Brief written against: <!-- SHA from the brief, or 'none recorded' -->
+- Changed files (final diff): <!-- paths and statuses derived from the final PR diff; regenerate after every rebase or conflict resolution -->
 - Test node IDs exercising changed paths: <!-- IDs and counts copied from machine-readable runner output; if none, state no test exercises the change -->
 - Verification: <!-- link to CI run for this head, or literal command and exit status; include relevant runner output -->
 - Before / after: <!-- failing and passing output, screenshots, or "not applicable" with reason -->

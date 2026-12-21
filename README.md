@@ -27,6 +27,7 @@ The repository defines reusable workflow stages, skills, contracts, and tooling.
 | [`skills/setup-tracer/`](./skills/setup-tracer/) | Adoption setup for `tracer-adoption:v1` | Reusable; applies to an adopter repository |
 | [`skills/review-gate/`](./skills/review-gate/) | Canonical review-gate contract | Applied by an adopter-selected review surface |
 | [`actions/review-gate-gpt/`](./actions/review-gate-gpt/) | Versioned integration package | Optional; deployment is adopter-owned |
+| [`tooling/from-issue-preflight/`](./tooling/from-issue-preflight/) | Issue branch/evidence preflight helper | Tracer-owned tooling for `from-issue` |
 | [`tooling/review-gate-poller/`](./tooling/review-gate-poller/) | Legacy review-gate poller integration | Optional; runtime decoupling is tracked in #184 |
 | [`tooling/launch-lanes/`](./tooling/launch-lanes/) | Explicit-issue lane launcher | Optional runtime integration; not part of workflow authority |
 | [`tooling/skill-eval/`](./tooling/skill-eval/) | Minimal with/without skill evaluation harness | Optional local tooling; requires OpenCode |

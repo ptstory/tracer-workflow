@@ -36,12 +36,38 @@ artifact is the execution input.
   place.
 - If the dirty state is unrelated or unsafe, stop and emit a blocker handoff
   only.
+- Before any implementation edit, fetch and prune the remote, resolve the
+  repository's actual default branch (not a hard-coded `main`), and create or
+  resume the dedicated issue branch from the current remote base. Never commit
+  directly on the default branch.
+- Refuse to start with dirty tracked changes unless the run is explicitly
+  allowed to continue an authorized issue-branch continuation. Unrelated or
+  unsafe tracked dirtiness stops with an actionable explanation and no reset,
+  stash, clean, or other destructive cleanup.
+- Untracked tool, cache, or agent directories stay untracked; stage explicit
+  file paths only (never `git add -A`, `.`, or a directory) so they are not
+  included in commits or represented as changed PR files.
+- Use argument-based Git invocation (argument arrays, no shell-composed command
+  strings containing repository paths, branch names, or issue data).
 
 ## Contract
 
 - Invoking this skill authorizes committing and pushing to the issue's own branch and creating or updating its PR (ready for review on normal completion, draft only at a stop condition). Never ask for commit or push authorization and never use the question tool to confirm it. Force-push, pushing to any other branch, and merging still require explicit user instruction.
 - Draft state follows WORKFLOW.md rule 5 (draft means stopped): a normally completed run opens the PR ready for review, never as a draft; a run ending at a stop condition with pushed partial work leaves the PR a draft plus one PR comment naming the stop condition and the single next action. If the target repo's contributing rules require drafts, follow the repo and note it in the PR body.
 - Resume the existing issue/worktree if it already exists.
+- Before implementation, fetch and prune the remote and resolve the actual
+  repository default branch from remote metadata. Create or resume the issue
+  branch from the current remote base before the first tracked edit; never
+  commit directly on the default branch. When present, run
+  `tooling/from-issue-preflight/from-issue-preflight.ts` with argument-based
+  Git invocation instead of shell-composed Git commands containing repository
+  paths, branch names, or issue data.
+- Generate the PR body and evidence bundle from the final branch state and the
+  final PR diff. After any rebase, conflict resolution, amend, or other history
+  rewrite, regenerate both from the settled final diff; the changed-file list
+  must match the actual final PR diff, never pre-rebase or pre-conflict state
+  or a locally inferred list. Keep unrelated untracked tool, cache, or agent
+  directories out of commits and PR evidence.
 - Treat a validated issue brief, pasted implementation handoff, or pasted
   durable agent brief as valid execution input; do not require chat memory.
 - For GitHub issues, load the body and comments with `gh issue view <n> --comments`.
@@ -83,9 +109,23 @@ artifact is the execution input.
 1. Load the issue and any existing branch/worktree for that issue.
 2. Validate the input artifact if it was pasted, then resume the same
    issue/worktree when present; do not recreate the handoff or branch.
-3. Inspect checkout/worktree cleanliness and classify any dirtiness explicitly.
-4. If the primary checkout is dirty and isolation is required, create or reuse
-   the dedicated issue branch/worktree and continue execution there.
+3. Before any implementation edit, fetch and prune the remote and resolve the
+   repository's actual default branch from remote metadata rather than
+   assuming `main`. Inspect checkout/worktree cleanliness and classify tracked
+   dirtiness versus untracked files explicitly. When
+   `tooling/from-issue-preflight` is available, use its `preflight` CLI (or
+   apply the same invariants with argument-based Git invocation); never use
+   shell-composed Git commands containing repository paths, branch names, or
+   issue data.
+4. Refuse to start with dirty tracked changes unless the run is explicitly
+   allowed as an authorized continuation of this issue branch; otherwise stop
+   with an actionable explanation without reset, stash, clean, or destructive
+   cleanup. If the primary checkout is dirty and isolation is required, create
+   or reuse the dedicated issue branch/worktree and continue execution there.
+   Create or resume the issue branch from the current remote base before the
+   first tracked edit; never commit directly on the default branch. Untracked
+   tool, cache, or agent directories stay untracked and must not be staged or
+   included in commits or PR evidence.
 5. Run repository-documented setup before implementation: dependency installation
    and any applicable local-service, migration, or browser setup documented in
    `AGENTS.md`, `README.md`, or `.agents/repo-context.md`. Repair missing local
@@ -125,9 +165,14 @@ artifact is the execution input.
    automatic blocker. If none changed, state that explicitly. Generate test
    counts and node IDs mechanically from runner output; do not author coverage
    claims in prose.
-10. Commit and push the implementation, capture the new head SHA, regenerate the
-   complete Evidence bundle for that SHA, and update the PR body before checking
-   readiness. Create or update the PR with the closing issue reference. Draft
+10. Commit explicit file paths only, push the implementation, capture the new
+   head SHA, regenerate the complete Evidence bundle (including the
+   changed-file list derived from the final PR diff) for that SHA, and update
+   the PR body before checking readiness. If a rebase, conflict resolution,
+   amend, or other history rewrite happens, regenerate the PR body and evidence
+   bundle after the final diff is settled so the changed-file list matches the
+   final PR diff rather than pre-rebase or pre-conflict state. Create or update
+   the PR with the closing issue reference. Draft
    state follows WORKFLOW.md rule 5, conditional on the repo's own contributing
    rules: unless those rules require drafts (then follow the repo and note the
    exception in the PR body), a normally completed run opens the PR ready for
@@ -169,4 +214,7 @@ artifact is the execution input.
 - Do not triage the issue again.
 - Do not emit a second implementation handoff for the same issue.
 - Do not silently discard dirty worktree state.
+- Do not commit directly on the default branch or include unrelated untracked
+  tool, cache, or agent directories in commits or PR evidence.
+- Do not carry a pre-rebase or pre-conflict changed-file list into the PR body.
 - Do not claim progress when a genuine blocker prevents execution.
