@@ -45,20 +45,29 @@ Do this:
    merging findings across axes. Within those axes, cover severity-tagged
    findings, a security pass where the diff touches
    auth/input/endpoints/secrets/crypto/infra, spec alignment against the
-   issue's acceptance criteria, and coverage gaps. In the Spec review, identify
-   each observable behavioral outcome in the issue body, including an
-   explicitly binding Goal or Scope outcome when Acceptance criteria only says
-   that the spec passes. Inspect the relevant tests' actual setup and assertions
-   and state whether they would fail if that outcome were a no-op or incorrect.
-   Map each binding outcome to its supporting test and assertion, or identify
-   inadequate or missing coverage, in the existing Spec review prose. A passing
-   test, test title, mocked success, UI echo, or author claim alone does not
-   prove a different required outcome such as persistence; cite an assertion
-   observing persistence or an equivalent independent result when that is the
-   binding outcome. Do not require direct database assertions when a reliable
-   end-to-end observation proves the outcome. Do not invent outcomes absent
-   from binding scope, or require tests for non-behavioral criteria properly
-   verified by another evidence type.
+   issue's acceptance criteria, and coverage gaps. Before treating the supplied
+   issue URL as governing, resolve the governing issue from GitHub's live PR
+   `closingIssuesReferences` connection and verify the body target, repository,
+   issue identity, and open state. Missing, multiple, foreign, stale, or unavailable
+   linkage is `blocked` and cannot produce `merge-candidate`. Fetch the live issue
+   and any durable `Agent Brief` comments. Review the binding issue body plus only
+   brief clarifications explicitly marked as derived from it against the actual
+   changed-file list and complete diff. Compare the issue's observable acceptance
+   criteria with the actual changed-file list and complete diff. If the PR only
+   partly satisfies a parent or unrelated issue, do not retain its closing reference.
+   In the Spec review, identify each observable behavioral outcome in the issue
+   body, including an explicitly binding Goal or Scope outcome when Acceptance
+   criteria only says that the spec passes. Inspect the relevant tests' actual
+   setup and assertions and state whether they would fail if that outcome were
+   a no-op or incorrect. Map each binding outcome to its supporting test and
+   assertion, or identify inadequate or missing coverage, in the existing Spec
+   review prose. A passing test, test title, mocked success, UI echo, or author
+   claim alone does not prove a different required outcome such as persistence;
+   cite an assertion observing persistence or an equivalent independent result
+   when that is the binding outcome. Do not require direct database assertions
+   when a reliable end-to-end observation proves the outcome. Do not invent
+   outcomes absent from binding scope, or require tests for non-behavioral
+   criteria properly verified by another evidence type.
 6. If this is round `N > 0`, treat the labeled prior blocking set and labeled
    diff as the primary review material. You may consult the full tree only to
    verify a finding derived from those labeled inputs, never to discover a new
