@@ -141,9 +141,18 @@ export function fetchAndResolveBase(repoPath: string, options: { remote?: string
   const defaultBranch = resolveDefaultBranch(repoPath, remote);
   validateIssueBranchName(repoPath, defaultBranch);
   const baseRef = `refs/remotes/${remote}/${defaultBranch}`;
+  gitOrThrow(repoPath, ["fetch", remote, `+refs/heads/${defaultBranch}:${baseRef}`]);
   const baseCommit = gitOrThrow(repoPath, ["rev-parse", "--verify", `${baseRef}^{commit}`]);
   if (!/^[0-9a-f]{40}$/.test(baseCommit)) {
     throw new Error(`resolved base for ${baseRef} is not a 40-character commit SHA`);
+  }
+  const advertised = git(repoPath, ["ls-remote", "--exit-code", remote, `refs/heads/${defaultBranch}`]);
+  if (!advertised.ok) {
+    throw new GitCommandError(advertised.args, advertised.status, advertised.stderr, advertised.stdout);
+  }
+  const advertisedCommit = advertised.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (advertisedCommit !== baseCommit) {
+    throw new Error(`fetched base for ${baseRef} does not match the current remote tip ${advertisedCommit || "unknown"}`);
   }
   return { remote, defaultBranch, baseRef, baseCommit };
 }
@@ -339,6 +348,16 @@ export function ensureIssueBranch(repoPath: string, options: EnsureIssueBranchOp
   const preflight = preflightRepository(repoPath, options);
   const { issueBranch, currentBranch, defaultBranch, trackedChanges, localIssueBranchExists, remoteIssueBranchExists } = preflight;
 
+  if (issueBranch === defaultBranch) {
+    return {
+      ok: false,
+      outcome: "issue-branch-is-default",
+      detail: `issue branch '${issueBranch}' is the default branch`,
+      nextAction: "use a dedicated issue branch name distinct from the default branch",
+      preflight,
+    };
+  }
+
   if (trackedChanges.length > 0) {
     if (options.allowTrackedChanges === true && currentBranch === issueBranch) {
       return {
@@ -369,16 +388,6 @@ export function ensureIssueBranch(repoPath: string, options: EnsureIssueBranchOp
       outcome: "dirty-tracked-unrelated",
       detail: `tracked changes on '${currentBranch ?? "detached HEAD"}' are not an authorized continuation of issue branch '${issueBranch}' (${describeStatusEntries(trackedChanges)})`,
       nextAction: `switch to '${issueBranch}' or preserve the changes in a dedicated worktree before resuming; no reset, stash, or clean was performed`,
-      preflight,
-    };
-  }
-
-  if (issueBranch === defaultBranch) {
-    return {
-      ok: false,
-      outcome: "issue-branch-is-default",
-      detail: `issue branch '${issueBranch}' is the default branch`,
-      nextAction: "use a dedicated issue branch name distinct from the default branch",
       preflight,
     };
   }
@@ -477,7 +486,7 @@ export function assertCommitTargetAllowed(
   return { ok: true, branch: currentBranch, headSha };
 }
 
-function validateExplicitPath(repoPath: string, path: string): void {
+function validateExplicitPath(repoPath: string, path: string): string {
   if (typeof path !== "string" || path.trim() === "" || path.includes("\0")) {
     throw new Error("explicit commit path must be a non-empty file path");
   }
@@ -501,6 +510,7 @@ function validateExplicitPath(repoPath: string, path: string): void {
   if (stat.isDirectory()) {
     throw new Error(`explicit commit paths must name files, not directories: ${path}`);
   }
+  return rel;
 }
 
 export type CommitExplicitPathsOptions = {
@@ -515,11 +525,20 @@ export function commitExplicitPaths(repoPath: string, options: CommitExplicitPat
   if (!guard.ok) throw new Error(guard.detail);
   if (options.paths.length === 0) throw new Error("at least one explicit path is required");
   if (options.message.trim() === "") throw new Error("commit message must be non-empty");
-  for (const path of options.paths) validateExplicitPath(repoPath, path);
+  const normalizedPaths = options.paths.map((path) => validateExplicitPath(repoPath, path));
 
-  gitOrThrow(repoPath, ["add", "--", ...options.paths]);
-  gitOrThrow(repoPath, ["commit", "-m", options.message, "--", ...options.paths]);
-  return gitOrThrow(repoPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  gitOrThrow(repoPath, ["--literal-pathspecs", "add", "--", ...normalizedPaths]);
+  gitOrThrow(repoPath, ["--literal-pathspecs", "commit", "-m", options.message, "--", ...normalizedPaths]);
+  const commitSha = gitOrThrow(repoPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const committedPaths = gitOrThrow(repoPath, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commitSha])
+    .split("\0")
+    .filter(Boolean);
+  const expectedPaths = new Set(normalizedPaths);
+  const unexpectedPaths = committedPaths.filter((path) => !expectedPaths.has(path));
+  if (unexpectedPaths.length > 0) {
+    throw new Error(`commit ${commitSha} included unexpected paths: ${unexpectedPaths.join(", ")}`);
+  }
+  return commitSha;
 }
 
 export type ChangedFile = {
@@ -650,6 +669,7 @@ export function isEvidenceBundleCurrent(bundle: EvidenceBundle, repoPath: string
 }
 
 export type EvidenceDetails = {
+  headSha: string;
   briefWrittenAgainst: string;
   testNodeIds: string;
   verification: string;
@@ -659,7 +679,23 @@ export type EvidenceDetails = {
   additionalLines?: string[];
 };
 
+function validateEvidenceDetailsForHead(bundle: EvidenceBundle, details: EvidenceDetails): void {
+  if (typeof details.headSha !== "string" || !/^[0-9a-f]{40}$/.test(details.headSha.toLowerCase())) {
+    throw new Error("evidence details must carry the 40-character head SHA they were verified against");
+  }
+  if (details.headSha.toLowerCase() !== bundle.headSha.toLowerCase()) {
+    throw new Error(`stale evidence details for head ${details.headSha}: collect fresh verification and test node IDs for settled head ${bundle.headSha}`);
+  }
+  if (typeof details.testNodeIds !== "string" || details.testNodeIds.trim() === "") {
+    throw new Error(`fresh test node IDs are required for head ${bundle.headSha}`);
+  }
+  if (typeof details.verification !== "string" || details.verification.trim() === "") {
+    throw new Error(`fresh verification evidence is required for head ${bundle.headSha}`);
+  }
+}
+
 export function renderEvidenceSection(bundle: EvidenceBundle, details: EvidenceDetails): string {
+  validateEvidenceDetailsForHead(bundle, details);
   const lines = [
     "## Evidence",
     "",

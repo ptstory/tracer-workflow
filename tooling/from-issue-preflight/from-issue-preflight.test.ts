@@ -408,8 +408,9 @@ describe("from-issue preflight", () => {
     });
     expect(sortedChangedPaths(oldBundle.changedFiles)).toEqual(["pre-rebase-only.txt", "shared.txt"]);
     const details = {
+      headSha: oldHead,
       briefWrittenAgainst: "none recorded",
-      testNodeIds: "none; this change has no test exercising it",
+      testNodeIds: `test node IDs verified at pre-rebase head ${oldHead}`,
       verification: `bun test (pre-rebase head ${oldHead})`,
       beforeAfter: "not applicable",
       additionalLines: ["- Harness: test"],
@@ -442,13 +443,30 @@ describe("from-issue preflight", () => {
     expect(newHead).not.toBe(oldHead);
     expect(git(clone, ["diff", "--name-status", "--find-renames", `${rebasedBase.baseRef}...HEAD`])).toBe("M\tshared.txt");
 
-    const regenerated = regeneratePrBodyAfterHistoryChange({
+    expect(() => regeneratePrBodyAfterHistoryChange({
       repoPath: clone,
       issueNumber: 3,
       baseRef: rebasedBase.baseRef,
       defaultBranch: "master",
       previousBody,
       details,
+    })).toThrow(`stale evidence details for head ${oldHead}`);
+    expect(() => renderEvidenceSection(oldBundle, { ...details, headSha: "" }))
+      .toThrow("evidence details must carry the 40-character head SHA");
+
+    const freshDetails = {
+      ...details,
+      headSha: newHead,
+      testNodeIds: `test node IDs verified at settled head ${newHead}`,
+      verification: `bun test (settled head ${newHead})`,
+    };
+    const regenerated = regeneratePrBodyAfterHistoryChange({
+      repoPath: clone,
+      issueNumber: 3,
+      baseRef: rebasedBase.baseRef,
+      defaultBranch: "master",
+      previousBody,
+      details: freshDetails,
     });
     expect(regenerated.previousHeadSha).toBe(oldHead);
     expect(regenerated.previousChangedFilesLine).toContain("pre-rebase-only.txt");
@@ -457,6 +475,9 @@ describe("from-issue preflight", () => {
     expect(regenerated.bundle.changedFilesLine).toBe("- Changed files (final diff): M shared.txt");
     expect(regenerated.body).toContain(`- Head SHA: ${newHead}`);
     expect(regenerated.body).toContain("- Changed files (final diff): M shared.txt");
+    expect(regenerated.body).toContain(`- Verification: bun test (settled head ${newHead})`);
+    expect(regenerated.body).toContain(`- Test node IDs exercising changed paths: test node IDs verified at settled head ${newHead}`);
+    expect(regenerated.body).not.toContain(oldHead);
     expect(regenerated.body).not.toContain("pre-rebase-only.txt");
     expect(regenerated.body).toContain("Closes #3");
     expect(regenerated.body).toContain("## Summary");
@@ -467,6 +488,7 @@ describe("from-issue preflight", () => {
     expect(extractEvidenceHeadSha(regenerated.body)).toBe(newHead);
     expect(isEvidenceBundleCurrent(oldBundle, clone)).toBe(false);
     expect(isEvidenceBundleCurrent(regenerated.bundle, clone)).toBe(true);
+    expect(() => renderEvidenceSection(regenerated.bundle, details)).toThrow(`stale evidence details for head ${oldHead}`);
 
     // Confirm the changed-file list matches the actual final diff independently.
     const independent = git(clone, ["diff", "--name-only", `${rebasedBase.baseRef}...HEAD`]).split(/\r?\n/).filter(Boolean);
@@ -501,6 +523,102 @@ describe("from-issue preflight", () => {
     expect(source).not.toMatch(/(?<!\.)\bexecSync?\b|\bexecFileSync?\b/);
     expect(source).not.toContain("shell: true");
     expect(source).not.toContain("origin/main");
+  });
+
+  test("treats explicit commit paths literally and leaves unrelated matching files untracked", () => {
+    const fixture = createFixture({ defaultBranch: "master" });
+    const { clone } = fixture;
+    const ensured = ensureIssueBranch(clone, { issueNumber: 3, branch: "3-harden" });
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    write(clone, "source*.txt", "intended literal path\n");
+    write(clone, "source-extra.txt", "unrelated untracked file\n");
+    const committed = commitExplicitPaths(clone, {
+      paths: ["source*.txt"],
+      message: "commit only literal wildcard path",
+      defaultBranch: "master",
+      issueBranch: "3-harden",
+    });
+
+    const committedFiles = git(clone, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", committed])
+      .split("\0")
+      .filter(Boolean);
+    expect(committedFiles).toEqual(["source*.txt"]);
+    const status = git(clone, ["status", "--porcelain=v1", "--untracked-files=all"]);
+    expect(status).toContain("?? source-extra.txt");
+    expect(status).not.toContain("source*.txt");
+    expect(readFileSync(join(clone, "source-extra.txt"), "utf8")).toBe("unrelated untracked file\n");
+  });
+
+  test("refuses an authorized dirty continuation when the requested branch is the default branch", () => {
+    const fixture = createFixture({ defaultBranch: "master" });
+    const { clone } = fixture;
+    write(clone, "shared.txt", "local edit on default branch\n");
+    const headBefore = git(clone, ["rev-parse", "HEAD"]);
+    const branchBefore = git(clone, ["symbolic-ref", "--short", "HEAD"]);
+
+    const stopped = ensureIssueBranch(clone, {
+      issueNumber: 3,
+      branch: "master",
+      allowTrackedChanges: true,
+    });
+    expect(stopped.ok).toBe(false);
+    if (!stopped.ok) {
+      expect(stopped.outcome).toBe("issue-branch-is-default");
+      expect(stopped.detail).toContain("is the default branch");
+    }
+
+    const script = fileURLToPath(new URL("./from-issue-preflight.ts", import.meta.url));
+    const cli = spawnSync(process.execPath, [
+      script, "preflight", clone, "--issue", "3", "--branch", "master", "--allow-tracked-changes", "--json",
+    ], { encoding: "utf8", shell: false });
+    expect(cli.status).toBe(1);
+    const cliPayload = JSON.parse(cli.stdout) as { ok: boolean; outcome: string };
+    expect(cliPayload.ok).toBe(false);
+    expect(cliPayload.outcome).toBe("issue-branch-is-default");
+
+    expect(git(clone, ["rev-parse", "HEAD"])).toBe(headBefore);
+    expect(git(clone, ["symbolic-ref", "--short", "HEAD"])).toBe(branchBefore);
+    expect(readFileSync(join(clone, "shared.txt"), "utf8")).toBe("local edit on default branch\n");
+  });
+
+  test("fetches the resolved default-branch tip even when the configured fetch refspec is narrowed", () => {
+    const fixture = createFixture({ defaultBranch: "master" });
+    const { seed, clone } = fixture;
+    const staleBase = git(clone, ["rev-parse", "refs/remotes/origin/master"]);
+
+    git(seed, ["checkout", "-b", "other"]);
+    write(seed, "other.txt", "other branch\n");
+    git(seed, ["add", "--", "other.txt"]);
+    git(seed, ["commit", "-m", "other branch"]);
+    git(seed, ["push", "origin", "other"]);
+    git(seed, ["checkout", "master"]);
+
+    git(clone, ["config", "--unset-all", "remote.origin.fetch"]);
+    git(clone, ["config", "--add", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"]);
+    git(clone, ["fetch", "--prune", "origin"]);
+    expect(git(clone, ["rev-parse", "refs/remotes/origin/master"])).toBe(staleBase);
+
+    write(seed, "advanced.txt", "advance default branch\n");
+    git(seed, ["add", "--", "advanced.txt"]);
+    git(seed, ["commit", "-m", "advance default branch"]);
+    git(seed, ["push", "origin", "master"]);
+    const remoteTip = git(seed, ["rev-parse", "HEAD"]);
+    expect(remoteTip).not.toBe(staleBase);
+
+    const preflight = preflightRepository(clone, { issueNumber: 3, branch: "3-harden" });
+    expect(preflight.defaultBranch).toBe("master");
+    expect(preflight.baseCommit).toBe(remoteTip);
+    expect(git(clone, ["rev-parse", "refs/remotes/origin/master"])).toBe(remoteTip);
+
+    const ensured = ensureIssueBranch(clone, { issueNumber: 3, branch: "3-harden" });
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+    expect(ensured.action).toBe("created");
+    expect(ensured.baseCommit).toBe(remoteTip);
+    expect(ensured.headSha).toBe(remoteTip);
+    expect(git(clone, ["rev-parse", "refs/heads/3-harden"])).toBe(remoteTip);
   });
 
   test("CLI preflight transitions to the issue branch and evidence reports the final diff", () => {

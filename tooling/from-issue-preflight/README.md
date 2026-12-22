@@ -38,7 +38,9 @@ bun tooling/from-issue-preflight/from-issue-preflight.ts evidence <repo> \
   default-branch commits and staging only explicit file paths.
 - `generateEvidenceBundle`, `renderEvidenceSection`, and
   `regeneratePrBodyAfterHistoryChange` for final-diff evidence and PR body
-  regeneration after rebase or conflict resolution.
+  regeneration after rebase or conflict resolution. Evidence details carry the
+  head SHA they were verified against; stale verification or test node IDs from
+  a prior head are rejected until fresh evidence for the settled head is supplied.
 
 Tests use temporary repositories with a bare remote and a non-`main` default
 branch (`master`) and cover dirty tracked stops, interrupted continuations,
