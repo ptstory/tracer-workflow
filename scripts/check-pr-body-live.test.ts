@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { fetchClosingIssueReferences as fetchBoundClosingReferences, fetchIssue } from "./check-pr-body";
 import { eventPullRequestNumber, validateLivePullRequest } from "./check-pr-body-live";
 
 const repository = "ptstory/tracer-workflow";
@@ -73,6 +74,29 @@ describe("event transition coverage", () => {
 });
 
 describe("live PR body and issue linkage", () => {
+  test("uses the actual GitHub issue and closing-reference APIs", async () => {
+    const requests: FetchRequest[] = [];
+    const result = await validateLivePullRequest(241, repository, token, apiUrl, fixtureFetcher({}, requests));
+    expect(result.errors).toEqual([]);
+    const issueRequest = requests.find(({ url }) => url.endsWith("/issues/160"));
+    expect(issueRequest).toBeDefined();
+    const issueResponse = await fetchIssue(160, repository, token, apiUrl, async (input, init) => {
+      expect(String(input)).toBe(`${apiUrl}/repos/${repository}/issues/160`);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+      return new Response(JSON.stringify(issue), { status: 200 });
+    });
+    expect(issueResponse).toEqual(issue);
+    const closingReferences = await fetchBoundClosingReferences(241, repository, token, apiUrl, async (input, init) => {
+      expect(String(input)).toBe(`${apiUrl}/graphql`);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+      return new Response(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: {
+        nodes: [reference],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      } } } } }), { status: 200 });
+    });
+    expect(closingReferences).toEqual([reference]);
+  });
+
   test("passes only after reading live PR metadata, closing references, files, and issue state", async () => {
     const requests: FetchRequest[] = [];
     const result = await validateLivePullRequest(241, repository, token, apiUrl, fixtureFetcher({}, requests));

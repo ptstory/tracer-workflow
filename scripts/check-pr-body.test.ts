@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import { fetchClosingIssueReferences, fetchIssue, fetchPullRequestBody, fetchPullRequestFiles, fetchPullRequestMetadata, isTestFile, validateIssueLinkage, validatePrBody } from "./check-pr-body";
+import { eventPullRequestNumber, validateLivePullRequest } from "./check-pr-body-live";
 
 type PullRequestEvent = {
   pull_request?: { number?: number; head?: { sha?: string } };
 };
+
+void eventPullRequestNumber;
+void validateLivePullRequest;
 
 type ClosingReference = { number: number; repository: { name: string; owner: { login: string } } };
 const linkedIssue: ClosingReference = { number: 160, repository: { name: "tracer-workflow", owner: { login: "ptstory" } } };
@@ -63,6 +67,24 @@ describe("PR body validation", () => {
     expect(errors.every((error) => error.startsWith("Expected: "))).toBe(true);
     expect(errors.every((error) => error.includes("; found: "))).toBe(true);
     expect(errors.every((error) => error.includes("; action: "))).toBe(true);
+  });
+});
+
+describe("pull request review events", () => {
+  test("review transitions are re-resolved to the current pull request, not event body data", async () => {
+    const event = { issue: { number: 241 }, review: { state: "approved" }, pull_request: { number: 241, head: { sha } } };
+    expect(eventPullRequestNumber(event)).toBe(241);
+    const result = await validateLivePullRequest(eventPullRequestNumber(event)!, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async (input) => {
+      if (String(input) === "https://api.github.test/repos/ptstory/tracer-workflow/pulls/241") {
+        return new Response(JSON.stringify({ body: valid, state: "open", draft: false, head: { sha }, base: { repo: { full_name: "ptstory/tracer-workflow" } } }), { status: 200 });
+      }
+      if (String(input) === "https://api.github.test/graphql") {
+        return new Response(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [{ number: 160, repository: { name: "tracer-workflow", owner: { login: "ptstory" } } }], pageInfo: { hasNextPage: false, endCursor: null } } } } } }), { status: 200 });
+      }
+      if (String(input).includes("/pulls/241/files?")) return new Response("[]", { status: 200 });
+      return new Response(JSON.stringify({ number: 160, state: "open", repository_url: "https://api.github.test/repos/ptstory/tracer-workflow" }), { status: 200 });
+    });
+    expect(result.errors).toEqual([]);
   });
 });
 

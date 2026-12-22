@@ -12,7 +12,7 @@ type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function eventPullRequestNumber(event: unknown): number | null {
   if (!event || typeof event !== "object") return null;
-  const record = event as { pull_request?: { number?: unknown }; issue?: { number?: unknown } };
+  const record = event as { pull_request?: { number?: unknown }; issue?: { number?: unknown }; repository?: { full_name?: string } };
   const number = record.pull_request?.number ?? record.issue?.number;
   return typeof number === "number" && Number.isSafeInteger(number) && number > 0 ? number : null;
 }
@@ -61,7 +61,8 @@ async function main(): Promise<void> {
     return;
   }
   const number = eventPullRequestNumber(event);
-  if (!repository || !token || !apiUrl || !/^https?:\/\//.test(apiUrl) || !/^[\w.-]+\/[\w.-]+$/.test(repository) || number === null) {
+  const baseRepository = (event as { repository?: { full_name?: string } }).repository?.full_name;
+  if (!repository || !baseRepository || repository.toLowerCase() !== baseRepository.toLowerCase() || !token || !apiUrl || !/^https?:\/\//.test(apiUrl) || !/^[\w.-]+\/[\w.-]+$/.test(repository) || number === null) {
     console.error("Expected: repository, read-only token, API URL, and PR number; found: missing or malformed input; action: run the trusted PR-body validator from a pull_request or pull_request_review event");
     process.exitCode = 2;
     return;

@@ -5,12 +5,14 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, review_requested, review_request_removed]
   pull_request_review:
     types: [submitted, edited, dismissed]
+  issues:
+    types: [opened, edited, closed, reopened]
   push:
     branches: [main]
 
 jobs:
   pr-body:
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'issues'
     runs-on: ubuntu-latest
     permissions:
       contents: read
