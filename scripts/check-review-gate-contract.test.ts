@@ -71,6 +71,18 @@ describe("semantic test assertion adequacy rules", () => {
     ]);
   });
 
+  test("flags negation of the required outcome-to-assertion mapping", () => {
+    const base = sources();
+    const negatedContract = base.contractText.replace(
+      "then record a compact outcome-to-test/assertion mapping",
+      "then do not record a compact outcome-to-test/assertion mapping",
+    );
+    const issues = validateSemanticTestAdequacyRules(negatedContract, base.promptText);
+    expect(issues.filter((issue) => issue.file === CONTRACT).map((issue) => issue.field)).toEqual([
+      "semantic test adequacy",
+    ]);
+  });
+
   test("flags removal of binding Goal or Scope and weak-acceptance coverage", () => {
     const base = sources();
     const brokenContract = base.contractText.replace(
