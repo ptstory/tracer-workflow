@@ -80,7 +80,7 @@ const SEMANTIC_TEST_ADEQUACY_SNIPPETS = {
     "whether tests establish each binding observable behavioral outcome",
     "including behavior stated in an explicitly binding Goal or Scope even when Acceptance criteria only says that the spec passes",
     "inspect the relevant test setup and actual assertions",
-    "record a compact outcome-to-test/assertion mapping in the existing Spec review prose",
+    "then record a compact outcome-to-test/assertion mapping in the existing Spec review prose",
     "Ask whether the assertion would fail if the required behavior were a no-op or incorrect.",
     "A test name, green run, count, mocked success, UI echo, or author claim is not proof",
     "an assertion observing the persisted listing or an equivalent independent result",
