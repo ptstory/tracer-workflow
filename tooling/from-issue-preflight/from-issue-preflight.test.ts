@@ -534,21 +534,35 @@ describe("from-issue preflight", () => {
 
     write(clone, "source*.txt", "intended literal path\n");
     write(clone, "source-extra.txt", "unrelated untracked file\n");
+    write(clone, " lead.txt", "leading whitespace filename\n");
+    write(clone, " lead-extra.txt", "unrelated leading whitespace file\n");
     const committed = commitExplicitPaths(clone, {
-      paths: ["source*.txt"],
-      message: "commit only literal wildcard path",
+      paths: ["source*.txt", " lead.txt"],
+      message: "commit only literal wildcard and leading-whitespace paths",
       defaultBranch: "master",
       issueBranch: "3-harden",
     });
 
-    const committedFiles = git(clone, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", committed])
-      .split("\0")
-      .filter(Boolean);
-    expect(committedFiles).toEqual(["source*.txt"]);
-    const status = git(clone, ["status", "--porcelain=v1", "--untracked-files=all"]);
-    expect(status).toContain("?? source-extra.txt");
-    expect(status).not.toContain("source*.txt");
+    expect(committed).toBe(git(clone, ["rev-parse", "HEAD"]));
+    const committedTree = run(
+      "git",
+      ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", committed],
+      clone,
+    );
+    expect(committedTree.status).toBe(0);
+    const committedFiles = committedTree.stdout.split("\0").filter(Boolean);
+    expect(committedFiles.sort()).toEqual([" lead.txt", "source*.txt"].sort());
+    const status = run(
+      "git",
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      clone,
+    );
+    expect(status.status).toBe(0);
+    expect(status.stdout.split("\0").filter(Boolean).sort()).toEqual(
+      ["??  lead-extra.txt", "?? source-extra.txt"].sort(),
+    );
     expect(readFileSync(join(clone, "source-extra.txt"), "utf8")).toBe("unrelated untracked file\n");
+    expect(readFileSync(join(clone, " lead-extra.txt"), "utf8")).toBe("unrelated leading whitespace file\n");
   });
 
   test("refuses an authorized dirty continuation when the requested branch is the default branch", () => {

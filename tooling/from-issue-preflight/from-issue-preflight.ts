@@ -50,10 +50,14 @@ export function git(repoPath: string, args: string[]): GitResult {
   return { ok: result.status === 0, status: result.status, stdout, stderr, args };
 }
 
-function gitOrThrow(repoPath: string, args: string[]): string {
+function gitOrThrowRaw(repoPath: string, args: string[]): string {
   const result = git(repoPath, args);
   if (!result.ok) throw new GitCommandError(result.args, result.status, result.stderr, result.stdout);
-  return result.stdout.trim();
+  return result.stdout;
+}
+
+function gitOrThrow(repoPath: string, args: string[]): string {
+  return gitOrThrowRaw(repoPath, args).trim();
 }
 
 function validatePositiveInteger(value: number, label: string): void {
@@ -530,7 +534,7 @@ export function commitExplicitPaths(repoPath: string, options: CommitExplicitPat
   gitOrThrow(repoPath, ["--literal-pathspecs", "add", "--", ...normalizedPaths]);
   gitOrThrow(repoPath, ["--literal-pathspecs", "commit", "-m", options.message, "--", ...normalizedPaths]);
   const commitSha = gitOrThrow(repoPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const committedPaths = gitOrThrow(repoPath, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commitSha])
+  const committedPaths = gitOrThrowRaw(repoPath, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commitSha])
     .split("\0")
     .filter(Boolean);
   const expectedPaths = new Set(normalizedPaths);
@@ -572,7 +576,7 @@ export function parseNameStatusZ(output: string): ChangedFile[] {
 export function collectFinalDiffFiles(repoPath: string, baseRef: string, headRef = "HEAD"): ChangedFile[] {
   validateRevision(baseRef, "baseRef");
   validateRevision(headRef, "headRef");
-  const output = gitOrThrow(repoPath, [
+  const output = gitOrThrowRaw(repoPath, [
     "diff",
     "--no-ext-diff",
     "--name-status",
