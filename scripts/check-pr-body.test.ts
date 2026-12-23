@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
-import { fetchPullRequestBody, fetchPullRequestFiles, isTestFile, validatePrBody } from "./check-pr-body";
+import { fetchClosingIssueReferences, fetchIssue, fetchPullRequestBody, fetchPullRequestFiles, fetchPullRequestMetadata, isTestFile, validateIssueLinkage, validatePrBody } from "./check-pr-body";
+import { eventPullRequestNumber, validateLivePullRequest } from "./check-pr-body-live";
 
 type PullRequestEvent = {
   pull_request?: { number?: number; head?: { sha?: string } };
 };
+
+void eventPullRequestNumber;
+void validateLivePullRequest;
+
+type ClosingReference = { number: number; repository: { name: string; owner: { login: string } } };
+const linkedIssue: ClosingReference = { number: 160, repository: { name: "tracer-workflow", owner: { login: "ptstory" } } };
+const issueRecord = { number: 160, state: "open", repository_url: "https://api.github.test/repos/ptstory/tracer-workflow" };
 
 const sha = "a".repeat(40);
 const valid = `Closes #160
@@ -59,6 +67,24 @@ describe("PR body validation", () => {
     expect(errors.every((error) => error.startsWith("Expected: "))).toBe(true);
     expect(errors.every((error) => error.includes("; found: "))).toBe(true);
     expect(errors.every((error) => error.includes("; action: "))).toBe(true);
+  });
+});
+
+describe("pull request review events", () => {
+  test("review transitions are re-resolved to the current pull request, not event body data", async () => {
+    const event = { issue: { number: 241 }, review: { state: "approved" }, pull_request: { number: 241, head: { sha } } };
+    expect(eventPullRequestNumber(event)).toBe(241);
+    const result = await validateLivePullRequest(eventPullRequestNumber(event)!, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async (input) => {
+      if (String(input) === "https://api.github.test/repos/ptstory/tracer-workflow/pulls/241") {
+        return new Response(JSON.stringify({ body: valid, state: "open", draft: false, head: { sha }, base: { repo: { full_name: "ptstory/tracer-workflow" } } }), { status: 200 });
+      }
+      if (String(input) === "https://api.github.test/graphql") {
+        return new Response(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [{ number: 160, repository: { name: "tracer-workflow", owner: { login: "ptstory" } } }], pageInfo: { hasNextPage: false, endCursor: null } } } } } }), { status: 200 });
+      }
+      if (String(input).includes("/pulls/241/files?")) return new Response("[]", { status: 200 });
+      return new Response(JSON.stringify({ number: 160, state: "open", repository_url: "https://api.github.test/repos/ptstory/tracer-workflow" }), { status: 200 });
+    });
+    expect(result.errors).toEqual([]);
   });
 });
 
@@ -204,6 +230,71 @@ describe("real response line", () => {
     expect(validatePrBody(withLine("- Real response: unverified"), sha, [])).toEqual([message("unverified")]);
     expect(validatePrBody(withLine("- Real response: unverified:   "), sha, [])).toEqual([message("unverified:")]);
     expect(validatePrBody(withLine("- Real response: tested against the synthetic fixture"), sha, [])).toEqual([message("tested against the synthetic fixture")]);
+  });
+});
+
+describe("closing issue validation", () => {
+  test("accepts one live open same-repository issue", async () => {
+    const calls: number[] = [];
+    expect(await validateIssueLinkage("Closes #160", [linkedIssue], "ptstory/tracer-workflow", async (number) => {
+      calls.push(number);
+      return issueRecord;
+    })).toEqual([]);
+    expect(calls).toEqual([160]);
+  });
+
+  test("rejects missing, extra, foreign, closed, and PR-number targets without unsafe lookup", async () => {
+    const noLookup = async () => { throw new Error("unexpected issue lookup"); };
+    expect((await validateIssueLinkage("Related to #160", [linkedIssue], "ptstory/tracer-workflow", noLookup)).join(" ")).toContain("one unambiguous");
+    expect((await validateIssueLinkage("Closes #160\\nThis fixes #161", [linkedIssue, { ...linkedIssue, number: 161 }], "ptstory/tracer-workflow", noLookup)).join(" ")).toContain("ambiguous");
+    expect((await validateIssueLinkage("Closes other/repo#160", [{ ...linkedIssue, repository: { name: "repo", owner: { login: "other" } } }], "ptstory/tracer-workflow", noLookup)).join(" ")).toContain("unsupported");
+    expect((await validateIssueLinkage("Resolves https://github.com/ptstory/tracer-workflow/pull/160", [linkedIssue], "ptstory/tracer-workflow", noLookup)).join(" ")).toContain("malformed");
+    expect((await validateIssueLinkage("Closes #160", [linkedIssue], "ptstory/tracer-workflow", async () => ({ ...issueRecord, state: "closed" }))).join(" ")).toContain("state is closed");
+    expect((await validateIssueLinkage("Closes #160", [linkedIssue], "ptstory/tracer-workflow", async () => ({ ...issueRecord, pull_request: { url: "https://api.github.test/repos/ptstory/tracer-workflow/pulls/160" } }))).join(" ")).toContain("identifies a pull request");
+  });
+
+  test("reports 404, 403, rate limit, network, and malformed issue lookups", async () => {
+    for (const status of [403, 404, 429]) {
+      await expect(fetchIssue(160, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async () => new Response("no", { status })))
+        .rejects.toThrow(`found: HTTP ${status}`);
+    }
+    await expect(fetchIssue(160, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async () => { throw new Error("offline"); }))
+      .rejects.toThrow("found: request failed");
+    await expect(fetchIssue(160, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async () => new Response(JSON.stringify({ number: 160 }), { status: 200 })))
+      .rejects.toThrow("found: response is malformed");
+    const unavailable = await validateIssueLinkage("Closes #160", [linkedIssue], "ptstory/tracer-workflow", async () => { throw new Error("Expected: HTTP 200 for issue ptstory/tracer-workflow#160; found: HTTP 403"); });
+    expect(unavailable.join(" ")).toContain("HTTP 403");
+  });
+});
+
+describe("live PR metadata and closing references", () => {
+  test("fetches draft, state, head, and base repository from live PR metadata", async () => {
+    const metadata = await fetchPullRequestMetadata(241, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async () => new Response(JSON.stringify({
+      body: valid,
+      state: "open",
+      draft: true,
+      head: { sha },
+      base: { repo: { full_name: "ptstory/tracer-workflow" } },
+    }), { status: 200 }));
+    expect(metadata).toEqual({ body: valid, headSha: sha, state: "open", draft: true, baseRepository: "ptstory/tracer-workflow" });
+  });
+
+  test("paginates the actual GitHub closing references and fails closed on API errors", async () => {
+    const requests: RequestInit[] = [];
+    const page = (nodes: ClosingReference[], hasNextPage: boolean, endCursor: string | null) => ({
+      data: { repository: { pullRequest: { closingIssuesReferences: { nodes, pageInfo: { hasNextPage, endCursor } } } } },
+    });
+    const responses = [page([linkedIssue], true, "cursor-1"), page([], false, null)];
+    const references = await fetchClosingIssueReferences(241, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async (_input, init) => {
+      requests.push(init ?? {});
+      return new Response(JSON.stringify(responses[requests.length - 1]), { status: 200 });
+    });
+    expect(references).toEqual([linkedIssue]);
+    expect(requests).toHaveLength(2);
+    expect(JSON.parse(String(requests[1].body)).variables.cursor).toBe("cursor-1");
+    expect(new Headers(requests[0].headers).get("Authorization")).toBe("Bearer test-token");
+    await expect(fetchClosingIssueReferences(241, "ptstory/tracer-workflow", "test-token", "https://api.github.test", async () => new Response("no", { status: 403 })))
+      .rejects.toThrow("found: HTTP 403");
   });
 });
 

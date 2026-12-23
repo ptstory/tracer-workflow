@@ -130,6 +130,89 @@ next-action: gh pr ready 123
 - next eligible ready-for-agent issue
 ```
 
+## needs-fix (scope gap)
+
+```verdict
+## review-gate: needs-fix
+
+head-sha: 89abcdef0123456789abcdef0123456789abcdef
+review-round: 0
+reviewed-files: 3
+blocking-set: src/partial.ts
+next-action: from-pr-review https://github.com/ptstory/tracer-workflow/pull/456
+
+### Standards
+- No blocking findings.
+
+### Spec
+- [high] [fix-now] src/partial.ts — the live issue requires persisted updates, but the diff changes only the preview response; the named test asserts the echoed value and never observes persisted state.
+
+### Merge preconditions
+- head is still 89abcdef0123456789abcdef0123456789abcdef
+- the binding issue's unmet acceptance criterion must be implemented or the PR must be re-scoped before retaining a closer
+
+### Merge Danger
+
+Door: two-way
+
+Blast Radius: a scope mismatch cannot auto-close the governing issue.
+
+### Docs
+
+No documentation change is required for this sample verdict.
+
+### Post-merge
+- confirm Closes #312 closed the issue after the scope gap is resolved
+
+### Fixer handoff
+- repository: ptstory/tracer-workflow
+- issue: #312 https://github.com/ptstory/tracer-workflow/issues/312
+- PR: #456 https://github.com/ptstory/tracer-workflow/pull/456
+- harness: <adopter-selected harness>
+- model: <model from the authoritative runtime-routing source>
+- reasoning effort: High
+- session: fresh
+- diagnosis:
+  - src/partial.ts — fundamental-semantic — criterion: persisted updates
+- substantive failed heads: 1
+- routing rationale: the adopter's authoritative runtime-routing source
+```
+
+## needs-human (scope authority conflict)
+
+```verdict
+## review-gate: needs-human
+
+head-sha: 0123456789abcdef0123456789abcdef01234567
+review-round: 0
+reviewed-files: 4
+blocking-set:
+next-action: gh pr view 123 --web
+
+### Standards
+- No blocking findings.
+
+### Spec
+- [high] [needs-human] issue body and durable brief — their binding scope conflicts on whether this parent acceptance criterion is required; the reviewer cannot choose which authority governs.
+
+### Merge preconditions
+- head is still 0123456789abcdef0123456789abcdef01234567
+- owner must resolve the issue/brief scope conflict before another review
+
+### Merge Danger
+
+Door: two-way
+
+Blast Radius: resolving scope authority may change the PR's acceptance criteria.
+
+### Docs
+
+No documentation change is required for this sample verdict.
+
+### Post-merge
+- not applicable until the owner resolves the binding-scope conflict
+```
+
 ## needs-fix
 
 ```verdict
@@ -168,6 +251,41 @@ rebaseline: yes
   - src/auth.ts — implementation-defect — "missing auth guard on write path" (Standards)
 - substantive failed heads: 1
 - routing rationale: the reviewer's authoritative adopter-specific runtime-routing source
+```
+
+## blocked (unverifiable governing issue)
+
+```verdict
+## review-gate: blocked
+
+head-sha: 0123456789abcdef0123456789abcdef01234567
+review-round: 0
+reviewed-files: 4
+blocking-set:
+next-action: gh api repos/ptstory/tracer-workflow/pulls/123
+
+### Standards
+- No blocking findings.
+
+### Spec
+- [high] [needs-human] PR binding — the live closing-reference connection or issue metadata could not be read, so the governing scope cannot be established.
+
+### Merge preconditions
+- head is still 0123456789abcdef0123456789abcdef01234567
+- retry `gh api repos/ptstory/tracer-workflow/pulls/123` and `gh api repos/ptstory/tracer-workflow/issues/<n>` read-only calls; do not infer linkage from body prose
+
+### Merge Danger
+
+Door: two-way
+
+Blast Radius: no issue may be closed until live linkage is verifiable.
+
+### Docs
+
+No documentation change is required for this sample verdict.
+
+### Post-merge
+- not applicable while governing issue evidence is unavailable
 ```
 
 ## needs-fix (routing source unavailable)

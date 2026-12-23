@@ -19,8 +19,8 @@ type BodyClosingReference = { issueNumber: number; repository: string };
 
 function parseBodyClosingReferences(body: string, repository: string): ParsedBodyReferences {
   const references: BodyClosingReference[] = [];
-  const pattern = /^\s*(?:Fixes|Closes|Resolves):?\s+(?:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+))?#(\d+)\s*$/i;
   let fence: { character: string; length: number } | null = null;
+  const lines: string[] = [];
   for (const line of body.split(/\r?\n/)) {
     const trimmedLine = line.trim();
     const fenceMarker = trimmedLine.match(/^(`{3,}|~{3,})/);
@@ -32,19 +32,29 @@ function parseBodyClosingReferences(body: string, repository: string): ParsedBod
       fence = { character: fenceMarker[1][0], length: fenceMarker[1].length };
       continue;
     }
-    const match = trimmedLine.match(pattern);
-    if (match) {
-      const ownerRepository = match[1] ?? repository;
-      const issueNumber = Number(match[2]);
-      if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
-        return { kind: "malformed", detail: "pull request body contains an invalid closing issue number" };
-      }
-      references.push({ issueNumber, repository: ownerRepository });
-      continue;
-    }
-    if (/^(?:Fixes|Closes|Resolves)\b/i.test(trimmedLine)) return { kind: "malformed", detail: `unrecognized closing reference line: ${trimmedLine}` };
+    if (/^\s*>/.test(line) || /^\s*(?:example|for example|e\.g\.)\s*:/i.test(line)) continue;
+    lines.push(line.replace(/`[^`]*`/g, ""));
   }
   if (fence) return { kind: "malformed", detail: "pull request body contains an unclosed fenced code block" };
+
+  const text = lines.join("\n");
+  const keywordPattern = /\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\b\s*:?\s+/gi;
+  const targetPattern = /^(?:https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/(issues|pull)\/(\d+)|([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)|#(\d+))/i;
+  for (const match of text.matchAll(keywordPattern)) {
+    const remainder = text.slice(match.index! + match[0].length);
+    const target = remainder.match(targetPattern);
+    if (!target) {
+      const lineRemainder = remainder.split("\n", 1)[0];
+      return { kind: "malformed", detail: `unrecognized closing reference near ${match[0].trim()}${lineRemainder ? ` ${lineRemainder}` : ""}` };
+    }
+    const suffix = remainder.slice(target[0].length, target[0].length + 1);
+    if (/[A-Za-z0-9_/#]/.test(suffix)) return { kind: "malformed", detail: `unrecognized closing reference target ${target[0]}` };
+    const issueNumber = Number(target[4] ?? target[7] ?? target[8]);
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) return { kind: "malformed", detail: "pull request body contains an invalid closing issue number" };
+    if (target[3]?.toLowerCase() === "pull") return { kind: "malformed", detail: `closing target ${target[0]} is a pull request, not an issue` };
+    const ownerRepository = target[1] && target[2] ? `${target[1]}/${target[2]}` : target[5] && target[6] ? `${target[5]}/${target[6]}` : repository;
+    references.push({ issueNumber, repository: ownerRepository });
+  }
   return { kind: "valid", references };
 }
 
