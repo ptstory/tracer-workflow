@@ -29,4 +29,6 @@ test("requires structured exception category, evidence, and authorization in bot
   expect(issueExceptionContractIssues(current.contract, current.prompt, current.body)).toEqual([]);
   const broken = current.contract.replace("authorization: <trusted GitHub approval/comment/incident record URL>", "authorization: <optional>");
   expect(issueExceptionContractIssues(broken, current.prompt, current.body).filter(({ file }) => file.endsWith("verdict-contract.md"))).toHaveLength(1);
+  const noCapabilityBoundary = current.contract.replace("If the active review surface cannot inspect the issue, PR files/diff, or trusted approval record, classify the exception `blocked` or `needs-human`; never pass based on author text.", "Assume the review surface reads all records.");
+  expect(issueExceptionContractIssues(noCapabilityBoundary, current.prompt, current.body).filter(({ file }) => file.endsWith("verdict-contract.md"))).toHaveLength(1);
 });

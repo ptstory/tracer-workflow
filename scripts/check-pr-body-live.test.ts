@@ -65,9 +65,12 @@ function fixtureFetcher(fixture: Fixture, requests: FetchRequest[]) {
 }
 
 describe("event transition coverage", () => {
-  test("resolves pull-request and review events to the same live PR number", () => {
+  test("resolves pull-request, review, and PR-linked workflow events only", () => {
     expect(eventPullRequestNumber({ pull_request: { number: 241 } })).toBe(241);
-    expect(eventPullRequestNumber({ issue: { number: 241 }, review: { state: "approved" } })).toBe(241);
+    expect(eventPullRequestNumber({ workflow_run: { pull_requests: [{ number: 241 }] } })).toBe(241);
+    expect(eventPullRequestNumber({ workflow_run: { pull_requests: [] }, after: "b".repeat(40) })).toBeNull();
+    expect(eventPullRequestNumber({ issue: { number: 241, pull_request: { url: "https://api.github.test/pulls/241" } } })).toBeNull();
+    expect(eventPullRequestNumber({ issue: { number: 241 } })).toBeNull();
     expect(eventPullRequestNumber({ issue: { number: "241" } })).toBeNull();
     expect(eventPullRequestNumber(null)).toBeNull();
   });

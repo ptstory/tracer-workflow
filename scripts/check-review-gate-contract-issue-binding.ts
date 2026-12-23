@@ -26,6 +26,9 @@ const exceptionRequirements = [
   "Missing, stale, untrusted, inaccessible, mismatched, or ambiguous evidence",
   "Material policy documentation, including this issue's workflow changes, is not trivial documentation.",
   "A valid exception changes neither the verdict schema nor merge authorization",
+  "If the active review surface cannot inspect the issue, PR files/diff, or trusted approval record, classify the exception `blocked` or `needs-human`",
+  "The reviewer must make positive and negative exception decisions from accessible independent evidence",
+  "Repository-local documentation or CLI checks cannot prove another review surface ran those live reads",
 ];
 
 export function issueBindingContractIssues(contractText: string, promptText: string): ContractIssue[] {
