@@ -976,8 +976,8 @@ esac
 function initPolicyRepo(directory: string, repo: string, branch: string): void {
   initGitFixture(directory, branch);
   execFileSync("git", ["-C", directory, "remote", "set-url", "origin", `https://github.com/${repo}.git`]);
-  execFileSync("git", ["-C", directory, "update-ref", "refs/remotes/origin/main", "HEAD"]);
-  execFileSync("git", ["-C", directory, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  execFileSync("git", ["-C", directory, "update-ref", `refs/remotes/origin/${branch}`, "HEAD"]);
+  execFileSync("git", ["-C", directory, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`]);
 }
 
 function writePolicyGhStub(
