@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -435,7 +435,10 @@ describe("persistence", () => {
         ],
       }];
       writeFileSync(ghPath, `#!/bin/sh
-printf '%s\\n' '${JSON.stringify(persistedPullRequest)}'
+case "$*" in
+  *"actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' '{"value":"reviewer"}' ;;
+  *) printf '%s\\n' '${JSON.stringify(persistedPullRequest)}' ;;
+esac
 `);
       writeFileSync(crushPath, `#!/bin/sh\nprintf '%s\\n' '{"meta":{"cost":0.2},"messages":[{"role":"user","text":"assistant-secret"},{"role":"assistant","model":"model-a","created":"2026-10-01T10:00:00Z","parts":[{"type":"tool_call","name":"bash","payload":"tool-secret"}]}]}'\n`);
       chmodSync(ghPath, 0o755);
@@ -537,6 +540,186 @@ printf '%s\\n' '${JSON.stringify(persistedPullRequest)}'
         expect(readFileSync(`${selectedCall}.args`, "utf8").trim()).toBe("session show session-1 --json");
         expect(readFileSync(`${selectedCall}.cwd`, "utf8").trim()).toBe(realpathSync(repository));
         expect(existsSync(`${unusedCall}.args`)).toBe(false);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("sync resolves trusted reviewer logins once per repository and keeps each repository isolated", () => {
+    const root = mkdtempSync(join(tmpdir(), "model-telemetry-repo-policy-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const firstRepository = join(root, "first-repository");
+    const firstSecondRepository = join(root, "first-second-repository");
+    const secondRepository = join(root, "second-repository");
+    const telemetryRoot = join(root, "telemetry");
+    const lookupLog = join(root, "policy-lookups.log");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      initPolicyRepo(firstRepository, "sample-owner/example", "feature-one");
+      initPolicyRepo(firstSecondRepository, "sample-owner/example", "feature-two");
+      initPolicyRepo(secondRepository, "unrelated-owner/foreign", "feature-three");
+      const firstHead = execFileSync("git", ["-C", firstRepository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const firstSecondHead = execFileSync("git", ["-C", firstSecondRepository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const secondHead = execFileSync("git", ["-C", secondRepository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const pullRequest = (headSha: string, number: number, branch: string) => samplePullRequest({
+        number,
+        headRefOid: headSha,
+        headRefName: branch,
+        comments: [{ author: { login: "reviewer" }, createdAt: "2026-11-01T10:05:00Z", body: verdictBody({ headSha, round: 0 }).replace("/pull/12", `/pull/${number}`) }],
+      });
+      writePolicyGhStub(bin, {
+        "sample-owner/example": { policy: "reviewer", pullRequests: [pullRequest(firstHead, 12, "feature-one"), pullRequest(firstSecondHead, 13, "feature-two")] },
+        "unrelated-owner/foreign": { policy: "other", pullRequests: [pullRequest(secondHead, 14, "feature-three")] },
+      }, lookupLog, {
+        pullRequests: [
+          pullRequest(firstHead, 12, "feature-one"),
+          pullRequest(firstSecondHead, 13, "feature-two"),
+          pullRequest(secondHead, 14, "feature-three"),
+        ],
+      });
+      writeCrushStub(bin, {
+        "policy-session-first": { messages: [{ role: "assistant", model: "model-a", created: "2026-11-01T10:00:00Z" }] },
+        "policy-session-first-two": { messages: [{ role: "assistant", model: "model-c", created: "2026-11-01T10:01:00Z" }] },
+        "policy-session-second": { messages: [{ role: "assistant", model: "model-b", created: "2026-11-01T10:02:00Z" }] },
+      });
+      const environment = {
+        ...process.env,
+        HOME: home,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+        TRACER_REVIEWER_LOGINS: "reviewer",
+      };
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-first", "--cwd", firstRepository], { cwd: firstRepository, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-first-two", "--cwd", firstSecondRepository], { cwd: firstSecondRepository, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-second", "--cwd", secondRepository], { cwd: secondRepository, env: environment });
+      const firstSync = spawnSync("bun", [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(firstSync.status).toBe(0);
+      const firstReviews = readJsonlRecords(join(telemetryRoot, "reviews.jsonl"));
+      expect(readAttemptRecords(telemetryRoot).map(({ repo, branch, headSha, prNumber }) => [repo, branch, headSha, prNumber])).toEqual([
+        ["sample-owner/example", "feature-one", firstHead, 12],
+        ["sample-owner/example", "feature-two", firstSecondHead, 13],
+        ["unrelated-owner/foreign", "feature-three", secondHead, 14],
+      ]);
+      expect(firstReviews.map(({ repo, prNumber, headSha }) => [repo, prNumber, headSha]).sort()).toEqual([
+        ["sample-owner/example", 12, firstHead],
+        ["sample-owner/example", 13, firstSecondHead],
+      ].sort());
+      expect(readAttemptRecords(telemetryRoot)).toHaveLength(3);
+      expect(existsSync(lookupLog) ? readFileSync(lookupLog, "utf8").trim().split("\n").sort() : []).toEqual([
+        "sample-owner/example",
+        "unrelated-owner/foreign",
+      ]);
+      const firstReviewLedger = readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8");
+      const secondSync = spawnSync("bun", [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(secondSync.status).toBe(0);
+      expect(readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8")).toBe(firstReviewLedger);
+      expect(readFileSync(lookupLog, "utf8").trim().split("\n").sort()).toEqual([
+        "sample-owner/example",
+        "sample-owner/example",
+        "unrelated-owner/foreign",
+        "unrelated-owner/foreign",
+      ]);
+      const emptyPolicySync = spawnSync("bun", [telemetryCli, "sync"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...environment, TRACER_REVIEWER_LOGINS: "" },
+      });
+      expect(emptyPolicySync.status).toBe(0);
+      expect(emptyPolicySync.stderr).toContain("preserving prior review telemetry and syncing attempts only");
+      expect(readFileSync(join(telemetryRoot, "reviews.jsonl"), "utf8")).toBe(firstReviewLedger);
+      expect(readAttemptRecords(telemetryRoot)).toHaveLength(3);
+      expect(readFileSync(lookupLog, "utf8").trim().split("\n").sort()).toEqual([
+        "sample-owner/example",
+        "sample-owner/example",
+        "unrelated-owner/foreign",
+        "unrelated-owner/foreign",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("sync preserves review rows on failed or malformed policy lookups and uses ptstory only for a missing variable", () => {
+    const root = mkdtempSync(join(tmpdir(), "model-telemetry-policy-errors-"));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const malformedRepository = join(root, "malformed-repository");
+    const failedRepository = join(root, "failed-repository");
+    const emptyRepository = join(root, "empty-repository");
+    const missingRepository = join(root, "missing-repository");
+    const telemetryRoot = join(root, "telemetry");
+    const lookupLog = join(root, "policy-lookups.log");
+    try {
+      mkdirSync(home);
+      mkdirSync(bin);
+      mkdirSync(telemetryRoot);
+      initPolicyRepo(malformedRepository, "sample-owner/example", "issue-malformed");
+      initPolicyRepo(failedRepository, "unrelated-owner/foreign", "issue-failed");
+      initPolicyRepo(emptyRepository, "empty-owner/empty", "issue-empty");
+      initPolicyRepo(missingRepository, "fallback-owner/fallback", "issue-missing");
+      const headFor = (repository: string) => execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const pullRequest = (headSha: string, login: string, headRefName: string) => samplePullRequest({
+        headRefOid: headSha,
+        headRefName,
+        comments: [{ author: { login }, createdAt: "2026-11-01T10:05:00Z", body: verdictBody({ headSha, round: 0 }) }],
+      });
+      writePolicyGhStub(bin, {
+        "sample-owner/example": { policy: "malformed", pullRequests: [pullRequest(headFor(malformedRepository), "reviewer", "issue-malformed")] },
+        "unrelated-owner/foreign": { policy: "forbidden", pullRequests: [pullRequest(headFor(failedRepository), "reviewer", "issue-failed")] },
+        "empty-owner/empty": { policy: "empty", pullRequests: [pullRequest(headFor(emptyRepository), "reviewer", "issue-empty")] },
+        "fallback-owner/fallback": { policy: "missing", pullRequests: [pullRequest(headFor(missingRepository), "ptstory", "issue-missing")] },
+      }, lookupLog);
+      writeCrushStub(bin, {
+        "policy-session-malformed": { messages: [{ role: "assistant", model: "model-a", created: "2026-11-01T10:00:00Z", text: "private-prompt-sentinel" }] },
+        "policy-session-failed": { messages: [{ role: "assistant", model: "model-b", created: "2026-11-01T10:01:00Z" }] },
+        "policy-session-empty": { messages: [{ role: "assistant", model: "model-d", created: "2026-11-01T10:02:00Z" }] },
+        "policy-session-missing": { messages: [{ role: "assistant", model: "model-c", created: "2026-11-01T10:03:00Z" }] },
+      });
+      const priorReviews = [
+        review({ repo: "sample-owner/example", headSha: "c".repeat(40), commentedAt: "2026-10-01T10:05:00Z" }),
+        review({ repo: "unrelated-owner/foreign", headSha: "d".repeat(40), commentedAt: "2026-10-01T10:06:00Z" }),
+        review({ repo: "empty-owner/empty", headSha: "e".repeat(40), commentedAt: "2026-10-01T10:07:00Z" }),
+      ];
+      writeFileSync(join(telemetryRoot, "reviews.jsonl"), priorReviews.map((row) => JSON.stringify(row)).join("\n") + "\n");
+      const environment = {
+        ...process.env,
+        HOME: home,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+        TRACER_REVIEWER_LOGINS: "reviewer",
+      };
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-malformed", "--cwd", malformedRepository], { cwd: malformedRepository, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-failed", "--cwd", failedRepository], { cwd: failedRepository, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-empty", "--cwd", emptyRepository], { cwd: emptyRepository, env: environment });
+      execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-missing", "--cwd", missingRepository], { cwd: missingRepository, env: environment });
+      const result = spawnSync("bun", [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("sample-owner/example");
+      expect(result.stderr).toContain("unrelated-owner/foreign");
+      expect(result.stderr).toContain("empty-owner/empty");
+      expect(result.stderr).not.toContain("fake-token-value");
+      const syncedReviews = readJsonlRecords(join(telemetryRoot, "reviews.jsonl"));
+      expect(syncedReviews.slice(0, 3)).toEqual(priorReviews);
+      expect(syncedReviews.slice(3)).toMatchObject([{
+        repo: "fallback-owner/fallback",
+        headSha: headFor(missingRepository),
+        reviewer: { provider: "unknown", model: "unknown", effort: "unknown", surface: "unknown" },
+        commentedAt: "2026-11-01T10:05:00Z",
+      }]);
+      expect(readAttemptRecords(telemetryRoot)).toHaveLength(4);
+      expect(existsSync(lookupLog) ? readFileSync(lookupLog, "utf8").trim().split("\n").sort() : []).toEqual([
+        "empty-owner/empty",
+        "fallback-owner/fallback",
+        "sample-owner/example",
+        "unrelated-owner/foreign",
+      ]);
+      for (const path of [join(telemetryRoot, "attempts.jsonl"), join(telemetryRoot, "reviews.jsonl")]) {
+        const ledger = readFileSync(path, "utf8");
+        expect(ledger).not.toContain("private-prompt-sentinel");
+        expect(ledger).not.toContain("fake-token-value");
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -772,6 +955,7 @@ function writeGhStub(
     ghPath,
     `#!/bin/sh
 case "$*" in
+  *"actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' "{\\"value\\":\\"$TRACER_REVIEWER_LOGINS\\"}" ;;
   *"pr list"*) ${lookupResponse(lookupOverrides.branch, pullRequests)} ;;
   *"pr view"*)
     case "$*" in
@@ -786,6 +970,48 @@ ${repoDefaults}  *"api repos/"*) printf '%s\\n' '${defaultBranch ?? ""}' ;;
 esac
 `,
   );
+  chmodSync(ghPath, 0o755);
+}
+
+function initPolicyRepo(directory: string, repo: string, branch: string): void {
+  initGitFixture(directory, branch);
+  execFileSync("git", ["-C", directory, "remote", "set-url", "origin", `https://github.com/${repo}.git`]);
+  execFileSync("git", ["-C", directory, "update-ref", `refs/remotes/origin/${branch}`, "HEAD"]);
+  execFileSync("git", ["-C", directory, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`]);
+}
+
+function writePolicyGhStub(
+  bin: string,
+  repositories: Record<string, { policy: "reviewer" | "other" | "malformed" | "forbidden" | "empty" | "missing"; pullRequests: unknown[] }>,
+
+  lookupLog: string,
+  base?: { pullRequests: unknown[] },
+): void {
+  const cases = Object.entries(repositories).map(([repo, fixture]) => {
+    const encodedPulls = JSON.stringify(fixture.pullRequests);
+    const policy = fixture.policy === "reviewer"
+      ? `printf '%s\\n' '{"value":"reviewer"}'`
+      : fixture.policy === "other"
+        ? `printf '%s\\n' '{"value":"other"}'`
+        : fixture.policy === "malformed"
+          ? `printf '%s\\n' '{malformed-policy'`
+          : fixture.policy === "forbidden"
+            ? `printf '%s\\n' 'fake-token-value lookup denied' >&2; exit 1`
+            : fixture.policy === "empty"
+              ? `printf '%s\\n' '{"value":""}'`
+              : `printf '%s\\n' 'GraphQL: Resource not accessible by integration (HTTP 404)' >&2; exit 1`;
+    const pullLists = fixture.pullRequests.map((pullRequest) => {
+      const pull = pullRequest as { headRefName?: string };
+      return `  *"pr list"*"${repo}"*"${pull.headRefName}"*"--json"*) printf '%s\\n' '${JSON.stringify([pullRequest])}' ;;\n`;
+    }).join("");
+    return `  *"repos/${repo}/actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' '${repo}' >> '${lookupLog}'; ${policy} ;;\n` +
+      `${pullLists}` +
+      `  *"pr view"*"${repo}"*) printf '%s\\n' 'null' ;;\n` +
+      `  *"api repos/${repo} "*) printf '%s\\n' 'main' ;;\n`;
+  }).join("");
+  const ghPath = join(bin, "gh");
+  const baseList = base ? `  *"pr list"*) printf '%s\\n' '${JSON.stringify(base.pullRequests)}' ;;\n` : "";
+  writeFileSync(ghPath, `#!/bin/sh\ncase "$*" in\n${cases}${baseList}  *"issue view"*) printf '%s\\n' 'OPEN' ;;\n  *"commits/"*) printf '%s\\n' '[]' ;;\n  *) exit 1 ;;\nesac\n`);
   chmodSync(ghPath, 0o755);
 }
 
