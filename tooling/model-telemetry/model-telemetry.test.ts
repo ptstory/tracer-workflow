@@ -436,7 +436,7 @@ describe("persistence", () => {
       }];
       writeFileSync(ghPath, `#!/bin/sh
 case "$*" in
-  *"actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' '{"value":"reviewer"}' ;;
+  *"actions/variables?per_page=100 --paginate --slurp"*) printf '%s\\n' '[{"total_count":1,"variables":[{"name":"TRACER_REVIEWER_LOGINS","value":"reviewer"}]}]' ;;
   *) printf '%s\\n' '${JSON.stringify(persistedPullRequest)}' ;;
 esac
 `);
@@ -642,7 +642,7 @@ esac
     }
   });
 
-  test("sync preserves review rows on failed or malformed policy lookups and uses ptstory only for a missing variable", () => {
+  test.each(["denied", "ambiguous", "incomplete"] as const)("sync keeps prior reviews on %s lookup and trusts ptstory only for confirmed absence", (failure) => {
     const root = mkdtempSync(join(tmpdir(), "model-telemetry-policy-errors-"));
     const home = join(root, "home");
     const bin = join(root, "bin");
@@ -668,7 +668,7 @@ esac
       });
       writePolicyGhStub(bin, {
         "sample-owner/example": { policy: "malformed", pullRequests: [pullRequest(headFor(malformedRepository), "reviewer", "issue-malformed")] },
-        "unrelated-owner/foreign": { policy: "forbidden", pullRequests: [pullRequest(headFor(failedRepository), "reviewer", "issue-failed")] },
+        "unrelated-owner/foreign": { policy: failure, pullRequests: [pullRequest(headFor(failedRepository), "ptstory", "issue-failed")] },
         "empty-owner/empty": { policy: "empty", pullRequests: [pullRequest(headFor(emptyRepository), "reviewer", "issue-empty")] },
         "fallback-owner/fallback": { policy: "missing", pullRequests: [pullRequest(headFor(missingRepository), "ptstory", "issue-missing")] },
       }, lookupLog);
@@ -678,9 +678,10 @@ esac
         "policy-session-empty": { messages: [{ role: "assistant", model: "model-d", created: "2026-11-01T10:02:00Z" }] },
         "policy-session-missing": { messages: [{ role: "assistant", model: "model-c", created: "2026-11-01T10:03:00Z" }] },
       });
+      const { reviewer: _reviewer, ...legacyReview } = review({ repo: "unrelated-owner/foreign", headSha: "d".repeat(40), commentedAt: "2026-10-01T10:06:00Z" });
       const priorReviews = [
         review({ repo: "sample-owner/example", headSha: "c".repeat(40), commentedAt: "2026-10-01T10:05:00Z" }),
-        review({ repo: "unrelated-owner/foreign", headSha: "d".repeat(40), commentedAt: "2026-10-01T10:06:00Z" }),
+        legacyReview,
         review({ repo: "empty-owner/empty", headSha: "e".repeat(40), commentedAt: "2026-10-01T10:07:00Z" }),
       ];
       writeFileSync(join(telemetryRoot, "reviews.jsonl"), priorReviews.map((row) => JSON.stringify(row)).join("\n") + "\n");
@@ -689,6 +690,7 @@ esac
         HOME: home,
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+        TRACER_OPENCODE_STORE: join(root, "missing.db"),
         TRACER_REVIEWER_LOGINS: "reviewer",
       };
       execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-malformed", "--cwd", malformedRepository], { cwd: malformedRepository, env: environment });
@@ -697,10 +699,12 @@ esac
       execFileSync("bun", [telemetryCli, "mark", "--session", "policy-session-missing", "--cwd", missingRepository], { cwd: missingRepository, env: environment });
       const result = spawnSync("bun", [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
       expect(result.status).toBe(0);
-      expect(result.stderr).toContain("sample-owner/example");
-      expect(result.stderr).toContain("unrelated-owner/foreign");
-      expect(result.stderr).toContain("empty-owner/empty");
-      expect(result.stderr).not.toContain("fake-token-value");
+      const failureReason = failure === "incomplete" ? "malformed" : "lookup";
+      expect(result.stderr.trim().split("\n").sort()).toEqual([
+        "warning: could not resolve TRACER_REVIEWER_LOGINS for empty-owner/empty (empty); preserving prior review telemetry for that repository",
+        "warning: could not resolve TRACER_REVIEWER_LOGINS for sample-owner/example (malformed); preserving prior review telemetry for that repository",
+        `warning: could not resolve TRACER_REVIEWER_LOGINS for unrelated-owner/foreign (${failureReason}); preserving prior review telemetry for that repository`,
+      ]);
       const syncedReviews = readJsonlRecords(join(telemetryRoot, "reviews.jsonl"));
       expect(syncedReviews.slice(0, 3)).toEqual(priorReviews);
       expect(syncedReviews.slice(3)).toMatchObject([{
@@ -716,11 +720,16 @@ esac
         "sample-owner/example",
         "unrelated-owner/foreign",
       ]);
-      for (const path of [join(telemetryRoot, "attempts.jsonl"), join(telemetryRoot, "reviews.jsonl")]) {
-        const ledger = readFileSync(path, "utf8");
+      const paths = ["attempts.jsonl", "reviews.jsonl", "review-sessions.jsonl"].map((name) => join(telemetryRoot, name));
+      const ledgers = paths.map((path) => readFileSync(path, "utf8"));
+      for (const ledger of ledgers) {
         expect(ledger).not.toContain("private-prompt-sentinel");
         expect(ledger).not.toContain("fake-token-value");
       }
+      const repeated = spawnSync("bun", [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(repeated.status).toBe(0);
+      expect(repeated.stderr).toBe(result.stderr);
+      expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(ledgers);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -955,7 +964,7 @@ function writeGhStub(
     ghPath,
     `#!/bin/sh
 case "$*" in
-  *"actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' "{\\"value\\":\\"$TRACER_REVIEWER_LOGINS\\"}" ;;
+  *"actions/variables?per_page=100 --paginate --slurp"*) printf '%s\\n' "[{\\"total_count\\":1,\\"variables\\":[{\\"name\\":\\"TRACER_REVIEWER_LOGINS\\",\\"value\\":\\"$TRACER_REVIEWER_LOGINS\\"}]}]" ;;
   *"pr list"*) ${lookupResponse(lookupOverrides.branch, pullRequests)} ;;
   *"pr view"*)
     case "$*" in
@@ -982,29 +991,33 @@ function initPolicyRepo(directory: string, repo: string, branch: string): void {
 
 function writePolicyGhStub(
   bin: string,
-  repositories: Record<string, { policy: "reviewer" | "other" | "malformed" | "forbidden" | "empty" | "missing"; pullRequests: unknown[] }>,
-
+  repositories: Record<string, { policy: "reviewer" | "other" | "malformed" | "denied" | "ambiguous" | "incomplete" | "empty" | "missing"; pullRequests: unknown[] }>,
   lookupLog: string,
   base?: { pullRequests: unknown[] },
 ): void {
   const cases = Object.entries(repositories).map(([repo, fixture]) => {
-    const encodedPulls = JSON.stringify(fixture.pullRequests);
-    const policy = fixture.policy === "reviewer"
-      ? `printf '%s\\n' '{"value":"reviewer"}'`
-      : fixture.policy === "other"
-        ? `printf '%s\\n' '{"value":"other"}'`
-        : fixture.policy === "malformed"
-          ? `printf '%s\\n' '{malformed-policy'`
-          : fixture.policy === "forbidden"
-            ? `printf '%s\\n' 'fake-token-value lookup denied' >&2; exit 1`
-            : fixture.policy === "empty"
-              ? `printf '%s\\n' '{"value":""}'`
-              : `printf '%s\\n' 'GraphQL: Resource not accessible by integration (HTTP 404)' >&2; exit 1`;
+    const variable = { name: "TRACER_REVIEWER_LOGINS", value: fixture.policy === "empty" ? "" : fixture.policy };
+    const unrelated = { name: "UNRELATED", value: "fake-token-value" };
+    const page = (total_count: number, variables: typeof variable[]) => ({ total_count, variables });
+    const listing = {
+      reviewer: JSON.stringify([page(2, [unrelated]), page(2, [variable])]),
+      other: JSON.stringify([page(1, [variable])]),
+      empty: JSON.stringify([page(1, [variable])]),
+      missing: JSON.stringify([page(1, [unrelated])]),
+      incomplete: JSON.stringify([page(2, [unrelated])]),
+      malformed: "{malformed-policy",
+      denied: null,
+      ambiguous: null,
+    }[fixture.policy];
+    const denial = fixture.policy === "denied" ? "Resource not accessible by integration" : "Not Found";
+    const failure = `printf '%s\\n' '{"message":"${denial}","status":"404","detail":"fake-token-value"}'; printf '%s\\n' 'gh: ${denial} (HTTP 404)' >&2; exit 1`;
+    const policy = listing === null ? failure : `printf '%s\\n' '${listing}'`;
     const pullLists = fixture.pullRequests.map((pullRequest) => {
       const pull = pullRequest as { headRefName?: string };
       return `  *"pr list"*"${repo}"*"${pull.headRefName}"*"--json"*) printf '%s\\n' '${JSON.stringify([pullRequest])}' ;;\n`;
     }).join("");
-    return `  *"repos/${repo}/actions/variables/TRACER_REVIEWER_LOGINS"*) printf '%s\\n' '${repo}' >> '${lookupLog}'; ${policy} ;;\n` +
+    return `  *"repos/${repo}/actions/variables?per_page=100 --paginate --slurp"*) printf '%s\\n' '${repo}' >> '${lookupLog}'; ${policy} ;;\n` +
+      `  *"repos/${repo}/actions/variables/TRACER_REVIEWER_LOGINS"*) ${failure} ;;\n` +
       `${pullLists}` +
       `  *"pr view"*"${repo}"*) printf '%s\\n' 'null' ;;\n` +
       `  *"api repos/${repo} "*) printf '%s\\n' 'main' ;;\n`;
