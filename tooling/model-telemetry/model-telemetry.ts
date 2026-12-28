@@ -66,15 +66,54 @@ function arg(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-function safeExec(command: string, args: string[], cwd: string): string | null {
+const MAX_SUBPROCESS_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+type ExecFailureReason = "output limit exceeded" | "executable missing" | "nonzero exit code";
+type CommandResult = { ok: true; output: string } | { ok: false; reason: ExecFailureReason };
+
+function execFailureReason(error: unknown): ExecFailureReason {
+  const failure = error as { code?: unknown; errno?: unknown; status?: unknown; signal?: unknown };
+  if (failure?.code === "ENOBUFS" || failure?.errno === "ENOBUFS") return "output limit exceeded";
+  if (typeof failure?.status === "number" || typeof failure?.signal === "string") return "nonzero exit code";
+  return "executable missing";
+}
+
+function runExec(command: string, args: string[], cwd: string): CommandResult {
   try {
-    return execFileSync(command, args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    return {
+      ok: true,
+      output: execFileSync(command, args, {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: MAX_SUBPROCESS_OUTPUT_BYTES,
+      }).trim(),
+    };
+  } catch (error) {
+    return { ok: false, reason: execFailureReason(error) };
+  }
+}
+
+function safeExec(command: string, args: string[], cwd: string): string | null {
+  const result = runExec(command, args, cwd);
+  return result.ok ? result.output : null;
+}
+
+type CrushReadResult =
+  | { ok: true; session: CrushSession }
+  | { ok: false; reason: ExecFailureReason | "invalid JSON" };
+
+function readCrushSession(command: string, sessionId: string, cwd: string): CrushReadResult {
+  const result = runExec(command, ["session", "show", sessionId, "--json"], cwd);
+  if (!result.ok) return result;
+  try {
+    const parsed = JSON.parse(result.output) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, reason: "invalid JSON" };
+    }
+    return { ok: true, session: parsed as CrushSession };
   } catch {
-    return null;
+    return { ok: false, reason: "invalid JSON" };
   }
 }
 
@@ -829,6 +868,7 @@ function readReviewerPolicy(repo: string): ReviewerPolicy {
   const result = spawnSync("gh", ["api", `repos/${repo}/actions/variables?per_page=100`, "--paginate", "--slurp"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: MAX_SUBPROCESS_OUTPUT_BYTES,
   });
   if (result.status !== 0) return { status: "failed", reason: "lookup" };
 
@@ -912,22 +952,20 @@ function sync(): SyncResult {
   };
 
   const seenAttemptKeys = new Set<string>();
+  let unreadableCrushSessions = 0;
   for (const marker of markers) {
     const crushKey = `crush:${marker.sessionId}`;
     seenAttemptKeys.add(crushKey);
-    const raw = safeExec(
-      crush,
-      ["session", "show", marker.sessionId, "--json"],
-      markerExecCwd(marker),
-    );
-    if (!raw) {
+    const result = readCrushSession(crush, marker.sessionId, markerExecCwd(marker));
+    if (!result.ok) {
+      unreadableCrushSessions += 1;
       const previous = previousAttempts.get(crushKey);
       if (previous) attempts.push(previous);
-      else process.stderr.write(`warning: could not read Crush session ${marker.sessionId} in ${marker.cwd}\n`);
+      process.stderr.write(`warning: could not read Crush session ${marker.sessionId} in ${marker.cwd}: ${result.reason}\n`);
       continue;
     }
 
-    const session = JSON.parse(raw) as CrushSession;
+    const session = result.session;
     const metrics = allowlistedSessionFields(session, marker.configuredModel);
     const reviewer = marker.role === "reviewer";
     const useLocalEvidence = existsSync(marker.cwd) && checkoutBelongsToRepo(marker.cwd, marker.repo);
@@ -1034,6 +1072,9 @@ function sync(): SyncResult {
   process.stdout.write(
     `Synced ${implementers.length} attempt(s), ${reviews.length} Review Gate event(s)${reviewerNote}.\n`,
   );
+  if (unreadableCrushSessions > 0) {
+    process.stdout.write(`Unreadable sessions: ${unreadableCrushSessions}\n`);
+  }
   return { attempts: implementers, reviews: reviews.map(normalizeReviewEvent), reviewSessions };
 }
 

@@ -761,6 +761,276 @@ esac
   });
 });
 
+describe("Crush sync read limits and failures", () => {
+  function setup(prefix: string) {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const telemetryRoot = join(root, "telemetry");
+    mkdirSync(home);
+    mkdirSync(bin);
+    mkdirSync(repository);
+    initGitFixture(repository, "issue-331");
+    writeGhStub(bin, []);
+    const environment = {
+      ...process.env,
+      HOME: home,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+      TRACER_REVIEWER_LOGINS: "reviewer",
+      TRACER_OPENCODE_STORE: join(root, "missing.db"),
+    };
+    return { root, home, bin, repository, telemetryRoot, environment };
+  }
+
+  function writeCrushProgram(bin: string, source: string): void {
+    const program = join(bin, "crush-program.mjs");
+    writeFileSync(program, source);
+    const crushPath = join(bin, "crush");
+    writeFileSync(crushPath, `#!/bin/sh\nexec '${process.execPath}' '${program}' "$@"\n`);
+    chmodSync(crushPath, 0o755);
+  }
+
+  function markCrush(environment: NodeJS.ProcessEnv, repository: string, sessionId: string): void {
+    execFileSync(process.execPath, [telemetryCli, "mark"], {
+      cwd: repository,
+      env: { ...environment, CRUSH_SESSION_ID: sessionId, CRUSH_CWD: repository },
+    });
+  }
+
+  const failingCrushPrograms: Record<string, { reason: string; body: string }> = {
+    "output over the new limit": {
+      reason: "output limit exceeded",
+      body: `process.stdout.on("error", () => {});
+  process.stderr.on("error", () => {});
+  process.stderr.write("crush-stderr-marker-over-limit\\n");
+  const pad = "x".repeat(17 * 1024 * 1024);
+  process.stdout.write(JSON.stringify({ marker: "crush-stdout-marker-over-limit", meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-over-limit", text: pad }] }));`,
+    },
+    "nonzero exit": {
+      reason: "nonzero exit code",
+      body: `process.stderr.write("crush-stderr-marker-nonzero\\n");
+  process.stdout.write("crush-stdout-marker-nonzero\\n");
+  process.exit(7);`,
+    },
+    "invalid JSON": {
+      reason: "invalid JSON",
+      body: `process.stderr.write("crush-stderr-marker-invalid-json\\n");
+  process.stdout.write('{"marker":"crush-stdout-marker-invalid-json","messages":[bad');`,
+    },
+  };
+
+  function crushProgramForBadAndHealthy(badBody: string): string {
+    return `const id = process.argv.at(-2);
+if (id === "bad") {
+  ${badBody}
+} else if (id === "healthy") {
+  process.stdout.write(JSON.stringify({ meta: { cost: 0.1 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-healthy" }] }));
+} else {
+  process.exit(1);
+}
+`;
+  }
+
+  test("records a Crush session whose valid JSON is over 1,048,576 bytes", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-large-session-");
+    try {
+      writeCrushProgram(
+        bin,
+        `const pad = "x".repeat(1_100_000);
+process.stdout.write(JSON.stringify({ meta: { cost: 0.2, prompt_tokens: 1200, completion_tokens: 50, total_tokens: 1300 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-big", provider: "provider-a", text: pad }] }));
+`,
+      );
+      markCrush(environment, repository, "big-session");
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        sessionId: "big-session",
+        harness: "crush",
+        observedModel: { status: "known", value: "model-big" },
+      });
+      expect(result.stdout).toContain("Synced 1 attempt(s)");
+      expect(result.stderr).not.toContain("could not read Crush session");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("links a PR from a gh pr view response over 1,048,576 bytes", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-large-pr-view-");
+    try {
+      const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const pullRequest = samplePullRequest({ number: 12, headRefOid: head, body: "x".repeat(1_100_000) });
+      const prViewPath = join(root, "pr-view.json");
+      writeFileSync(prViewPath, JSON.stringify(pullRequest));
+      expect(readFileSync(prViewPath).length).toBeGreaterThan(1_048_576);
+      const ghPath = join(bin, "gh");
+      writeFileSync(ghPath, `#!/bin/sh
+case "$*" in
+  *"pr view 12 "*) cat '${prViewPath}' ;;
+  *"pr list"*) printf '%s\\n' '[]' ;;
+  *"commits/"*) printf '%s\\n' '[{"number":12,"headSha":"${head}"}]' ;;
+  *) printf '%s\\n' '[]' ;;
+esac
+`);
+      chmodSync(ghPath, 0o755);
+      writeCrushProgram(bin, `process.stdout.write(JSON.stringify({ meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-a" }] }));\n`);
+      markCrush(environment, repository, "linked-session");
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ sessionId: "linked-session", prNumber: 12, repo: "sample-owner/example" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.each(Object.keys(failingCrushPrograms))("reports a distinct reason for %s while other sessions still sync", (label) => {
+    const fixture = failingCrushPrograms[label]!;
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-reason-");
+    try {
+      writeCrushProgram(bin, crushProgramForBadAndHealthy(fixture.body));
+      markCrush(environment, repository, "bad");
+      markCrush(environment, repository, "healthy");
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("warning: could not read Crush session bad in ");
+      expect(result.stderr).toContain(`: ${fixture.reason}\n`);
+      expect(result.stdout).toContain("Synced 1 attempt(s)");
+      expect(result.stdout).toContain("Unreadable sessions: 1");
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        sessionId: "healthy",
+        observedModel: { status: "known", value: "model-healthy" },
+      });
+      expect(result.stderr).not.toContain("crush-stdout-marker");
+      expect(result.stderr).not.toContain("crush-stderr-marker");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports a missing executable while an OpenCode session still syncs", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-missing-exe-");
+    try {
+      const storePath = join(root, "opencode.db");
+      const model = { id: "oc-model", providerID: "oc-provider", variant: "low" };
+      writeOpenCodeFixture(storePath, {
+        sessions: [{ id: "opencode-healthy", directory: repository, model }],
+        messages: [{ id: "oc-m1", sessionId: "opencode-healthy", type: "assistant", seq: 1, timeCreated: BASE_TIME, data: { model } }],
+      });
+      markCrush(environment, repository, "missing-crush");
+      const emptyBin = join(root, "empty-bin");
+      mkdirSync(emptyBin);
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...environment, TRACER_OPENCODE_STORE: storePath, PATH: emptyBin },
+      });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("warning: could not read Crush session missing-crush in ");
+      expect(result.stderr).toContain(": executable missing\n");
+      expect(result.stdout).toContain("Unreadable sessions: 1");
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records.map((record) => [record.sessionId, record.harness])).toEqual([["opencode-healthy", "opencode"]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps session output and stderr marker text out of warnings and ledgers", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-marker-leak-");
+    try {
+      const markers = [
+        "crush-stdout-marker-over-limit",
+        "crush-stderr-marker-over-limit",
+        "crush-stdout-marker-nonzero",
+        "crush-stderr-marker-nonzero",
+        "crush-stdout-marker-invalid-json",
+        "crush-stderr-marker-invalid-json",
+        "crush-stdout-marker-healthy",
+        "crush-stderr-marker-healthy",
+      ];
+      writeCrushProgram(
+        bin,
+        `const id = process.argv.at(-2);
+const markers = ${JSON.stringify(markers)};
+if (id === "over-limit") {
+  process.stdout.on("error", () => {});
+  process.stderr.on("error", () => {});
+  process.stderr.write(markers[1] + "\\n");
+  const pad = "x".repeat(17 * 1024 * 1024);
+  process.stdout.write(JSON.stringify({ marker: markers[0], meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-over", text: pad }] }));
+} else if (id === "nonzero") {
+  process.stderr.write(markers[3] + "\\n");
+  process.stdout.write(markers[2] + "\\n");
+  process.exit(9);
+} else if (id === "invalid-json") {
+  process.stderr.write(markers[5] + "\\n");
+  process.stdout.write(markers[4] + " {\\"messages\\": [not-json");
+} else if (id === "healthy") {
+  process.stderr.write(markers[7] + "\\n");
+  process.stdout.write(JSON.stringify({ meta: { cost: 0.1 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-healthy", text: markers[6] }] }));
+} else {
+  process.exit(1);
+}
+`,
+      );
+      for (const id of ["over-limit", "nonzero", "invalid-json", "healthy"]) markCrush(environment, repository, id);
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain(": output limit exceeded\n");
+      expect(result.stderr).toContain(": nonzero exit code\n");
+      expect(result.stderr).toContain(": invalid JSON\n");
+      expect(result.stdout).toContain("Synced 1 attempt(s)");
+      expect(result.stdout).toContain("Unreadable sessions: 3");
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records.map((record) => record.sessionId)).toEqual(["healthy"]);
+      const ledgers = recursiveFiles(telemetryRoot).map((path) => readFileSync(path, "utf8"));
+      const combined = [result.stdout, result.stderr, ...ledgers].join("\n");
+      expect(combined).toContain("model-healthy");
+      for (const marker of markers) expect(combined).not.toContain(marker);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps an earlier ledger record when its session becomes unreadable", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-keep-previous-");
+    try {
+      writeCrushProgram(
+        bin,
+        `process.stdout.write(JSON.stringify({ meta: { cost: 0.3 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "earlier-model" }] }));\n`,
+      );
+      markCrush(environment, repository, "kept");
+      const first = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(first.status).toBe(0);
+      const firstLedger = readFileSync(join(telemetryRoot, "attempts.jsonl"), "utf8");
+      const original = readAttemptRecords(telemetryRoot);
+      expect(original).toHaveLength(1);
+      expect(original[0]).toMatchObject({
+        sessionId: "kept",
+        observedModel: { status: "known", value: "earlier-model" },
+      });
+
+      writeCrushProgram(bin, `process.stdout.write("not JSON");\n`);
+      const second = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(second.status).toBe(0);
+      expect(second.stderr).toContain("warning: could not read Crush session kept in ");
+      expect(second.stderr).toContain(": invalid JSON\n");
+      expect(second.stdout).toContain("Unreadable sessions: 1");
+      expect(readFileSync(join(telemetryRoot, "attempts.jsonl"), "utf8")).toBe(firstLedger);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("report", () => {
   test("includes failures without a linked PR in the unsuccessful session total", () => {
     const root = mkdtempSync(join(tmpdir(), "model-telemetry-report-"));
