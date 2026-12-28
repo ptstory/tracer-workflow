@@ -66,12 +66,15 @@ function arg(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
+const MAX_SUBPROCESS_OUTPUT_BYTES = 16 * 1024 * 1024;
+
 function safeExec(command: string, args: string[], cwd: string): string | null {
   try {
     return execFileSync(command, args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: MAX_SUBPROCESS_OUTPUT_BYTES,
     }).trim();
   } catch {
     return null;

@@ -761,6 +761,101 @@ esac
   });
 });
 
+describe("Crush sync read limits and failures", () => {
+  function setup(prefix: string) {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const repository = join(root, "repository");
+    const telemetryRoot = join(root, "telemetry");
+    mkdirSync(home);
+    mkdirSync(bin);
+    mkdirSync(repository);
+    initGitFixture(repository, "issue-331");
+    writeGhStub(bin, []);
+    const environment = {
+      ...process.env,
+      HOME: home,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      TRACER_MODEL_TELEMETRY_ROOT: telemetryRoot,
+      TRACER_REVIEWER_LOGINS: "reviewer",
+      TRACER_OPENCODE_STORE: join(root, "missing.db"),
+    };
+    return { root, home, bin, repository, telemetryRoot, environment };
+  }
+
+  function writeCrushProgram(bin: string, source: string): void {
+    const program = join(bin, "crush-program.mjs");
+    writeFileSync(program, source);
+    const crushPath = join(bin, "crush");
+    writeFileSync(crushPath, `#!/bin/sh\nexec '${process.execPath}' '${program}' "$@"\n`);
+    chmodSync(crushPath, 0o755);
+  }
+
+  function markCrush(environment: NodeJS.ProcessEnv, repository: string, sessionId: string): void {
+    execFileSync(process.execPath, [telemetryCli, "mark"], {
+      cwd: repository,
+      env: { ...environment, CRUSH_SESSION_ID: sessionId, CRUSH_CWD: repository },
+    });
+  }
+
+  test("records a Crush session whose valid JSON is over 1,048,576 bytes", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-large-session-");
+    try {
+      writeCrushProgram(
+        bin,
+        `const pad = "x".repeat(1_100_000);
+process.stdout.write(JSON.stringify({ meta: { cost: 0.2, prompt_tokens: 1200, completion_tokens: 50, total_tokens: 1300 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-big", provider: "provider-a", text: pad }] }));
+`,
+      );
+      markCrush(environment, repository, "big-session");
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        sessionId: "big-session",
+        harness: "crush",
+        observedModel: { status: "known", value: "model-big" },
+      });
+      expect(result.stdout).toContain("Synced 1 attempt(s)");
+      expect(result.stderr).not.toContain("could not read Crush session");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("links a PR from a gh pr view response over 1,048,576 bytes", () => {
+    const { root, bin, repository, telemetryRoot, environment } = setup("crush-large-pr-view-");
+    try {
+      const head = execFileSync("git", ["-C", repository, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const pullRequest = samplePullRequest({ number: 12, headRefOid: head, body: "x".repeat(1_100_000) });
+      const prViewPath = join(root, "pr-view.json");
+      writeFileSync(prViewPath, JSON.stringify(pullRequest));
+      expect(readFileSync(prViewPath).length).toBeGreaterThan(1_048_576);
+      const ghPath = join(bin, "gh");
+      writeFileSync(ghPath, `#!/bin/sh
+case "$*" in
+  *"pr view 12 "*) cat '${prViewPath}' ;;
+  *"pr list"*) printf '%s\\n' '[]' ;;
+  *"commits/"*) printf '%s\\n' '[{"number":12,"headSha":"${head}"}]' ;;
+  *) printf '%s\\n' '[]' ;;
+esac
+`);
+      chmodSync(ghPath, 0o755);
+      writeCrushProgram(bin, `process.stdout.write(JSON.stringify({ meta: { cost: 0.2 }, messages: [{ role: "assistant", created: "2026-10-01T10:00:00Z", model: "model-a" }] }));\n`);
+      markCrush(environment, repository, "linked-session");
+      const result = spawnSync(process.execPath, [telemetryCli, "sync"], { cwd: root, encoding: "utf8", env: environment });
+      expect(result.status).toBe(0);
+      const records = readAttemptRecords(telemetryRoot);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ sessionId: "linked-session", prNumber: 12, repo: "sample-owner/example" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("report", () => {
   test("includes failures without a linked PR in the unsuccessful session total", () => {
     const root = mkdtempSync(join(tmpdir(), "model-telemetry-report-"));
