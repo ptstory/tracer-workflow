@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -31,7 +31,6 @@ import {
   summarizeAttemptSessions,
   summarizeReviewsByReviewer,
   unsuccessfulSessionSummary,
-  trustedReviewerLogins,
   validateAllowanceObservation,
   type AllowanceObservation,
   type AttemptRecord,
@@ -824,6 +823,43 @@ function codexAttempt(marker: CodexMarker, previous: AttemptRecord | undefined):
 }
 
 type SyncResult = { attempts: AttemptRecord[]; reviews: ReviewEvent[]; reviewSessions: AttemptRecord[] };
+type ReviewerPolicy = { status: "trusted"; logins: Set<string> } | { status: "failed"; reason: "lookup" | "malformed" | "empty" };
+
+function readReviewerPolicy(repo: string): ReviewerPolicy {
+  const result = spawnSync("gh", ["api", `repos/${repo}/actions/variables?per_page=100`, "--paginate", "--slurp"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status !== 0) return { status: "failed", reason: "lookup" };
+
+  const malformed = { status: "failed", reason: "malformed" } as const;
+  try {
+    const pages = JSON.parse(result.stdout) as Array<{ total_count: number; variables: Array<{ name: string; value: string }> }>;
+    if (!Array.isArray(pages) || pages.length === 0) return malformed;
+    const total = pages[0]?.total_count;
+    if (!Number.isSafeInteger(total) || total < 0) return malformed;
+
+    const names = new Set<string>();
+    let value: string | undefined;
+    for (const page of pages) {
+      if (page?.total_count !== total || !Array.isArray(page.variables)) return malformed;
+      for (const variable of page.variables) {
+        if (typeof variable?.name !== "string" || !/^[A-Z_][A-Z0-9_]*$/i.test(variable.name) || typeof variable.value !== "string") return malformed;
+        const name = variable.name.toUpperCase();
+        if (names.has(name)) return malformed;
+        names.add(name);
+        if (name === "TRACER_REVIEWER_LOGINS") value = variable.value;
+      }
+    }
+    if (names.size !== total) return malformed;
+    if (value === undefined) return { status: "trusted", logins: new Set(["ptstory"]) };
+
+    const logins = new Set(value.split(",").map((login) => login.trim().toLowerCase()).filter(Boolean));
+    return logins.size > 0 ? { status: "trusted", logins } : { status: "failed", reason: "empty" };
+  } catch {
+    return malformed;
+  }
+}
 
 function sync(): SyncResult {
   const crush = crushExecutable();
@@ -839,19 +875,26 @@ function sync(): SyncResult {
       .filter((record) => record.harness === "codex" && record.codexMarkerId)
       .map((record) => [record.codexMarkerId!, record]),
   );
-  const previousReviews = readJsonl<ReviewEvent>(REVIEWS_PATH).map(normalizeReviewEvent);
+  const previousReviews = readJsonl<ReviewEvent>(REVIEWS_PATH);
   const previousAllowanceObservations = readJsonl<AllowanceObservation>(ALLOWANCE_PATH);
   const markers = readdirSync(MARKERS_DIR)
     .filter((name) => name.endsWith(".json"))
     .sort()
     .map((name) => JSON.parse(readFileSync(join(MARKERS_DIR, name), "utf8")) as SessionMarker);
 
-  let allowlist: Set<string>;
-  try {
-    allowlist = trustedReviewerLogins();
-  } catch {
-    allowlist = new Set();
-  }
+  const attemptsOnly = process.env.TRACER_REVIEWER_LOGINS === "";
+  const policies = new Map<string, ReviewerPolicy>();
+  const reviewerPolicy = (repo: string): ReviewerPolicy => {
+    const key = repo.toLowerCase();
+    const cached = policies.get(key);
+    if (cached) return cached;
+    const policy = readReviewerPolicy(repo);
+    policies.set(key, policy);
+    if (policy.status === "failed") {
+      process.stderr.write(`warning: could not resolve TRACER_REVIEWER_LOGINS for ${repo} (${policy.reason}); preserving prior review telemetry for that repository\n`);
+    }
+    return policy;
+  };
   const attempts: AttemptRecord[] = [];
   const reviewsByPr = new Map<string, ReviewEvent[]>();
   for (const review of previousReviews) {
@@ -861,9 +904,11 @@ function sync(): SyncResult {
     reviewsByPr.set(key, list);
   }
   const recordReviews = (repo: string | null, pr: PRInfo | null): void => {
-    if (!repo || !pr || allowlist.size === 0) return;
+    if (attemptsOnly || !repo || !pr) return;
+    const policy = reviewerPolicy(repo);
+    if (policy.status === "failed") return;
     const key = `${repo}#${pr.number}`;
-    reviewsByPr.set(key, reviewEvents(repo, pr.number, pr.comments ?? [], allowlist));
+    reviewsByPr.set(key, reviewEvents(repo, pr.number, pr.comments ?? [], policy.logins));
   };
 
   const seenAttemptKeys = new Set<string>();
@@ -964,7 +1009,7 @@ function sync(): SyncResult {
     recordReviews(result.attempt.repo, result.pr);
   }
 
-  if (allowlist.size === 0) {
+  if (attemptsOnly) {
     process.stderr.write(
       "warning: TRACER_REVIEWER_LOGINS is empty; preserving prior review telemetry and syncing attempts only\n",
     );
@@ -989,7 +1034,7 @@ function sync(): SyncResult {
   process.stdout.write(
     `Synced ${implementers.length} attempt(s), ${reviews.length} Review Gate event(s)${reviewerNote}.\n`,
   );
-  return { attempts: implementers, reviews, reviewSessions };
+  return { attempts: implementers, reviews: reviews.map(normalizeReviewEvent), reviewSessions };
 }
 
 function number(value: number | null): string {
