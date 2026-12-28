@@ -2,28 +2,36 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   push:
     branches: [main]
 
 jobs:
   pr-body:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.pull_requests[0] != null)
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
+      issues: read
     steps:
-      - name: Checkout PR code
+      - name: Checkout PR validator source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Validate PR body
+      - name: Validate live PR body and issue linkage
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun scripts/check-pr-body.ts
+        run: bun scripts/check-pr-body-live.ts
 
   test:
     if: github.event_name == 'pull_request' || github.event_name == 'push'

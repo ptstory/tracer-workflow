@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
+import { issueBindingContractIssues, issueExceptionContractIssues } from "./check-review-gate-contract-issue-binding";
 import { buildGateFindingLedger } from "../tooling/lib/gate-finding-ledger";
 import { parseGateFindingRow, parseGateReviewMetadata, targetNamedInLocation } from "../tooling/lib/verdict";
 
@@ -19,6 +20,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const contractPath = resolve(repoRoot, "skills/review-gate/references/verdict-contract.md");
 const examplesPath = resolve(repoRoot, "skills/review-gate/references/verdict-examples.md");
 const promptPath = resolve(repoRoot, "skills/review-gate/PROMPT.md");
+const prBodyContractPath = resolve(repoRoot, "skills/from-issue/references/pr-body-contract.md");
 const gptPackagesRoot = resolve(repoRoot, "actions/review-gate-gpt");
 
 function handoffSnippets(routeUnavailableSnippet: string): Array<{ field: string; snippet: string; message: string }> {
@@ -296,6 +298,7 @@ export type ContractSources = {
   gptPath: string;
   gptText: string;
   examplesText: string;
+  prBodyContractText?: string;
 };
 
 type HandoffDiagnosis = { target: string; category: string; evidence: string };
@@ -611,6 +614,7 @@ export function readContractSources(): ContractSources {
     gptPath: gpt?.path ?? "actions/review-gate-gpt",
     gptText: gpt?.text ?? "",
     examplesText: readText(examplesPath),
+    prBodyContractText: readText(prBodyContractPath),
   };
 }
 
@@ -1095,6 +1099,7 @@ function main(): void {
   const contractText = readText(contractPath);
   const examplesText = readText(examplesPath);
   const promptText = readText(promptPath);
+  const prBodyContractText = readText(prBodyContractPath);
 
   const requiredFields = extractBulletFields(
     contractText,
@@ -1109,6 +1114,8 @@ function main(): void {
 
   const issues: Issue[] = [
     ...validateDirectoryMarkerRules(readContractSources()),
+    ...issueBindingContractIssues(contractText, promptText),
+    ...issueExceptionContractIssues(contractText, promptText, prBodyContractText),
     ...validateContractPrompt(requiredFields, conditionalFields, promptText),
     ...validateTextSnippets("skills/from-issue/references/pr-body-contract.md", readText(resolve(repoRoot, "skills/from-issue/references/pr-body-contract.md")), [
       {

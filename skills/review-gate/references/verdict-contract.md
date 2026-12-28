@@ -209,6 +209,9 @@ commits ago.
 
 ## Binding scope
 
+Before evaluating scope, resolve the governing issue from GitHub's live PR `closingIssuesReferences` connection and verify the body target, repository, issue identity, and open state. A missing, ambiguous, foreign-repository, stale, or unavailable target is `blocked`; a manually linked issue or supplied URL alone does not establish binding. Read the live issue body and its durable `Agent Brief` comments. Compare the issue's observable acceptance criteria with the actual changed-file list and complete diff. A parent, epic, unrelated issue, or partially satisfied issue cannot remain an auto-closing target. If the body and derived brief contradict, use `needs-human`; do not select the broader scope. Exceptions require independent trusted evidence and never authorize merge. This fails closed unless there is exactly one open issue target and `merge-candidate` cannot follow unavailable identity evidence.
+
+
 The binding contract for a PR is:
 
 1. the originating issue body, plus
@@ -279,6 +282,22 @@ The verdict state vocabulary is exactly:
 - `blocked`
 
 No other verdict state is in contract.
+
+## Scope mismatch and exception handling
+
+A syntactically valid closing reference is necessary but insufficient. Reviewers must compare the live governing issue body, derived brief clarifications, actual changed-file list, and full diff. A repairable unmet binding criterion is a `fix-now` finding under `### Spec` and yields `needs-fix`; an issue/brief authority or scope contradiction yields `needs-human`; unavailable issue, brief, PR files, diff, or GitHub identity evidence yields `blocked`. None may produce `merge-candidate`. Re-scope a partial implementation before retaining a closing keyword; keep the broader issue open.
+
+A declared exception must use exactly one machine-readable PR-body block:
+
+```text
+tracer-exception: v1
+category: trivial-docs | maintenance | emergency
+reason: <specific rationale>
+evidence: <inspectable URL or repository path>
+authorization: <trusted GitHub approval/comment/incident record URL>
+```
+
+`trivial-docs` is limited to non-substantive documentation/text edits that do not change workflow, API, security, or policy behavior. `maintenance` is limited to bounded mechanical maintenance with independently visible validation. `emergency` requires an inspectable incident or operational record and trusted maintainer authorization. The PR's actual diff and file list must fit the category; filenames and author statements do not establish eligibility. Missing, stale, untrusted, inaccessible, mismatched, or ambiguous evidence yields `needs-human` or `blocked`, never an exemption. Material policy documentation, including this issue's workflow changes, is not trivial documentation. The reviewer must make positive and negative exception decisions from accessible independent evidence. A declaration alone is not evidence of successful verification. If the active review surface cannot inspect the issue, PR files/diff, or trusted approval record, classify the exception `blocked` or `needs-human`; never pass based on author text. Repository-local documentation or CLI checks cannot prove another review surface ran those live reads. A valid exception changes neither the verdict schema nor merge authorization and must be rechecked after edits, approval changes, or a new head.
 
 ## Finding dispositions
 

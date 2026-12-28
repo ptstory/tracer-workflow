@@ -130,6 +130,19 @@ describe("CI test provenance recording", () => {
 });
 
 describe("CI test job ordering", () => {
+  test("validates live PR linkage with least-privilege read access on mutable events", async () => {
+    const workflow = await Bun.file(join(import.meta.dir, "..", ".github", "workflows", "ci.yml")).text();
+    const job = workflow.slice(workflow.indexOf("\n  pr-body:\n"), workflow.indexOf("\n  test:\n"));
+    expect(workflow).toContain("ready_for_review");
+    expect(workflow).toContain("converted_to_draft");
+    expect(workflow).toContain("pull_request_review:");
+    expect(workflow).toContain("workflow_run:");
+    expect(workflow).toContain("pull-requests: read");
+    expect(workflow).toContain("issues: read");
+    expect(job).toContain("bun scripts/check-pr-body-live.ts");
+    expect(job).not.toContain("secrets.TRACER_MERGE_TOKEN");
+    expect(job).not.toContain("pull_request_target");
+  });
   test("runs the suite once, before provenance, and publishes even when tests fail", async () => {
     const workflow = await Bun.file(join(import.meta.dir, "..", ".github", "workflows", "ci.yml")).text();
     const testJob = workflow.slice(workflow.indexOf("\n  test:\n"), workflow.indexOf("\n  typecheck:\n"));
