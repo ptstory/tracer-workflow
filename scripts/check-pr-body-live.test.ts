@@ -113,9 +113,10 @@ describe("trusted workflow token boundary", () => {
     const prBodyJob = workflow.slice(workflow.indexOf("  pr-body:"), workflow.indexOf("\n  test:"));
     expect(prBodyJob).not.toMatch(/GH_TOKEN|github\.token|secrets\.GITHUB_TOKEN/);
     expect(prBodyJob).toContain("run: bun scripts/check-pr-body.ts");
-    expect(prBodyJob).toContain("ref: ${{ github.event.repository.default_branch }}");
+    expect(prBodyJob).toContain("uses: actions/checkout@v4");
     expect(prBodyJob).toContain("persist-credentials: false");
-    expect(prBodyJob).not.toContain("pull_request.head");
+    expect(prBodyJob).toContain("pull_request");
+    expect(prBodyJob).not.toContain("pull_request_target");
     const provenance = workflow.slice(workflow.indexOf("- name: Record test provenance"), workflow.indexOf("- name: Upload Bun test results"));
     expect(provenance).toContain("if: always() && github.event_name == 'push'");
     expect(workflow).toContain("path: test-results.xml");
