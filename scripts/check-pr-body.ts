@@ -1,14 +1,20 @@
 import { readFileSync } from "node:fs";
 
 import { formatCheckDiagnostic } from "./check-diagnostic";
+import { classifyGoverningIssueReferences, type ClosingIssueReference } from "../tooling/lib/pr-binding";
 
 const sections = ["Summary", "Evidence", "Merge Danger", "Docs"] as const;
 
 type PullRequestEvent = {
-  pull_request?: { number?: number; head?: { sha?: string } };
+  pull_request?: { number?: number; head?: { sha?: string }; body?: string | null };
 };
 
-type GitHubPullRequest = { body?: string | null };
+type GitHubPullRequest = { body?: string | null; head?: { sha?: string }; state?: string; draft?: boolean; base?: { repo?: { full_name?: string } } };
+type GitHubIssue = { number?: number; state?: string; pull_request?: unknown; repository_url?: string };
+type GitHubClosingReferencesResponse = {
+  data?: { repository?: { pullRequest?: { closingIssuesReferences?: { nodes?: unknown[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } } | null } | null } | null };
+  errors?: unknown[];
+};
 
 export type PullRequestFile = { filename: string; status: string };
 
@@ -97,16 +103,30 @@ export function validatePrBody(body: string, headSha: string, files: PullRequest
   return errors;
 }
 
-export async function fetchPullRequestBody(
+export async function fetchPullRequestMetadata(
   number: number,
   repository: string,
   token: string,
   apiUrl: string,
-  fetcher: (input: string, init?: RequestInit) => Promise<Response> = fetch,
-): Promise<string | null> {
+  fetcher: Fetcher = fetch,
+): Promise<{ body: string | null; headSha: string; state: string; draft: boolean; baseRepository: string }> {
+  const pullRequest = await fetchPullRequestBodyResponse(number, repository, token, apiUrl, fetcher);
+  if (typeof pullRequest.head?.sha !== "string" || !/^[0-9a-f]{40}$/i.test(pullRequest.head.sha) || typeof pullRequest.state !== "string" || typeof pullRequest.draft !== "boolean" || typeof pullRequest.base?.repo?.full_name !== "string") {
+    throw new Error(formatCheckDiagnostic("a live PR head SHA, state, and draft status", "metadata is missing or malformed", "verify the GitHub API response and retry"));
+  }
+  return { body: pullRequest.body ?? null, headSha: pullRequest.head.sha, state: pullRequest.state, draft: pullRequest.draft, baseRepository: pullRequest.base.repo.full_name };
+}
+
+async function fetchPullRequestBodyResponse(
+  number: number,
+  repository: string,
+  token: string,
+  apiUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<GitHubPullRequest> {
   let response: Response;
   try {
-    response = await fetcher(`${apiUrl}/repos/${repository}/pulls/${number}`, {
+    response = await fetcher(`${apiUrl.replace(/\/$/, "")}/repos/${repository}/pulls/${number}`, {
       headers: {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,
@@ -128,7 +148,126 @@ export async function fetchPullRequestBody(
   if (pullRequest === null || typeof pullRequest !== "object" || !Object.hasOwn(pullRequest, "body") || (pullRequest.body !== null && typeof pullRequest.body !== "string")) {
     throw new Error(formatCheckDiagnostic("a string or null PR body", "body is missing or has an invalid type", "verify the GitHub API response and retry"));
   }
-  return pullRequest.body;
+  return pullRequest;
+}
+
+export async function fetchPullRequestBody(
+  number: number,
+  repository: string,
+  token: string,
+  apiUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<string | null> {
+  const pullRequest = await fetchPullRequestBodyResponse(number, repository, token, apiUrl, fetcher);
+  return pullRequest.body ?? null;
+}
+
+export async function fetchClosingIssueReferences(
+  number: number,
+  repository: string,
+  token: string,
+  apiUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<ClosingIssueReference[]> {
+  const [owner, name] = repository.split("/");
+  const references: ClosingIssueReference[] = [];
+  let cursor: string | null = null;
+  do {
+    let response: Response;
+    try {
+      response = await fetcher(`${apiUrl.replace(/\/$/, "")}/graphql`, {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({
+          query: "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){closingIssuesReferences(first:100,after:$cursor){nodes{number repository{name owner{login}}} pageInfo{hasNextPage endCursor}}}}}",
+          variables: { owner, name, number, cursor },
+        }),
+      });
+    } catch {
+      throw new Error(formatCheckDiagnostic("a successful GitHub GraphQL response", "request failed", "verify API access and retry"));
+    }
+    if (!response.ok) throw new Error(formatCheckDiagnostic("HTTP 200 with live PR closing references", `HTTP ${response.status}`, "verify GH_TOKEN has issues: read and pull-requests: read access"));
+    let result: GitHubClosingReferencesResponse;
+    try {
+      result = await response.json() as GitHubClosingReferencesResponse;
+    } catch {
+      throw new Error(formatCheckDiagnostic("valid GitHub closing-reference JSON", "response body is invalid JSON", "verify the GitHub API response and retry"));
+    }
+    const connection = result.data?.repository?.pullRequest?.closingIssuesReferences;
+    if (result.errors?.length || !Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") {
+      throw new Error(formatCheckDiagnostic("a complete PR closing-reference connection", "response is malformed or unavailable", "verify the GitHub API response and retry"));
+    }
+    for (const [index, candidate] of connection.nodes.entries()) {
+      if (!candidate || typeof candidate !== "object") throw new Error(formatCheckDiagnostic("closing issue identity", `reference ${index} is malformed`, "verify the GitHub API response and retry"));
+      const reference = candidate as Partial<ClosingIssueReference>;
+      if (!Number.isSafeInteger(reference.number) || !reference.repository || typeof reference.repository.name !== "string" || !reference.repository.owner || typeof reference.repository.owner.login !== "string") {
+        throw new Error(formatCheckDiagnostic("complete closing issue identity", `reference ${index} is malformed`, "verify the GitHub API response and retry"));
+      }
+      references.push(reference as ClosingIssueReference);
+    }
+    cursor = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor ?? null : null;
+    if (connection.pageInfo.hasNextPage && !cursor) throw new Error(formatCheckDiagnostic("a closing-reference pagination cursor", "missing cursor", "verify the GitHub API response and retry"));
+  } while (cursor !== null);
+  return references;
+}
+
+export async function fetchIssue(
+  number: number,
+  repository: string,
+  token: string,
+  apiUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<GitHubIssue> {
+  let response: Response;
+  try {
+    response = await fetcher(`${apiUrl.replace(/\/$/, "")}/repos/${repository}/issues/${number}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+  } catch {
+    throw new Error(formatCheckDiagnostic(`issue ${repository}#${number} lookup`, "request failed", "verify API access and retry"));
+  }
+  if (!response.ok) throw new Error(formatCheckDiagnostic(`HTTP 200 for issue ${repository}#${number}`, `HTTP ${response.status}`, "verify GH_TOKEN has issues: read access and the issue number is valid"));
+  let issue: GitHubIssue;
+  try {
+    issue = await response.json() as GitHubIssue;
+  } catch {
+    throw new Error(formatCheckDiagnostic(`valid issue ${repository}#${number} JSON`, "response body is invalid JSON", "verify the GitHub API response and retry"));
+  }
+  if (!issue || typeof issue !== "object" || typeof issue.number !== "number" || typeof issue.state !== "string" || typeof issue.repository_url !== "string") {
+    throw new Error(formatCheckDiagnostic(`complete issue ${repository}#${number} identity and state`, "response is malformed", "verify the GitHub API response and retry"));
+  }
+  return issue;
+}
+
+export async function validateIssueLinkage(
+  body: string,
+  references: ClosingIssueReference[],
+  repository: string,
+  fetchIssueRecord: (number: number) => Promise<GitHubIssue>,
+): Promise<string[]> {
+  const classification = classifyGoverningIssueReferences(references, repository, body);
+  if (classification.kind !== "valid") return [formatCheckDiagnostic("one unambiguous same-repository closing issue", `${classification.kind}${classification.kind === "malformed" ? `: ${classification.detail}` : ""}`, "use one canonical closer and remove all unsafe or unverifiable closing targets")];
+  try {
+    const issue = await fetchIssueRecord(classification.issueNumber);
+    const repositoryPath = issue.repository_url ? new URL(issue.repository_url).pathname.replace(/\/$/, "").replace(/^\/repos\//, "") : "";
+    if (issue.number !== classification.issueNumber || repositoryPath.toLowerCase() !== repository.toLowerCase()) {
+      return [formatCheckDiagnostic(`issue ${repository}#${classification.issueNumber}`, `GitHub returned ${repositoryPath}#${issue.number}`, "verify the issue belongs to this repository")];
+    }
+    if (issue.pull_request) return [formatCheckDiagnostic(`issue ${repository}#${classification.issueNumber}`, "the number identifies a pull request", "link a tracking issue, not a pull request")];
+    if (issue.state !== "open") return [formatCheckDiagnostic(`open issue ${repository}#${classification.issueNumber}`, `state is ${issue.state}`, "use an existing open governing issue")];
+    return [];
+  } catch (error) {
+    return [error instanceof Error ? error.message : formatCheckDiagnostic("a verifiable issue lookup", "request failed", "verify API access and retry")];
+  }
 }
 
 export async function fetchPullRequestFiles(
@@ -143,7 +282,7 @@ export async function fetchPullRequestFiles(
   for (let page = 1; page <= 30; page++) {
     let response: Response;
     try {
-      response = await fetcher(`${apiUrl}/repos/${repository}/pulls/${number}/files?per_page=100&page=${page}`, {
+      response = await fetcher(`${apiUrl.replace(/\/$/, "")}/repos/${repository}/pulls/${number}/files?per_page=100&page=${page}`, {
         headers: {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${token}`,
@@ -154,7 +293,7 @@ export async function fetchPullRequestFiles(
       throw new Error(formatCheckDiagnostic("a successful GitHub API response", "request failed", "verify API access and retry"));
     }
     if (!response.ok) {
-      throw new Error(formatCheckDiagnostic("HTTP 200 with the PR file list", `HTTP ${response.status}`, "verify GH_TOKEN has pull-requests: read access and the PR number is valid"));
+      throw new Error(formatCheckDiagnostic("HTTP 200 with the PR file list", `HTTP ${response.status}`, "verify API access and the PR number is valid"));
     }
     let pageFiles: unknown;
     try {
@@ -190,40 +329,14 @@ async function main(): Promise<void> {
 
   const number = event.pull_request?.number;
   const sha = event.pull_request?.head?.sha;
-  if (typeof number !== "number" || !Number.isInteger(number) || number <= 0 || typeof sha !== "string" || !/^[0-9a-f]{40}$/i.test(sha)) {
-    console.error(formatCheckDiagnostic("a positive PR number and a 40-character head SHA", `number=${String(number)}, head SHA=${String(sha)}`, "run this check with a valid pull request event"));
+  const body = event.pull_request?.body;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0 || typeof sha !== "string" || !/^[0-9a-f]{40}$/i.test(sha) || typeof body !== "string") {
+    console.error(formatCheckDiagnostic("a positive PR number, 40-character head SHA, and PR body", `number=${String(number)}, head SHA=${String(sha)}, body=${typeof body}`, "run this check with a valid pull request event"));
     process.exitCode = 2;
     return;
   }
 
-  const repository = process.env.GITHUB_REPOSITORY;
-  const token = process.env.GH_TOKEN;
-  const apiUrl = process.env.GITHUB_API_URL;
-  if (!repository || !token || !apiUrl || !/^https?:\/\//.test(apiUrl) || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
-    console.error(formatCheckDiagnostic("a valid GITHUB_REPOSITORY, GH_TOKEN, and GITHUB_API_URL", `repository=${repository ? "set" : "unset"}, token=${token ? "set" : "unset"}, API URL=${apiUrl ? "set" : "unset"}`, "configure the pull_request job with pull-requests: read and GH_TOKEN"));
-    process.exitCode = 2;
-    return;
-  }
-
-  let body: string | null;
-  try {
-    body = await fetchPullRequestBody(number, repository, token, apiUrl);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : formatCheckDiagnostic("a live PR body from GitHub", "request failed", "verify API access and retry"));
-    process.exitCode = 2;
-    return;
-  }
-
-  let files: PullRequestFile[];
-  try {
-    files = await fetchPullRequestFiles(number, repository, token, apiUrl);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : formatCheckDiagnostic("the PR file list from GitHub", "request failed", "verify API access and retry"));
-    process.exitCode = 2;
-    return;
-  }
-
-  const errors = validatePrBody(body ?? "", sha, files);
+  const errors = validatePrBody(body, sha);
   if (errors.length) {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
