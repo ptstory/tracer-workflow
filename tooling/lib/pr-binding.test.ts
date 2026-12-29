@@ -14,8 +14,41 @@ test("requires a recognized body reference even when GitHub reports a manually l
   expect(classifyGoverningIssueReferences([reference(65)], repository, "Example:\n```text\nCloses #65\n```")).toEqual({ kind: "missing" });
 });
 
-test("accepts GitHub's colon form for a closing keyword", () => {
-  expect(classifyGoverningIssueReferences([reference(65)], repository, "Closes: #65")).toEqual({ kind: "valid", issueNumber: 65 });
+test("accepts GitHub closing keyword variants, inline prose, and full issue URLs", () => {
+  for (const body of [
+    "Closes: #65",
+    "This change fixes #65.",
+    "Fixed #65",
+    "Closed #65",
+    "Resolved ptstory/tracer-workflow#65",
+    "Fixes https://github.com/ptstory/tracer-workflow/issues/65.",
+  ]) {
+    expect(classifyGoverningIssueReferences([reference(65)], repository, body)).toEqual({ kind: "valid", issueNumber: 65 });
+  }
+});
+
+test("rejects hidden extra targets, multiple targets, and foreign full URLs", () => {
+  expect(classifyGoverningIssueReferences([reference(65), reference(199)], repository, "Closes #65\nThis fixes #199")).toEqual({ kind: "ambiguous", issueNumbers: [65, 199] });
+  expect(classifyGoverningIssueReferences([reference(65), reference(199)], repository, "Closes #65, resolves #199")).toEqual({ kind: "ambiguous", issueNumbers: [65, 199] });
+  expect(classifyGoverningIssueReferences([reference(65), reference(65, "other", "repo")], repository, "Closes #65 and fixes https://github.com/other/repo/issues/65")).toEqual({ kind: "ambiguous", issueNumbers: [65, 65] });
+});
+
+test("quoted, labeled example, fenced, and inline-code references do not satisfy linkage", () => {
+  for (const body of [
+    "> Closes #65",
+    "Example: Closes #65",
+    "`Closes #65`",
+    "```text\nCloses #65\n```",
+  ]) {
+    const classification = classifyGoverningIssueReferences([reference(65)], repository, body);
+    expect(classification.kind === "valid" || classification.kind === "ambiguous").toBe(false);
+  }
+});
+
+test("fails closed on malformed closing references", () => {
+  for (const body of ["Closes this issue #65", "Resolves: https://github.com/ptstory/tracer-workflow/pull/65"]) {
+    expect(classifyGoverningIssueReferences([reference(65)], repository, body).kind).not.toBe("valid");
+  }
 });
 
 test("rejects fenced blocks that are not properly closed", () => {
@@ -34,7 +67,7 @@ test("requires body and GitHub reference identities to agree", () => {
 
 test("rejects unsupported, multiple, and malformed body references", () => {
   expect(classifyGoverningIssueReferences([], repository, "")).toEqual({ kind: "missing" });
-  expect(classifyGoverningIssueReferences([reference(65)], repository, "The planned fix resolves #65 in prose.")).toEqual({ kind: "missing" });
+  expect(classifyGoverningIssueReferences([reference(65)], repository, "The planned change relates to #65.")).toEqual({ kind: "missing" });
   expect(classifyGoverningIssueReferences([reference(65, "other", "repo")], repository, "Closes other/repo#65")).toEqual({ kind: "unsupported", repositories: ["other/repo"] });
   expect(classifyGoverningIssueReferences([reference(65, "other", "repo")], repository, "Closes #65")).toEqual({ kind: "unsupported", repositories: ["other/repo"] });
   expect(classifyGoverningIssueReferences([], repository, "Closes #65").kind).toBe("malformed");
