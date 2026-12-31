@@ -681,8 +681,8 @@ if (prompt.includes("You are an automated grader")) {
     writeFileSync(join(fixtureDir, "README.md"), "fixture\\n");
     writeFileSync(join(outsideFixtureDir, "README.md"), "outside\\n");
     writeFileSync(join(root, "external-marker.txt"), "outside\\n");
-    symlinkSync("../external-marker.txt", join(fixtureDir, "external-marker.txt"));
     symlinkSync(join(root, "external-marker.txt"), join(fixtureDir, "absolute-marker.txt"));
+    symlinkSync("../external-marker.txt", join(fixtureDir, "external-marker.txt"));
     const scenarioFile = JSON.parse(readFileSync(scenarioPath, "utf8"));
     scenarioFile.scenarios[0].fixture = { repo: "fixture-repo" };
     writeFileSync(scenarioPath, JSON.stringify(scenarioFile, null, 2));
