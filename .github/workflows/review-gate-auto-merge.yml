@@ -89,4 +89,5 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
           TRACER_WORKFLOW_DIR: ${{ github.workspace }}/tracer-workflow
+        working-directory: ${{ github.workspace }}/tracer-workflow
         run: bash "${TRACER_WORKFLOW_DIR}/tooling/review-gate-auto-merge/review-gate-auto-merge.sh"
