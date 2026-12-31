@@ -22,6 +22,14 @@ const reportUpdatedAt = "2026-11-13T12:00:01Z";
 type CheckRun = { name: string; status: string; conclusion: string | null; app: { id: number; slug?: string; name?: string } };
 type Fixture = {
   eventName?: "issue_comment" | "workflow_run" | "check_run" | "repository_dispatch";
+  callable?: boolean;
+  callerRepository?: string;
+  sourceEventName?: string;
+  sourceEventPayload?: string;
+  sourcePayloadRepository?: string;
+  callerPullRequestNumber?: number;
+  sourceHeadSha?: string;
+  finalCheckFailure?: "required-check" | "pr-body";
   verdictAuthor?: string;
   verdictState?: string;
   verdictHeadSha?: string;
@@ -65,7 +73,7 @@ type HarnessResult = {
   status: number;
   stdout: string;
   stderr: string;
-  log: { command: string; args: string[]; body?: string; auth?: string }[];
+  log: { command: string; args: string[]; body?: string; auth?: string; checkRuns?: CheckRun[]; checkRead?: string }[];
   comments: { id?: number; user: { login: string }; body: string; created_at: string; updated_at?: string; html_url?: string }[];
 };
 
@@ -130,7 +138,7 @@ function makeHarness(fixture: Fixture): HarnessResult {
           workflow_run: {
             event: "issue_comment",
             name: "Gate Readiness Reevaluate",
-            head_sha: headSha,
+            head_sha: fixture.sourceHeadSha ?? headSha,
             updated_at: reportUpdatedAt,
             completed_at: reportUpdatedAt,
             conclusion: fixture.workflowRunConclusion ?? "success",
@@ -142,18 +150,22 @@ function makeHarness(fixture: Fixture): HarnessResult {
         : eventName === "check_run"
           ? {
               check_run: {
-                head_sha: headSha,
+                head_sha: fixture.sourceHeadSha ?? headSha,
                 completed_at: reportUpdatedAt,
                 pull_requests: [{ number: 98 }],
               },
             }
           : {
             check_run: {
-              head_sha: headSha,
+              head_sha: fixture.sourceHeadSha ?? headSha,
               completed_at: reportUpdatedAt,
               pull_requests: [{ number: 98 }],
             },
           };
+  const eventPayload = {
+    ...event,
+    repository: { full_name: fixture.sourcePayloadRepository ?? "acme/repo" },
+  };
   const mockData = {
     closingIssues: fixture.closingIssues ?? [{ number: 242, repository: { name: "repo", owner: { login: "acme" } } }],
     linkedIssuesReadable: fixture.linkedIssuesReadable ?? true,
@@ -184,6 +196,8 @@ function makeHarness(fixture: Fixture): HarnessResult {
       merge_commit_sha: null as string | null,
     },
     checks: checkRuns,
+    checkRunsReadCount: 0,
+    finalCheckFailure: fixture.finalCheckFailure ?? null,
     changedFiles: fixture.changedFiles ?? ["tooling/review-gate-auto-merge/review-gate-auto-merge.behavior.test.ts"],
     statuses: fixture.statusContexts ?? [],
     requiredChecks: checks,
@@ -192,7 +206,7 @@ function makeHarness(fixture: Fixture): HarnessResult {
     branchProtected: fixture.branchProtected ?? true,
     comments,
   };
-  writeFileSync(eventPath, JSON.stringify(event), "utf8");
+  writeFileSync(eventPath, JSON.stringify(eventPayload), "utf8");
   writeFileSync(fixturePath, JSON.stringify(mockData), "utf8");
   writeFileSync(logPath, "", "utf8");
   writeFileSync(scriptPath, extractRunScript(), "utf8");
@@ -273,7 +287,16 @@ if (/\\/issues\\/\\d+$/.test(endpoint) && !endpoint.endsWith("/comments")) {
     : null;
   process.stdout.write(JSON.stringify({ protected: data.branchProtected, protection: { required_status_checks: required } }));
 } else if (endpoint.includes("/check-runs")) {
-  process.stdout.write(JSON.stringify({ check_runs: data.checks }));
+  const finalRead = data.checkRunsReadCount > 0;
+  const checkRuns = finalRead && data.finalCheckFailure
+    ? data.checks.map((run) => run.name === data.finalCheckFailure ? { ...run, status: "completed", conclusion: "failure" } : run)
+    : data.checks;
+  entry.checkRuns = checkRuns;
+  entry.checkRead = finalRead ? "final" : "initial";
+  data.checkRunsReadCount += 1;
+  fs.writeFileSync(fixturePath, JSON.stringify(data));
+  fs.appendFileSync(logPath, JSON.stringify({ command: "check-result", args: [endpoint], auth, checkRead: entry.checkRead, checkRuns }) + "\\n");
+  process.stdout.write(JSON.stringify({ check_runs: checkRuns }));
 } else if (endpoint.includes("/statuses")) {
   process.stdout.write(JSON.stringify(data.statuses));
 } else {
@@ -290,9 +313,13 @@ if (/\\/issues\\/\\d+$/.test(endpoint) && !endpoint.endsWith("/comments")) {
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       GH_TOKEN: "github-token",
       TRACER_MERGE_TOKEN: fixture.mergeToken === undefined ? fineGrainedToken : fixture.mergeToken ?? "",
-      GITHUB_EVENT_NAME: eventName,
+      GITHUB_EVENT_NAME: fixture.callable ? "workflow_call" : eventName,
       GITHUB_EVENT_PATH: eventPath,
       REPOSITORY: "acme/repo",
+      CALLER_REPOSITORY: fixture.callerRepository ?? "acme/repo",
+      SOURCE_EVENT_NAME: fixture.sourceEventName ?? eventName,
+      SOURCE_EVENT_PAYLOAD: fixture.sourceEventPayload ?? JSON.stringify(eventPayload),
+      CALLER_PULL_REQUEST_NUMBER: String(fixture.callerPullRequestNumber ?? 98),
       TRACER_REVIEWER_LOGINS: fixture.reviewerLogins ?? "reviewer",
       LABEL_WAIT_ATTEMPTS: "0",
       LABEL_WAIT_INTERVAL_SECONDS: "0",
@@ -502,6 +529,31 @@ describe(".github/workflows/review-gate-auto-merge.yml behavior", () => {
     const result = makeHarness({ eventName: "workflow_run", workflowRunConclusion: "failure" });
     expect(mergeCalls(result)).toHaveLength(0);
     expect(result.comments.some((comment) => comment.body.includes("Gate Readiness Reevaluate completed with failure"))).toBe(true);
+  });
+
+  test("stops when a required check fails in the final check-runs read", () => {
+    const result = makeHarness({ finalCheckFailure: "required-check" });
+    const checkReads = result.log.filter((entry) => entry.checkRead);
+    expect(checkReads).toHaveLength(2);
+    expect(checkReads.at(-1)?.checkRuns).toContainEqual(expect.objectContaining({ name: "required-check", conclusion: "failure" }));
+    expect(mergeCalls(result)).toHaveLength(0);
+    expect(stopComments(result).some((entry) => entry.body?.includes("required check required-check completed with failure"))).toBe(true);
+  });
+
+  test("stops when no-required-check docs-only pr-body fails in the final check-runs read", () => {
+    const result = makeHarness({
+      requiredChecks: [],
+      branchProtected: false,
+      rulesAvailable: false,
+      checks: [{ name: "pr-body", status: "completed", conclusion: "success", app: { id: 1, slug: "github-actions", name: "GitHub Actions" } }],
+      changedFiles: ["README.md", "docs/architecture/policy.md"],
+      finalCheckFailure: "pr-body",
+    });
+    const checkReads = result.log.filter((entry) => entry.checkRead);
+    expect(checkReads).toHaveLength(2);
+    expect(checkReads.at(-1)?.checkRuns).toContainEqual(expect.objectContaining({ name: "pr-body", conclusion: "failure" }));
+    expect(mergeCalls(result)).toHaveLength(0);
+    expect(stopComments(result).some((entry) => entry.body?.includes("no required checks and the changed files are not docs-only or the current-head pr-body check is not successful"))).toBe(true);
   });
 
   test("a no-required-check branch stops without docs-only or current-head pr-body evidence", () => {
