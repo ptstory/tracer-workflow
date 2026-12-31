@@ -21,7 +21,7 @@ const reportUpdatedAt = "2026-11-13T12:00:01Z";
 
 type CheckRun = { name: string; status: string; conclusion: string | null; app: { id: number; slug?: string; name?: string } };
 type Fixture = {
-  eventName?: "issue_comment" | "workflow_run" | "check_run" | "repository_dispatch";
+  eventName?: "issue_comment" | "workflow_run" | "check_run" | "repository_dispatch" | "status";
   commentBody?: string;
   callable?: boolean;
   callerRepository?: string;
@@ -29,6 +29,7 @@ type Fixture = {
   sourceEventPayload?: string;
   sourcePayloadRepository?: string;
   callerPullRequestNumber?: number | null;
+  statusPullRequests?: { number: number; state: string; head: { sha: string } }[];
   sourceHeadSha?: string;
   finalCheckFailure?: "required-check" | "pr-body";
   verdictAuthor?: string;
@@ -141,7 +142,9 @@ function makeHarness(fixture: Fixture): HarnessResult {
         }
       : eventName === "repository_dispatch"
         ? { action: "review-gate-readiness-completed", client_payload: { pull_request_number: 98 } }
-        : eventName === "check_run"
+        : eventName === "status"
+          ? { sha: fixture.sourceHeadSha ?? headSha, resolved_pull_requests: fixture.statusPullRequests ?? [{ number: 98, state: "open", head: { sha: headSha } }] }
+          : eventName === "check_run"
           ? {
               check_run: {
                 head_sha: fixture.sourceHeadSha ?? headSha,
@@ -150,12 +153,12 @@ function makeHarness(fixture: Fixture): HarnessResult {
               },
             }
           : {
-            check_run: {
+              check_run: {
               head_sha: fixture.sourceHeadSha ?? headSha,
               completed_at: reportUpdatedAt,
-              pull_requests: [{ number: 98 }],
-            },
-          };
+                pull_requests: [{ number: 98 }],
+              },
+            };
   const eventPayload = {
     ...event,
     repository: { full_name: fixture.sourcePayloadRepository ?? callerRepository },
@@ -192,6 +195,7 @@ function makeHarness(fixture: Fixture): HarnessResult {
     checks: checkRuns,
     checkRunsReadCount: 0,
     finalCheckFailure: fixture.finalCheckFailure ?? null,
+    statusPullRequests: fixture.statusPullRequests ?? [{ number: 98, state: "open", head: { sha: headSha } }],
     changedFiles: fixture.changedFiles ?? ["tooling/review-gate-auto-merge/review-gate-auto-merge.behavior.test.ts"],
     statuses: fixture.statusContexts ?? [],
     requiredChecks: checks,
@@ -208,6 +212,7 @@ function makeHarness(fixture: Fixture): HarnessResult {
   const ghStub = `#!/usr/bin/env node
 const fs = require("node:fs");
 const fixturePath = ${JSON.stringify(fixturePath)};
+const eventPath = ${JSON.stringify(eventPath)};
 const logPath = ${JSON.stringify(logPath)};
 const data = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
 const args = process.argv.slice(2);
@@ -255,6 +260,9 @@ if (/\\/issues\\/\\d+$/.test(endpoint) && !endpoint.endsWith("/comments")) {
   data.issueReadCount += 1;
   fs.writeFileSync(fixturePath, JSON.stringify(data));
   process.stdout.write(JSON.stringify(issue));
+} else if (/\\/commits\\/[0-9a-f]+\\/pulls/.test(endpoint)) {
+  const statusPayload = JSON.parse(fs.readFileSync(eventPath, "utf8"));
+  process.stdout.write(JSON.stringify(statusPayload.resolved_pull_requests ?? data.statusPullRequests));
 } else if (endpoint.includes("/pulls/") && endpoint.includes("/files?")) {
   process.stdout.write(JSON.stringify(data.changedFiles.map((filename) => ({ filename }))));
 } else if (endpoint.includes("/pulls/")) {
@@ -397,6 +405,25 @@ describe(".github/workflows/review-gate-auto-merge.yml behavior", () => {
     expect(mergeCalls(result)).toHaveLength(0);
   });
 
+  test("resolves a caller status event only to one open PR at its exact head", () => {
+    const callerRepository = "consumer/config";
+    const result = makeHarness({ callable: true, callerRepository, eventName: "status", sourceEventName: "status" });
+    expect(result.status, `${result.stderr}\\n${result.stdout}\\n${JSON.stringify(result.log)}`).toBe(0);
+    expect(mergeCalls(result)).toHaveLength(1);
+    expect(result.log.some((entry) => entry.args.some((arg) => arg.includes(`repos/${callerRepository}/commits/${headSha}/pulls`)))).toBe(true);
+  });
+
+  test.each([
+    ["no matching PR", []],
+    ["ambiguous matching PRs", [
+      { number: 98, state: "open", head: { sha: headSha } },
+      { number: 99, state: "open", head: { sha: headSha } },
+    ]],
+  ] as const)("fails closed for a reusable status event with %s", (_state, statusPullRequests) => {
+    const result = makeHarness({ callable: true, eventName: "status", sourceEventName: "status", statusPullRequests: [...statusPullRequests] });
+    expect(mergeCalls(result)).toHaveLength(0);
+  });
+
   test("rejects a caller issue comment that is not a verdict", () => {
     const result = makeHarness({ callable: true, commentBody: "ordinary discussion" });
     expect(mergeCalls(result)).toHaveLength(0);
@@ -420,6 +447,7 @@ describe(".github/workflows/review-gate-auto-merge.yml behavior", () => {
     expect(workflow).toContain("check_run:");
     expect(workflow).toContain("repository_dispatch:");
     expect(workflow).toContain("status:");
+    expect(readme).toContain("resolve-status-pr");
   });
 
   test("re-evaluates after Gate Readiness Reevaluate completes from a workflow_run", () => {

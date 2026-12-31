@@ -2,7 +2,7 @@
 
 This workflow is enabled only in a repository that explicitly calls it. Its native Tracer triggers remain supported. The reusable entry point runs the same reviewed implementation checked out from the exact `job.workflow_sha` and `job.workflow_repository` for the reusable workflow. Native Tracer events fall back to their own repository and event commit. Neither path checks out caller PR code or an event-selected implementation ref. The caller must itself be protected and trusted to invoke the workflow.
 
-A caller sends its repository, PR number, original source-event name, and JSON event payload. The implementation validates that the event repository and exactly one PR identity agree with those inputs, then resolves every GitHub operation against the caller repository and verifies the live PR/head before acting. Missing, malformed, unsupported, or inconsistent inputs stop before any merge. Caller code must not synthesize or rewrite these values from an untrusted PR checkout.
+A caller sends its repository, PR number, original source-event name, and JSON event payload. The implementation validates that the event repository and exactly one PR identity agree with those inputs, then resolves every GitHub operation against the caller repository and verifies the live PR/head before acting. Missing, malformed, unsupported, or inconsistent inputs stop before any merge. For `workflow_run`, `check_run`, and `status`, the source event SHA must also match the live PR head before merge. Caller code must not synthesize or rewrite these values from an untrusted PR checkout.
 
 ## Non-deploying caller template
 
@@ -19,6 +19,7 @@ on:
     types: [created, edited]
   check_run:
     types: [completed]
+  status:
   repository_dispatch:
     types: [review-gate-readiness-completed]
 
@@ -43,7 +44,7 @@ jobs:
     uses: ptstory/tracer-workflow/.github/workflows/review-gate-auto-merge.yml@<reviewed-40-character-tracer-commit-sha>
     with:
       caller-repository: ${{ github.repository }}
-      pull-request-number: ${{ github.event.issue.number || github.event.client_payload.pull_request_number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number }}
+      pull-request-number: ${{ github.event.issue.number || github.event.client_payload.pull_request_number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number || needs.resolve-status-pr.outputs.pr-number }}
       source-event-name: ${{ github.event_name }}
       source-event-payload: ${{ toJSON(github.event) }}
       reviewer-logins: ${{ vars.TRACER_REVIEWER_LOGINS }}
@@ -51,7 +52,39 @@ jobs:
       TRACER_MERGE_TOKEN: ${{ secrets.TRACER_MERGE_TOKEN }}
 ```
 
-A caller using `status` events must resolve exactly one open PR for the event SHA in trusted caller-workflow code and pass that validated PR number and payload; the reusable input/event consistency check then independently confirms them. Do not forward unsupported pull request event payloads as evidence. The current Tracer native entry point retains its native `status` trigger; this reusable contract accepts only the explicitly supported event payloads above.
+For a caller using `status`, resolve the PR in a separate trusted job before calling this workflow:
+
+```yaml
+jobs:
+  resolve-status-pr:
+    if: github.event_name == 'status'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr-number: ${{ steps.resolve.outputs.pr-number }}
+    steps:
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_SHA: ${{ github.event.sha }}
+        run: |
+          set -euo pipefail
+          matches="$(gh api --paginate "repos/$REPOSITORY/commits/$EVENT_SHA/pulls?per_page=100" | jq -s --arg sha "$EVENT_SHA" '[.[][] | select(.state == "open" and .head.sha == $sha)]')"
+          count="$(printf '%s' "$matches" | jq 'length')"
+          if [ "$count" -ne 1 ]; then
+            printf 'status event must resolve to exactly one open PR at its SHA\n' >&2
+            exit 1
+          fi
+          printf 'pr-number=%s\n' "$(printf '%s' "$matches" | jq -r '.[0].number')" >> "$GITHUB_OUTPUT"
+  review-gate-auto-merge:
+    needs: resolve-status-pr
+    if: github.event_name != 'status' || needs.resolve-status-pr.outputs.pr-number != ''
+```
+
+The reusable workflow independently confirms exactly one matching open PR and checks its number against the caller input. Do not forward unsupported pull request event payloads as evidence. The current Tracer native entry point retains its native `status` trigger.
 
 ## Deployment checklist
 

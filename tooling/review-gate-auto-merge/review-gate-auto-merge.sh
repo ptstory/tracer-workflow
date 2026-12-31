@@ -21,7 +21,25 @@ if [ "${TRACER_CALLABLE:-false}" = "true" ]; then
     exit 1
   fi
   case "$source_event_name" in
-    issue_comment|workflow_run|check_run|repository_dispatch) ;;
+    issue_comment|workflow_run|check_run) ;;
+    repository_dispatch)
+      if ! printf '%s' "$event_json" | jq -e '.action == "review-gate-readiness-completed"' >/dev/null; then
+        printf 'review-gate-auto-merge: reusable repository_dispatch action is unsupported\n' >&2
+        exit 1
+      fi
+      ;;
+    status)
+      if ! printf '%s' "$event_json" | jq -e '(.sha | type) == "string" and (.sha | test("^[0-9a-fA-F]{40}$"))' >/dev/null; then
+        printf 'review-gate-auto-merge: reusable status event has no valid commit SHA\n' >&2
+        exit 1
+      fi
+      pull_requests_json="$(gh api --paginate "repos/$repo/commits/$(printf '%s' "$event_json" | jq -r '.sha')/pulls?per_page=100")"
+      matching_pr_count="$(printf '%s' "$pull_requests_json" | jq --arg sha "$(printf '%s' "$event_json" | jq -r '.sha')" '[.[] | select(.state == "open" and .head.sha == $sha)] | length')"
+      if [ "$matching_pr_count" -ne 1 ] || [ "$(printf '%s' "$pull_requests_json" | jq -r --arg sha "$(printf '%s' "$event_json" | jq -r '.sha')" '[.[] | select(.state == "open" and .head.sha == $sha)][0].number // empty')" != "$pr_number" ]; then
+        printf 'review-gate-auto-merge: reusable status event does not resolve to exactly the supplied open PR\n' >&2
+        exit 1
+      fi
+      ;;
     *)
       printf 'review-gate-auto-merge: unsupported reusable caller event %s\n' "$source_event_name" >&2
       exit 1
@@ -35,6 +53,8 @@ if [ "${TRACER_CALLABLE:-false}" = "true" ]; then
       or ([.workflow_run.pull_requests[]?.number] | length == 1 and .[0] == $number)
       or ([.check_run.pull_requests[]?.number] | length == 1 and .[0] == $number)
       or .client_payload.pull_request_number? == $number
+      or ([.resolved_pull_requests[]? | select(.state == "open" and .head.sha == (.sha // "")) | .number] | length == 1 and .[0] == $number)
+      or (.sha | type) == "string"
     )
   ' >/dev/null; then
     printf 'review-gate-auto-merge: reusable caller event does not match repository and PR inputs\n' >&2
