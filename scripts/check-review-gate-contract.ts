@@ -78,9 +78,11 @@ const EVIDENCE_RULE_SNIPPETS = [
 const FALSIFICATION_RULE_SNIPPETS = {
   contract: [
     "try to disprove",
+    "against the surrounding code, tests, and repository state at the reviewed head",
     "Keep a finding unless specific evidence contradicts it",
     "failure to reproduce it is not enough to drop it",
     "retain it as uncertain in the existing finding prose",
+    "name the evidence that would settle it",
     "Uncertainty is not a reason to silently discard a finding",
     "For each `fix-now` finding, state in its existing prose what was checked and the specific evidence supporting it",
     "at round `N > 0`, candidates must come from the prior blocking findings, the diff since the previously reviewed head, regressions introduced by that diff, or binding contract violations newly caused by that diff",
@@ -88,9 +90,11 @@ const FALSIFICATION_RULE_SNIPPETS = {
   ].map((snippet) => ({ field: "finding falsification", snippet, message: `missing finding-falsification rule: ${snippet}` })),
   prompt: [
     "try to disprove each candidate finding",
+    "against the surrounding code, tests, and repository state at the reviewed head",
     "Drop a candidate only when specific evidence contradicts it",
     "failure to reproduce it is not enough",
     "report it as uncertain in the existing finding prose",
+    "naming the evidence that would settle it",
     "Uncertainty is not a reason to silently discard a finding",
     "For every `fix-now` finding, state in its existing finding prose what was checked and the specific evidence supporting it",
     "at round `N > 0`, candidates must derive from the labeled prior blocking set and labeled diff",
