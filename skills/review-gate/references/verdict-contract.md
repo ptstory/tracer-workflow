@@ -301,6 +301,20 @@ the finding rows in `### Standards` then `### Spec`. A `fix-now` finding whose
 target is missing, ambiguous, a bare directory, or absent from `blocking-set`
 is not actionable; non-`fix-now` findings cannot authorize edits.
 
+Before assigning dispositions, at every applicable review round try to disprove
+each candidate finding against the surrounding code, tests, and repository state
+at the reviewed head. Keep a finding unless specific evidence contradicts it;
+failure to reproduce it is not enough to drop it. If a finding can be neither
+confirmed nor disproved, retain it as uncertain in the existing finding prose
+and name the evidence that would settle it. Uncertainty is not a reason to
+silently discard a finding. For each `fix-now` finding, state in its existing
+prose what was checked and the specific evidence supporting it. This does not
+expand round scope: at round 0, candidates come from the full review; at round
+`N > 0`, candidates must come from the prior blocking findings, the diff since
+the previously reviewed head, regressions introduced by that diff, or binding
+contract violations newly caused by that diff. Full-tree access at round `N > 0`
+remains verification-only and cannot discover a new candidate.
+
 ## Stale-finding rule
 
 On round `N > 0`, a finding against code that has not changed since round 0 is

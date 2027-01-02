@@ -75,6 +75,33 @@ const EVIDENCE_RULE_SNIPPETS = [
   },
 ];
 
+const FALSIFICATION_RULE_SNIPPETS = {
+  contract: [
+    "try to disprove",
+    "against the surrounding code, tests, and repository state at the reviewed head",
+    "Keep a finding unless specific evidence contradicts it",
+    "failure to reproduce it is not enough to drop it",
+    "retain it as uncertain in the existing finding prose",
+    "name the evidence that would settle it",
+    "Uncertainty is not a reason to silently discard a finding",
+    "For each `fix-now` finding, state in its existing prose what was checked and the specific evidence supporting it",
+    "at round `N > 0`, candidates must come from the prior blocking findings, the diff since the previously reviewed head, regressions introduced by that diff, or binding contract violations newly caused by that diff",
+    "Full-tree access at round `N > 0` remains verification-only and cannot discover a new candidate",
+  ].map((snippet) => ({ field: "finding falsification", snippet, message: `missing finding-falsification rule: ${snippet}` })),
+  prompt: [
+    "try to disprove each candidate finding",
+    "against the surrounding code, tests, and repository state at the reviewed head",
+    "Drop a candidate only when specific evidence contradicts it",
+    "failure to reproduce it is not enough",
+    "report it as uncertain in the existing finding prose",
+    "naming the evidence that would settle it",
+    "Uncertainty is not a reason to silently discard a finding",
+    "For every `fix-now` finding, state in its existing finding prose what was checked and the specific evidence supporting it",
+    "at round `N > 0`, candidates must derive from the labeled prior blocking set and labeled diff",
+    "full-tree access remains verification-only",
+  ].map((snippet) => ({ field: "finding falsification", snippet, message: `missing finding-falsification rule: ${snippet}` })),
+};
+
 const SEMANTIC_TEST_ADEQUACY_SNIPPETS = {
   contract: [
     "The Spec review assesses whether tests establish each binding observable behavioral outcome, separately from whether those tests executed successfully.",
@@ -496,6 +523,13 @@ function validateCategoryList(file: string, list: string[] | null): Issue[] {
     issues.push({ file, field, message: `declared category list is out of order: ${list.join(", ")}` });
   }
   return issues;
+}
+
+export function validateFindingFalsificationRules(contractText: string, promptText: string): Issue[] {
+  return [
+    ...validateTextSnippets("skills/review-gate/references/verdict-contract.md", contractText, FALSIFICATION_RULE_SNIPPETS.contract),
+    ...validateTextSnippets("skills/review-gate/PROMPT.md", promptText, FALSIFICATION_RULE_SNIPPETS.prompt),
+  ];
 }
 
 export function validateSemanticTestAdequacyRules(contractText: string, promptText: string): Issue[] {
@@ -1300,6 +1334,7 @@ function main(): void {
     issues.push(...validateHandoffAssociation(gptInstructions.path, gptInstructions.text, GPT_HANDOFF_ASSOCIATION));
   }
   issues.push(...validateDiagnosisRules(readContractSources()));
+  issues.push(...validateFindingFalsificationRules(contractText, promptText));
   issues.push(...validateSemanticTestAdequacyRules(contractText, promptText));
 
   if (issues.length > 0) {
