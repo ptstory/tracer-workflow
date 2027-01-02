@@ -5,6 +5,7 @@ import {
   DIAGNOSIS_CATEGORIES,
   readContractSources,
   validateDiagnosisRules,
+  validateFindingFalsificationRules,
   validateSemanticTestAdequacyRules,
   type ContractSources,
 } from "./check-review-gate-contract";
@@ -50,6 +51,41 @@ function replaceFirst(text: string, from: string, to: string): string {
 const CONTRACT = "skills/review-gate/references/verdict-contract.md";
 const PROMPT = "skills/review-gate/PROMPT.md";
 const EXAMPLES = "skills/review-gate/references/verdict-examples.md";
+
+describe("finding falsification rules", () => {
+  test("the repository's prompt and verdict contract require evidence-based falsification without expanding rounds", () => {
+    const base = sources();
+    expect(validateFindingFalsificationRules(base.contractText, base.promptText)).toEqual([]);
+  });
+
+  test("flags removal of the rule from PROMPT.md independently", () => {
+    const base = sources();
+    const brokenPrompt = base.promptText.replace(
+      "Drop a candidate only when specific evidence contradicts it; failure to reproduce it is not enough.",
+      "Drop a candidate when it cannot be reproduced.",
+    );
+    const issues = validateFindingFalsificationRules(base.contractText, brokenPrompt);
+    expect(issues.filter((issue) => issue.file === PROMPT).map((issue) => issue.field)).toEqual([
+      "finding falsification",
+      "finding falsification",
+    ]);
+    expect(issues.some((issue) => issue.file === CONTRACT)).toBe(false);
+  });
+
+  test("flags removal of the rule from verdict-contract.md independently", () => {
+    const base = sources();
+    const brokenContract = base.contractText.replace(
+      "Keep a finding unless specific evidence contradicts it;\nfailure to reproduce it is not enough to drop it.",
+      "Drop a finding when it cannot be reproduced.",
+    );
+    const issues = validateFindingFalsificationRules(brokenContract, base.promptText);
+    expect(issues.filter((issue) => issue.file === CONTRACT).map((issue) => issue.field)).toEqual([
+      "finding falsification",
+      "finding falsification",
+    ]);
+    expect(issues.some((issue) => issue.file === PROMPT)).toBe(false);
+  });
+});
 
 describe("semantic test assertion adequacy rules", () => {
   test("the repository's prompt and verdict contract require semantic outcome evidence", () => {

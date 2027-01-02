@@ -80,6 +80,8 @@ Do this:
    emit it as a `fix-now` finding under `needs-fix`, not `blocked`. Reserve
    `blocked` for missing or incomplete current-head CI/readiness evidence needed
    to determine the check-run gate.
+At every applicable review round, before assigning dispositions, try to disprove each candidate finding against the surrounding code, tests, and repository state at the reviewed head. Drop a candidate only when specific evidence contradicts it; failure to reproduce it is not enough. If a candidate can be neither confirmed nor disproved, keep it and report it as uncertain in the existing finding prose, naming the evidence that would settle it. Uncertainty is not a reason to silently discard a finding. For every `fix-now` finding, state in its existing finding prose what was checked and the specific evidence supporting it. This does not expand round scope: round 0 candidates come from the full review; at round `N > 0`, candidates must derive from the labeled prior blocking set and labeled diff, and full-tree access remains verification-only.
+
 8. Classify findings only with the contract dispositions: `fix-now`,
    `follow-up-issue`, `defer`, `reject`, `needs-human`.
 9. Post the result as a PR comment in the exact format below. Do not attempt a
